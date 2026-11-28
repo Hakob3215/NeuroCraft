@@ -268,6 +268,7 @@ export interface TrainingState {
   latestCheckpoint: string;
   bestCheckpoint: string;
   activeSurvivalGoalIndex?: number;
+  survivalSectorSeeded?: boolean;
   history?: IterationRecord[];
 }
 
@@ -1028,22 +1029,36 @@ export function sampleDiverseOmniscienceTasks(tasksPath: string, count = 50): Mi
       structure_raid: 4,
     };
 
-    const targetEvalCount = count >= 5 ? Math.max(1, Math.round(count * 0.2)) : 0;
-    const selectedEval: any[] = [];
-    const selectedTrain: any[] = [];
+    const evalQuotas50: Record<string, number> = {
+      tool_affordance: 2,
+      nutrition: 1,
+      equipment: 1,
+      crafting: 3,
+      block_mechanic: 1,
+      mob_interaction: 3,
+      structure_raid: 1,
+    };
 
-    for (const [cat, quota] of Object.entries(quotas)) {
-      const evalQuota = targetEvalCount > 0 ? Math.max(1, Math.round(quota * 0.2)) : 0;
-      const trainQuota = Math.max(0, quota - evalQuota);
-      if (evalQuota > 0 && evalByCat[cat]) {
-        selectedEval.push(...evalByCat[cat].slice(0, evalQuota));
+    const selected: any[] = [];
+    for (const [cat, baseQuota] of Object.entries(quotas)) {
+      const catQuota = count === 50 ? baseQuota : Math.round((baseQuota / 50) * count);
+      if (catQuota <= 0) continue;
+      const desiredEval =
+        count >= 5
+          ? count === 50
+            ? (evalQuotas50[cat] ?? 0)
+            : Math.min(catQuota, Math.max(0, Math.round(catQuota * 0.2)))
+          : 0;
+      const catEvalPool = evalByCat[cat] || [];
+      const catTrainPool = trainByCat[cat] || [];
+      const pickedEval = catEvalPool.slice(0, desiredEval);
+      const pickedTrain = catTrainPool.slice(0, Math.max(0, catQuota - pickedEval.length));
+      // If eval pool ran short, fill remainder from train pool within the same category first
+      if (pickedEval.length + pickedTrain.length < catQuota && catTrainPool.length > pickedTrain.length) {
+        pickedTrain.push(...catTrainPool.slice(pickedTrain.length, catQuota - pickedEval.length));
       }
-      if (trainByCat[cat]) {
-        selectedTrain.push(...trainByCat[cat].slice(0, trainQuota));
-      }
+      selected.push(...pickedTrain, ...pickedEval);
     }
-
-    const selected: any[] = [...selectedTrain.slice(0, count - targetEvalCount), ...selectedEval.slice(0, targetEvalCount)];
 
     if (selected.length < count) {
       const selectedIds = new Set(selected.map((t) => t.taskId));
@@ -1327,8 +1342,10 @@ export async function runContinuousTrainingLoop(): Promise<void> {
     mcpServer: NeuroCraftMCPServer;
     llm: UnifiedLLMClient;
   } | null = null;
-  let survivalSectorSeeded = false;
-  const persistentUnlockedAdvancements = new Set<string>();
+  let survivalSectorSeeded = Boolean(state.survivalSectorSeeded);
+  const persistentUnlockedAdvancements = new Set<string>(
+    state.history?.[state.history.length - 1]?.survivalCampaign?.advancementsUnlocked || []
+  );
 
   if (enableSurvivalWorker) {
     try {
@@ -1345,9 +1362,20 @@ export async function runContinuousTrainingLoop(): Promise<void> {
         mcpServer: new NeuroCraftMCPServer(sReg),
         llm: new UnifiedLLMClient(),
       };
-      await seedPersistentSurvivalSector(server, 'NeuroAgent_Surv');
-      survivalSectorSeeded = true;
-      console.log(`[TrainLoop] Persistent Open-World Survival Sector seeded at (20000, 100, 20000)!\n`);
+      if (!survivalSectorSeeded) {
+        await seedPersistentSurvivalSector(server, 'NeuroAgent_Surv');
+        survivalSectorSeeded = true;
+        state.survivalSectorSeeded = true;
+        console.log(`[TrainLoop] Persistent Open-World Survival Sector seeded at (20000, 100, 20000)!\n`);
+      } else {
+        const ox = SURVIVAL_SECTOR_ORIGIN.x;
+        const oz = SURVIVAL_SECTOR_ORIGIN.z;
+        server.sendCommand(`forceload add ${ox - 24} ${oz - 24} ${ox + 24} ${oz + 24}`);
+        server.sendCommand('gamemode survival NeuroAgent_Surv');
+        console.log(
+          `[TrainLoop] Preserved existing Persistent Open-World Survival Sector (${persistentUnlockedAdvancements.size} advancements restored).\n`
+        );
+      }
     } catch (sErr: any) {
       console.warn(`[TrainLoop] Warning: Could not initialize Survival Worker: ${sErr?.message || sErr}\n`);
     }
@@ -1479,6 +1507,7 @@ export async function runContinuousTrainingLoop(): Promise<void> {
           if (!survivalSectorSeeded) {
             await seedPersistentSurvivalSector(server, survivalWorker.botUsername);
             survivalSectorSeeded = true;
+            state.survivalSectorSeeded = true;
           } else {
             const distFromOrigin = Math.hypot(
               sBot.entity.position.x - SURVIVAL_SECTOR_ORIGIN.x,
@@ -1547,7 +1576,7 @@ export async function runContinuousTrainingLoop(): Promise<void> {
           );
 
           try {
-            const maxSurvivalSteps = 10;
+            const maxSurvivalSteps = 30;
             for (let sIdx = 0; sIdx < maxSurvivalSteps; sIdx++) {
               if (isShuttingDown || sDeaths > 0 || (testbenchFinished && sIdx >= 3)) break;
               const preState = sampleLiveRLTransitionState(survivalWorker.system1);

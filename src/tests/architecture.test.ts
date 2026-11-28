@@ -6139,6 +6139,39 @@ test('88. System 1 aim/entropy rebalancing & System 2 gold diversity + unsmoothe
   assert.ok(tlSrc.includes("'--max-length'") && tlSrc.includes("'1280'"), 'train_loop.ts must pass --max-length 1280 to slm_trainer.py');
 });
 
+test('89. Persistent survival sector non-wipe, 30-step horizon, and exact frozen Omniscience domain/eval quotas', async () => {
+  const { sampleDiverseOmniscienceTasks, isHeldOutEvalTask } = require('../../minebench/dist/minebench/train_loop');
+  const rootDir = path.resolve(__dirname, '..', '..');
+  const omniPath = path.join(rootDir, 'minebench', 'results', 'omniscience_tasks.json');
+
+  const signatures: string[] = [];
+  for (let i = 0; i < 5; i++) {
+    const sample = sampleDiverseOmniscienceTasks(omniPath, 50);
+    assert.equal(sample.length, 50, 'Omniscience 50-task sample must stay exact');
+
+    const evalTasks = sample.filter((t: any) => isHeldOutEvalTask(t.id));
+    assert.equal(evalTasks.length, 12, `Held-out count must stay frozen at 12 (got ${evalTasks.length})`);
+    assert.ok(evalTasks.some((t: any) => String(t.id).startsWith('omni_craft_')), 'Held-out must include crafting tasks');
+    assert.ok(
+      evalTasks.some((t: any) => String(t.id).startsWith('omni_mob_') || String(t.id).startsWith('omni_structure_')),
+      'Held-out must include combat/structure tasks instead of truncating them'
+    );
+
+    const domainCounts: Record<string, number> = {};
+    for (const t of sample) {
+      domainCounts[t.domain] = (domainCounts[t.domain] || 0) + 1;
+    }
+    const sig = Object.entries(domainCounts).sort((a, b) => a[0].localeCompare(b[0])).map(([k, v]) => `${k}:${v}`).join('|');
+    signatures.push(sig);
+  }
+  assert.equal(new Set(signatures).size, 1, `Domain totals must not jitter across calls: ${signatures.join(' ; ')}`);
+
+  const tlSrc = fs.readFileSync(path.join(rootDir, 'minebench', 'train_loop.ts'), 'utf8');
+  assert.ok(tlSrc.includes('survivalSectorSeeded?: boolean'), 'TrainingState must persist survivalSectorSeeded');
+  assert.ok(tlSrc.includes('const maxSurvivalSteps = 30;'), 'NeuroAgent_Surv must run up to 30 steps');
+  assert.ok(tlSrc.includes('survivalCampaign?.advancementsUnlocked'), 'train_loop.ts must restore prior unlocked advancements on restart');
+});
+
 
 
 
