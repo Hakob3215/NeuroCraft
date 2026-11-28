@@ -33,8 +33,8 @@ CHUNK_SIZE = 8           # 8 future ticks (400ms at 20Hz)
 VOXEL_VOCAB_SIZE = 32    # 32 semantic block categories (0=air..31=interactive)
 NUM_ENTITIES = 16        # Top 16 nearest entities in 360-degree radar
 ENTITY_FEAT_DIM = 12     # Per-entity spatial, velocity, type, and fuse features
-AIM_STD_MIN = 3.5        # Minimum continuous aim std (deg) to prevent mode collapse
-AIM_STD_MAX = 45.0
+AIM_STD_MIN = 2.0        # Minimum continuous aim std (deg) to prevent mode collapse
+AIM_STD_MAX = 10.0       # Cap exploration std so camera jitter cannot blow out combat/parkour aim
 MOVE_STD_MIN = 0.08
 MOVE_STD_MAX = 0.65
 

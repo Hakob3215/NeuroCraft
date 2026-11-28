@@ -5993,10 +5993,10 @@ test('86. Exhaustive code-freeze fixes: equippedArmor in Omniscience craft, stri
     else process.env.STRICT_LLM_BENCHMARK = prevStrict;
   }
 
-  // 3. train_loop.ts, runner.ts, and parallel_bench_studio.ts record failed no-tool turns and use max-length 1024 / 480s timeout
+  // 3. train_loop.ts, runner.ts, and parallel_bench_studio.ts record failed no-tool turns and use max-length 1280 / 480s timeout
   const trainLoopSrc = fs.readFileSync(path.join(rootDir, 'minebench', 'train_loop.ts'), 'utf8');
   assert.ok(trainLoopSrc.includes('sStepHistory.push({'), 'Survival loop must record failed no-tool steps in sStepHistory');
-  assert.ok(trainLoopSrc.includes("toolName: 'none'") && trainLoopSrc.includes("'1024'") && trainLoopSrc.includes('480000'), 'train_loop.ts must use failed stepHistory push, max-length 1024, and 480000ms timeout');
+  assert.ok(trainLoopSrc.includes("toolName: 'none'") && trainLoopSrc.includes("'1280'") && trainLoopSrc.includes('480000'), 'train_loop.ts must use failed stepHistory push, max-length 1280, and 480000ms timeout');
 
   const runnerSrc = fs.readFileSync(path.join(rootDir, 'minebench', 'runner.ts'), 'utf8');
   assert.equal(/if\s*\(\s*decision\.goalCompleted\s*\)/.test(runnerSrc), false, 'runner.ts must guard goalCompleted with stepIdx > 0');
@@ -6115,6 +6115,28 @@ test('87. Generalist benchmark cleanup, shifted shelter IoU, quota rebalance, ge
 
   const tlSrc = fs.readFileSync(path.join(rootDir, 'minebench', 'train_loop.ts'), 'utf8');
   assert.ok(tlSrc.includes('if (stepPassedNow) break;'), 'train_loop.ts must exit immediately on stepPassedNow');
+});
+
+test('88. System 1 aim/entropy rebalancing & System 2 gold diversity + unsmoothed validation', async () => {
+  const rootDir = path.resolve(__dirname, '..', '..');
+  const actionHeadSrc = fs.readFileSync(path.join(rootDir, 'neural_lab', 'action_head.py'), 'utf8');
+  const minMatch = actionHeadSrc.match(/AIM_STD_MIN\s*=\s*([0-9.]+)/);
+  const maxMatch = actionHeadSrc.match(/AIM_STD_MAX\s*=\s*([0-9.]+)/);
+  assert.ok(minMatch && Number(minMatch[1]) <= 2.5, 'AIM_STD_MIN must be <= 2.5 deg');
+  assert.ok(maxMatch && Number(maxMatch[1]) <= 12.0, 'AIM_STD_MAX must be <= 12.0 deg');
+
+  const actTrainerSrc = fs.readFileSync(path.join(rootDir, 'neural_lab', 'train_action_head.py'), 'utf8');
+  assert.ok(actTrainerSrc.includes('"gold_aim_error_deg"'), 'train_action_head.py must log gold_aim_error_deg');
+  assert.ok(actTrainerSrc.includes('"onpolicy_aim_error_deg"'), 'train_action_head.py must log onpolicy_aim_error_deg');
+  assert.ok(actTrainerSrc.includes('-0.002 * mean_ent'), 'train_action_head.py must damp entropy bonus to -0.002');
+  assert.ok(actTrainerSrc.includes('* 0.015'), 'train_action_head.py must strengthen gold aim supervision weight to 0.015');
+
+  const slmTrainerSrc = fs.readFileSync(path.join(rootDir, 'minebench', 'slm_trainer.py'), 'utf8');
+  assert.ok(slmTrainerSrc.includes('max_trajectories * 0.25'), 'slm_trainer.py must reserve ~25% rotating gold diversity slice');
+  assert.ok(slmTrainerSrc.includes('"valUnsmoothedLoss"') && slmTrainerSrc.includes('label_smoothing=0.0'), 'slm_trainer.py must evaluate held-out unsmoothed validation loss');
+
+  const tlSrc = fs.readFileSync(path.join(rootDir, 'minebench', 'train_loop.ts'), 'utf8');
+  assert.ok(tlSrc.includes("'--max-length'") && tlSrc.includes("'1280'"), 'train_loop.ts must pass --max-length 1280 to slm_trainer.py');
 });
 
 

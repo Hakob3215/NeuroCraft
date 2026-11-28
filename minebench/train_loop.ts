@@ -2818,7 +2818,7 @@ export async function runContinuousTrainingLoop(): Promise<void> {
                 '--grad-accum',
                 '4',
                 '--max-length',
-                '1024',
+                '1280',
               ];
               if (isNewBest) slmArgs.push('--is-best');
 

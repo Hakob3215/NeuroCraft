@@ -3,14 +3,14 @@
   "epochs": 8,
   "batchSize": 64,
   "totalTransitionsTrained": 4096,
-  "realStepTransitionsLoaded": 542,
-  "transitionsPerSecond": 993.4,
-  "initialLoss": -0.2781,
-  "finalLoss": -0.2832,
-  "trainingDurationSeconds": 4.123,
-  "replayEpisodesProcessed": 168,
-  "grpoVerifiedTrajectories": 438,
-  "dpoPairsSaved": 22,
+  "realStepTransitionsLoaded": 5000,
+  "transitionsPerSecond": 827.6,
+  "initialLoss": -0.273,
+  "finalLoss": -0.3059,
+  "trainingDurationSeconds": 4.949,
+  "replayEpisodesProcessed": 4000,
+  "grpoVerifiedTrajectories": 473,
+  "dpoPairsSaved": 71,
   "latestCheckpointSaved": "C:\\Users\\hataj\\Documents\\Projects\\For_Fun\\Minecraft Agents\\neural_lab\\checkpoints\\voxel_reflex_policy_latest.pt",
-  "isBestCheckpoint": true
+  "isBestCheckpoint": false
 }

@@ -202,8 +202,10 @@ def load_training_trajectories(max_trajectories: int = 512) -> List[Dict]:
                         pass
 
     import random
-    # Prioritize real game experience balanced across domains, then fill remaining quota with gold demos
-    selected_grpo = stratified_sample_by_domain(grpo_trajectories, max_trajectories)
+    # Reserve ~25% for rotating domain-stratified gold demonstrations alongside ~75% real GRPO experience
+    gold_quota = min(len(gold_trajectories), max(1, int(max_trajectories * 0.25))) if gold_trajectories else 0
+    grpo_quota = max_trajectories - gold_quota
+    selected_grpo = stratified_sample_by_domain(grpo_trajectories, grpo_quota)
     remaining_quota = max(0, max_trajectories - len(selected_grpo))
     selected_gold = stratified_sample_by_domain(gold_trajectories, remaining_quota)
     trajectories = selected_grpo + selected_gold
@@ -539,21 +541,29 @@ def train_slm_qlora(
 
     import random
 
+    val_sft_tokenized: List[Tuple[torch.Tensor, torch.Tensor, float]] = []
+    train_sft_tokenized = list(sft_tokenized)
+    if len(train_sft_tokenized) >= 16:
+        val_count = max(4, min(32, len(train_sft_tokenized) // 10))
+        val_sft_tokenized = train_sft_tokenized[:val_count]
+        train_sft_tokenized = train_sft_tokenized[val_count:]
+
     actual_batch_size = max(1, min(batch_size, 8))
     sft_loader = (
-        DataLoader(sft_tokenized, batch_size=actual_batch_size, shuffle=True, collate_fn=collate_fn)
-        if sft_tokenized
+        DataLoader(train_sft_tokenized, batch_size=actual_batch_size, shuffle=True, collate_fn=collate_fn)
+        if train_sft_tokenized
         else None
     )
 
     initial_loss = 0.0
     final_loss = 0.0
     sft_mean_loss = 0.0
+    val_unsmoothed_loss = 0.0
     dpo_mean_loss = 0.0
     dpo_initial_loss = 0.0
     dpo_final_loss = 0.0
     step_count = 0
-    total_samples = len(dpo_tokenized) + len(sft_tokenized)
+    total_samples = len(dpo_tokenized) + len(train_sft_tokenized)
     batch_losses: list[float] = []
     sft_losses: list[float] = []
     dpo_losses: list[float] = []
@@ -739,6 +749,25 @@ def train_slm_qlora(
             f"| DPO+NLL Mean: {dpo_mean_loss:.4f} ({batches} steps)"
         )
 
+    if val_sft_tokenized:
+        model.eval()
+        val_losses: list[float] = []
+        with torch.no_grad():
+            for v_ids, v_lbls, _ in val_sft_tokenized:
+                p_ids, p_lbls, p_mask = _pad_1d_multiple_of_8(v_ids, v_lbls, pad_id)
+                _, val_nll = compute_masked_logp_and_nll(
+                    model,
+                    p_ids.to(device),
+                    p_mask.to(device),
+                    p_lbls.to(device),
+                    label_smoothing=0.0,
+                )
+                if val_nll is not None and torch.isfinite(val_nll):
+                    val_losses.append(float(val_nll.item()))
+        if val_losses:
+            val_unsmoothed_loss = sum(val_losses) / len(val_losses)
+            print(f"  [Val Split] Held-Out Unsmoothed Loss: {val_unsmoothed_loss:.4f} ({len(val_losses)} samples)")
+
     if torch.cuda.is_available():
         try:
             torch.cuda.synchronize()
@@ -781,7 +810,9 @@ def train_slm_qlora(
         "device": gpu_name,
         "epochs": epochs,
         "samplesTrained": total_samples,
-        "sftSamplesTrained": len(sft_tokenized),
+        "sftSamplesTrained": len(train_sft_tokenized),
+        "valSamplesEvaluated": len(val_sft_tokenized),
+        "droppedTooLong": dropped_too_long,
         "dpoPairsTrained": len(dpo_tokenized),
         "dpoBeta": dpo_beta,
         "nllWeight": nll_weight,
@@ -789,6 +820,7 @@ def train_slm_qlora(
         "initialLoss": round(initial_loss, 4),
         "finalLoss": round(final_loss, 4),
         "sftMeanLoss": round(sft_mean_loss, 4),
+        "valUnsmoothedLoss": round(val_unsmoothed_loss, 4),
         "dpoMeanLoss": round(dpo_mean_loss, 4),
         "dpoInitialLoss": round(dpo_initial_loss, 4),
         "dpoFinalLoss": round(dpo_final_loss, 4),

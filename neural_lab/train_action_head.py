@@ -811,6 +811,8 @@ def train_action_transformer(
     final_loss = 0.0
     avg_acc = 0.0
     avg_aim_deg = 0.0
+    avg_gold_aim_deg = 0.0
+    avg_onpolicy_aim_deg = 0.0
     avg_tool_acc = 0.0
     avg_ppo_loss = 0.0
     avg_val_loss = 0.0
@@ -829,6 +831,10 @@ def train_action_transformer(
         epoch_entropy = 0.0
         epoch_clip_frac = 0.0
         epoch_aim_err = 0.0
+        epoch_gold_aim_err = 0.0
+        gold_aim_batches = 0
+        epoch_onpolicy_aim_err = 0.0
+        onpolicy_aim_batches = 0
         epoch_move_err = 0.0
         epoch_discrete_acc = 0.0
         epoch_tool_acc = 0.0
@@ -875,7 +881,7 @@ def train_action_transformer(
             if gold_mask.any():
                 gw = b_w[gold_mask].clamp(min=0.25)
                 gw = gw / gw.mean().clamp(min=1e-4)
-                l_aim_g = (F.mse_loss(pred_aim[gold_mask].float(), b_aim[gold_mask].float(), reduction="none").mean(dim=(1, 2)) * gw).mean() * 0.006
+                l_aim_g = (F.mse_loss(pred_aim[gold_mask].float(), b_aim[gold_mask].float(), reduction="none").mean(dim=(1, 2)) * gw).mean() * 0.015
                 l_mov_g = (F.mse_loss(pred_move[gold_mask].float(), b_move[gold_mask].float(), reduction="none").mean(dim=(1, 2)) * gw).mean() * 1.5
                 l_dsc_g = (F.binary_cross_entropy_with_logits(pred_discrete_logits[gold_mask].float(), b_disc[gold_mask].float(), reduction="none").mean(dim=(1, 2)) * gw).mean() * 1.5
                 l_ext_g = (F.binary_cross_entropy_with_logits(pred_ext_logits[gold_mask].float(), b_ext[gold_mask].float(), reduction="none").mean(dim=(1, 2)) * gw).mean() * 0.75
@@ -889,10 +895,10 @@ def train_action_transformer(
                 l_gate = F.binary_cross_entropy_with_logits(pred_gate_logit[tool_sup_mask].float(), b_gate[tool_sup_mask].float()).mean() * 0.4
                 loss_tool = l_tool + l_gate
 
-            # 4. Critic Value V(s) Loss & Entropy Exploration Bonus
+            # 4. Critic Value V(s) Loss & Damped Entropy Exploration Bonus
             loss_val = F.smooth_l1_loss(pred_val.float(), b_val.float()) * 0.5
             mean_ent = ent.mean()
-            loss_ent = -0.015 * mean_ent
+            loss_ent = -0.002 * mean_ent
 
             total_loss = 0.50 * loss_ppo + loss_kl + loss_anchor + loss_tool + loss_val + loss_ent
             if not torch.isfinite(total_loss):
@@ -915,6 +921,12 @@ def train_action_transformer(
             epoch_clip_frac += clip_frac_val
             with torch.no_grad():
                 epoch_aim_err += float(torch.abs(pred_aim - b_aim).mean().item())
+                if gold_mask.any():
+                    epoch_gold_aim_err += float(torch.abs(pred_aim[gold_mask] - b_aim[gold_mask]).mean().item())
+                    gold_aim_batches += 1
+                if fresh_mask.any():
+                    epoch_onpolicy_aim_err += float(torch.abs(pred_aim[fresh_mask] - b_aim[fresh_mask]).mean().item())
+                    onpolicy_aim_batches += 1
                 epoch_move_err += float(torch.abs(pred_move - b_move).mean().item())
                 disc_preds = (torch.sigmoid(pred_discrete_logits) >= 0.5).float()
                 epoch_discrete_acc += float((disc_preds == b_disc).float().mean().item())
@@ -928,6 +940,8 @@ def train_action_transformer(
         avg_entropy = epoch_entropy / max(1, batches)
         avg_clip_frac = epoch_clip_frac / max(1, batches)
         avg_aim_deg = epoch_aim_err / max(1, batches)
+        avg_gold_aim_deg = (epoch_gold_aim_err / gold_aim_batches) if gold_aim_batches > 0 else avg_aim_deg
+        avg_onpolicy_aim_deg = (epoch_onpolicy_aim_err / onpolicy_aim_batches) if onpolicy_aim_batches > 0 else avg_aim_deg
         avg_move_err = epoch_move_err / max(1, batches)
         avg_acc = (epoch_discrete_acc / max(1, batches)) * 100.0
         avg_tool_acc = (epoch_tool_acc / max(1, batches)) * 100.0
@@ -940,7 +954,7 @@ def train_action_transformer(
         vram_mb = torch.cuda.memory_allocated() / (1024 * 1024) if torch.cuda.is_available() else 0
         print(
             f"  Epoch {epoch:2d}/{epochs:2d} | Loss: {avg_loss:.4f} (PPO: {avg_ppo_loss:.4f}, V: {avg_val_loss:.4f}, Clip: {avg_clip_frac:.2f}) | "
-            f"AimErr: {avg_aim_deg:.2f}° (std={float(aim_s[0]):.1f}°/{float(aim_s[1]):.1f}°) | Disc: {avg_acc:.1f}% | VRAM: {vram_mb:.0f} MB"
+            f"AimErr gold/onpol: {avg_gold_aim_deg:.2f}°/{avg_onpolicy_aim_deg:.2f}° (std={float(aim_s[0]):.1f}°/{float(aim_s[1]):.1f}°) | Disc: {avg_acc:.1f}% | VRAM: {vram_mb:.0f} MB"
         )
 
     ckpt_path = CHECKPOINT_DIR / "action_head_latest.pt"
@@ -965,7 +979,9 @@ def train_action_transformer(
         "final_loss": round(final_loss, 4),
         "discrete_accuracy_pct": round(avg_acc, 2),
         "tool_dispatch_accuracy_pct": round(avg_tool_acc, 2),
-        "aim_error_deg": round(avg_aim_deg, 2),
+        "aim_error_deg": round(avg_gold_aim_deg, 2),
+        "gold_aim_error_deg": round(avg_gold_aim_deg, 2),
+        "onpolicy_aim_error_deg": round(avg_onpolicy_aim_deg, 2),
         "realTransitionsLoaded": num_real,
         "realMotorChunksLoaded": num_fresh,
         "goldChunksLoaded": num_gold,
