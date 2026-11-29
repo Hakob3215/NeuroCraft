@@ -272,8 +272,8 @@ def train_lockstep_bulk(
     rollout_chunks: int = 1024,
     ppo_epochs: int = 2,
     batch_size: int = 64,
-    gold_ratio: float = 0.5,
-    lr: float = 3e-5,
+    gold_ratio: float = 0.1,
+    lr: float = 2e-5,
     port: int = 25600,
     max_minutes: Optional[float] = None,
     bench_only: bool = False,
@@ -351,6 +351,8 @@ def train_lockstep_bulk(
     last_gold_aim_deg = 0.0
     last_onpol_aim_deg = 0.0
     last_clip_frac = 0.0
+    last_val_loss = 0.0
+    last_explained_var = 0.0
     ppo_updates = 0
     optimizer = torch.optim.AdamW(model.parameters(), lr=lr, weight_decay=1e-4)
 
@@ -376,16 +378,16 @@ def train_lockstep_bulk(
                     out = model(lat_t.to(dtype), prop_t.to(dtype), voxels=vox_t, entities=ent_t.to(dtype))
                     aim_mu = torch.nan_to_num(out["trajectory_aim"].float(), nan=0.0)
                     move_mu = torch.nan_to_num(out["trajectory_movement"].float(), nan=0.0)
-                    disc_probs = torch.nan_to_num(out["trajectory_discrete_probs"].float(), nan=0.5).clamp(0.02, 0.98)
-                    ext_probs = torch.nan_to_num(out["trajectory_extended_probs"].float(), nan=0.0).clamp(0.02, 0.98)
+                    disc_logits = torch.nan_to_num(out["trajectory_discrete_logits"].float(), nan=0.0).clamp(-10.0, 10.0)
+                    ext_logits = torch.nan_to_num(out["trajectory_extended_logits"].float(), nan=0.0).clamp(-10.0, 10.0)
 
                     aim_std, move_std = model.get_action_stds()
                     aim_act = aim_mu + torch.randn_like(aim_mu) * aim_std.view(1, 1, 2)
                     aim_act[:, :, 0] = aim_act[:, :, 0].clamp(-180.0, 180.0)
                     aim_act[:, :, 1] = aim_act[:, :, 1].clamp(-90.0, 90.0)
                     move_act = (move_mu + torch.randn_like(move_mu) * move_std.view(1, 1, 2)).clamp(-1.0, 1.0)
-                    disc_act = torch.bernoulli(disc_probs)
-                    ext_act = torch.bernoulli(ext_probs)
+                    disc_act = torch.distributions.Bernoulli(logits=disc_logits).sample()
+                    ext_act = torch.distributions.Bernoulli(logits=ext_logits).sample()
 
                     old_logp, _, old_val = model.evaluate_action_chunk(out, aim_act, move_act, disc_act, ext_act)
 
@@ -425,7 +427,7 @@ def train_lockstep_bulk(
                 buf_ext.append(ext_act)
                 buf_tool.append(tool_t)
                 buf_old_logp.append(torch.nan_to_num(old_logp, nan=0.0, posinf=0.0, neginf=-5.0))
-                buf_old_val.append(torch.nan_to_num(old_val, nan=0.0, posinf=1.0, neginf=0.0))
+                buf_old_val.append(torch.nan_to_num(old_val, nan=0.0, posinf=10.0, neginf=-10.0))
                 buf_rew.append(rewards)
                 buf_done.append(dones)
 
@@ -475,7 +477,7 @@ def train_lockstep_bulk(
             rollout_cps = (steps_this_rollout * num_arenas) / rollout_dt
             rollout_tps = rollout_cps * CHUNK_SIZE
 
-            # Compute GAE returns & advantages across [T, N]
+            # Compute GAE returns & advantages across [T, N] with live V(s_T) bootstrap
             T = len(buf_rew)
             rew_t = torch.stack(buf_rew, dim=0)     # [T, N]
             done_t = torch.stack(buf_done, dim=0)   # [T, N]
@@ -484,7 +486,10 @@ def train_lockstep_bulk(
             ret_t = torch.zeros_like(rew_t)
             gamma, lam = 0.95, 0.90
             gae = torch.zeros(num_arenas, dtype=torch.float32, device=device)
-            next_val = torch.zeros(num_arenas, dtype=torch.float32, device=device)
+            with torch.no_grad():
+                last_lat, last_prop, last_vox, last_ent, _ = obs_list_to_tensors(obs, latents_map, device)
+                last_out = model(last_lat.to(dtype), last_prop.to(dtype), voxels=last_vox, entities=last_ent.to(dtype))
+                next_val = torch.nan_to_num(last_out["value"].float(), nan=0.0, posinf=10.0, neginf=-10.0)
             for t_idx in reversed(range(T)):
                 mask = 1.0 - done_t[t_idx]
                 delta = rew_t[t_idx] + gamma * next_val * mask - val_t[t_idx]
@@ -492,6 +497,15 @@ def train_lockstep_bulk(
                 adv_t[t_idx] = gae
                 ret_t[t_idx] = gae + val_t[t_idx]
                 next_val = val_t[t_idx]
+
+            ret_flat = ret_t.reshape(-1)
+            val_flat = val_t.reshape(-1)
+            ret_var = torch.var(ret_flat, unbiased=False)
+            if float(ret_var.item()) > 1e-6:
+                ev = 1.0 - float(torch.var(ret_flat - val_flat, unbiased=False).item()) / float(ret_var.item())
+                last_explained_var = max(-2.0, min(1.0, ev))
+            else:
+                last_explained_var = 0.0
 
             # Flatten [T, N, ...] -> [T*N, ...]
             f_lat = torch.cat(buf_lat, dim=0)
@@ -504,7 +518,7 @@ def train_lockstep_bulk(
             f_ext = torch.cat(buf_ext, dim=0)
             f_tool = torch.cat(buf_tool, dim=0)
             f_gate = torch.zeros_like(f_tool, dtype=torch.float32)
-            f_val_tgt = torch.sigmoid(ret_t.reshape(-1) * 0.5)
+            f_val_tgt = ret_flat
             f_w = torch.ones_like(f_val_tgt)
             f_is_gold = torch.zeros_like(f_val_tgt)
             f_old_logp = torch.cat(buf_old_logp, dim=0)
@@ -545,7 +559,8 @@ def train_lockstep_bulk(
 
                 g_aim_sum, g_aim_cnt = 0.0, 0
                 o_aim_sum, o_aim_cnt = 0.0, 0
-                clip_sum, b_cnt = 0.0, 0
+                clip_sum, fresh_b_cnt = 0.0, 0
+                val_loss_sum, b_cnt = 0.0, 0
 
                 for _ep in range(ppo_epochs):
                     model.eval()
@@ -561,13 +576,17 @@ def train_lockstep_bulk(
 
                         loss_ppo = torch.tensor(0.0, device=device)
                         loss_kl = torch.tensor(0.0, device=device)
+                        loss_val = torch.tensor(0.0, device=device)
                         if fresh_m.any():
-                            ratio = torch.exp((new_lp - b_old_lp).clamp(-4.0, 4.0))
+                            delta_lp = ((new_lp - b_old_lp) * float(CHUNK_SIZE)).clamp(-4.0, 4.0)
+                            ratio = torch.exp(delta_lp)
                             s1 = ratio * b_adv
                             s2 = torch.clamp(ratio, 0.8, 1.2) * b_adv
                             loss_ppo = -torch.min(s1, s2)[fresh_m].mean()
-                            loss_kl = 0.05 * ((new_lp - b_old_lp)[fresh_m] ** 2).mean()
+                            loss_kl = 0.01 * ((new_lp - b_old_lp)[fresh_m] ** 2).mean()
+                            loss_val = F.smooth_l1_loss(pred_val[fresh_m].float(), b_val[fresh_m].float()) * 0.5
                             clip_sum += float(((ratio[fresh_m] - 1.0).abs() > 0.2).float().mean().item())
+                            fresh_b_cnt += 1
 
                         loss_anchor = torch.tensor(0.0, device=device)
                         if gold_m.any():
@@ -576,16 +595,16 @@ def train_lockstep_bulk(
                             l_aim = (F.mse_loss(out["trajectory_aim"][gold_m].float(), b_aim[gold_m].float(), reduction="none").mean(dim=(1, 2)) * gw).mean() * 0.015
                             l_mov = (F.mse_loss(out["trajectory_movement"][gold_m].float(), b_move[gold_m].float(), reduction="none").mean(dim=(1, 2)) * gw).mean() * 1.5
                             l_dsc = (F.binary_cross_entropy_with_logits(out["trajectory_discrete_logits"][gold_m].float(), b_disc[gold_m].float(), reduction="none").mean(dim=(1, 2)) * gw).mean() * 1.5
-                            loss_anchor = (l_aim + l_mov + l_dsc) * 0.35
+                            loss_anchor = (l_aim + l_mov + l_dsc) * 0.02
 
-                        loss_val = F.smooth_l1_loss(pred_val.float(), b_val.float()) * 0.5
-                        loss_ent = -0.002 * ent.mean()
-                        total_loss = 0.50 * loss_ppo + loss_kl + loss_anchor + loss_val + loss_ent
+                        loss_ent = -0.0001 * ent.mean()
+                        total_loss = 1.0 * loss_ppo + loss_kl + loss_anchor + loss_val + loss_ent
                         if not torch.isfinite(total_loss):
                             continue
                         total_loss.backward()
                         torch.nn.utils.clip_grad_norm_(model.parameters(), 1.0)
                         optimizer.step()
+                        val_loss_sum += float(loss_val.detach().item())
                         with torch.no_grad():
                             model.aim_log_std.data.clamp_(math.log(AIM_STD_MIN), math.log(AIM_STD_MAX))
                             model.move_log_std.data.clamp_(math.log(MOVE_STD_MIN), math.log(MOVE_STD_MAX))
@@ -600,22 +619,26 @@ def train_lockstep_bulk(
                 ppo_updates += 1
                 last_gold_aim_deg = g_aim_sum / max(1, g_aim_cnt)
                 last_onpol_aim_deg = o_aim_sum / max(1, o_aim_cnt)
-                last_clip_frac = clip_sum / max(1, b_cnt)
+                last_clip_frac = clip_sum / max(1, fresh_b_cnt)
+                last_val_loss = val_loss_sum / max(1, b_cnt)
 
-            aim_s, _ = model.get_action_stds()
+            aim_s, move_s = model.get_action_stds()
             elapsed_now = max(1e-4, time.perf_counter() - t_start)
             e2e_cps = chunks_collected / elapsed_now
             target_label = f"{max_minutes:.1f}m" if max_minutes is not None else f"{total_chunks} chunks"
+            mean_rew = float(rew_t.mean().item())
             print(
                 f"  [Lockstep {chunks_collected} ({target_label})] "
                 f"Rollout: {rollout_cps:.1f} c/s ({rollout_tps:.0f} TPS) | E2E: {e2e_cps:.1f} c/s | "
-                f"Eps: {episodes_passed}/{episodes_finished} passed | "
+                f"Eps: {episodes_passed}/{episodes_finished} passed | Rew: {mean_rew:+.4f} | "
+                f"EV: {last_explained_var:+.3f} VLoss: {last_val_loss:.3f} | "
                 f"GoldAimErr: {last_gold_aim_deg:.2f}° (std={float(aim_s[0].detach().item()):.2f}°/{float(aim_s[1].detach().item()):.2f}°) | "
                 f"Clip: {last_clip_frac:.3f}"
             )
             if not bench_only:
                 hist_rec = {
                     "timestamp": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+                    "rollout": ppo_updates,
                     "cumulative_chunks": cumulative_chunks_offset + chunks_collected,
                     "session_chunks": chunks_collected,
                     "num_arenas": num_arenas,
@@ -625,11 +648,14 @@ def train_lockstep_bulk(
                     "episodes_finished": episodes_finished,
                     "episodes_passed": episodes_passed,
                     "pass_rate_pct": round((episodes_passed / max(1, episodes_finished)) * 100.0, 2),
-                    "mean_chunk_reward": round(float(rew_t.mean().item()), 4),
+                    "mean_chunk_reward": round(mean_rew, 4),
+                    "value_loss": round(last_val_loss, 4),
+                    "explained_var": round(last_explained_var, 4),
                     "gold_aim_error_deg": round(last_gold_aim_deg, 2),
                     "onpolicy_aim_error_deg": round(last_onpol_aim_deg, 2),
                     "aim_yaw_std_deg": round(float(aim_s[0].detach().item()), 2),
                     "aim_pitch_std_deg": round(float(aim_s[1].detach().item()), 2),
+                    "move_std": round(float(move_s.mean().detach().item()), 3),
                     "clip_fraction": round(last_clip_frac, 4),
                     "per_arena_stats": {k: dict(v) for k, v in per_arena_stats.items()},
                 }
@@ -694,8 +720,8 @@ if __name__ == "__main__":
     parser.add_argument("--rollout-chunks", type=int, default=1024, help="Chunks per Clipped PPO update")
     parser.add_argument("--ppo-epochs", type=int, default=2, help="PPO epochs per rollout")
     parser.add_argument("--batch-size", type=int, default=64, help="Mini-batch size")
-    parser.add_argument("--gold-ratio", type=float, default=0.5, help="Gold Bank anchor ratio relative to fresh rollout size")
-    parser.add_argument("--lr", type=float, default=3e-5, help="Learning rate")
+    parser.add_argument("--gold-ratio", type=float, default=0.1, help="Gold Bank anchor ratio relative to fresh rollout size")
+    parser.add_argument("--lr", type=float, default=2e-5, help="Learning rate")
     parser.add_argument("--port", type=int, default=25600, help="Localhost lockstep RPC port")
     parser.add_argument("--bench-only", action="store_true", help="Benchmark throughput without saving weights or history")
     args = parser.parse_args()

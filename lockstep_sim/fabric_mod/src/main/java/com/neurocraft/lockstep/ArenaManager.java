@@ -83,12 +83,18 @@ public class ArenaManager {
         level.setDayTime(6000);
         level.setWeatherParameters(100000, 0, false, false);
 
-        // Phase 1: Force-load and synchronously materialize chunks for all N arenas in a compact 4-column grid
+        // Phase 1: Force-load 4x4 80-block grid centered around spawn (-120,-40,+40,+120 => chunks -9..+8, inside permanent spawn chunks)
         for (int i = 0; i < arenaTypes.size(); i++) {
-            int ox = (i % 4) * ARENA_SPACING;
+            int ox = ((i % 4) - 2) * ARENA_SPACING + 40;
             int oy = BASE_Y;
-            int oz = (i / 4) * ARENA_SPACING;
+            int oz = ((i / 4) - 2) * ARENA_SPACING + 40;
             ChunkPos centerChunk = new ChunkPos(new BlockPos(ox, oy, oz));
+            level.getChunkSource().addRegionTicket(
+                net.minecraft.server.level.TicketType.START,
+                centerChunk,
+                3,
+                net.minecraft.util.Unit.INSTANCE
+            );
             for (int cx = -2; cx <= 2; cx++) {
                 for (int cz = -2; cz <= 2; cz++) {
                     level.setChunkForced(centerChunk.x + cx, centerChunk.z + cz, true);
@@ -96,15 +102,26 @@ public class ArenaManager {
                 }
             }
         }
-        // Advance 2 ticks so ChunkMap promotes all force-loaded chunks to full ENTITY_TICKING status
+        // Advance 3 ticks so ChunkMap promotes all arenas cleanly
         server.tickServer(() -> false);
         server.tickServer(() -> false);
+        server.tickServer(() -> false);
+        int entityTickingCount = 0;
+        for (int i = 0; i < arenaTypes.size(); i++) {
+            int ox = ((i % 4) - 2) * ARENA_SPACING + 40;
+            int oz = ((i / 4) - 2) * ARENA_SPACING + 40;
+            if (level.isPositionEntityTicking(new BlockPos(ox, BASE_Y, oz - 4))
+                && level.isPositionEntityTicking(new BlockPos(ox, BASE_Y, oz + 4))) {
+                entityTickingCount++;
+            }
+        }
+        LockstepMod.LOGGER.info("[ArenaManager] initArenas entityTicking={}/{}", entityTickingCount, arenaTypes.size());
 
         // Phase 2: Spawn bots and initialize arenas
         for (int i = 0; i < arenaTypes.size(); i++) {
-            int ox = (i % 4) * ARENA_SPACING;
+            int ox = ((i % 4) - 2) * ARENA_SPACING + 40;
             int oy = BASE_Y;
-            int oz = (i / 4) * ARENA_SPACING;
+            int oz = ((i / 4) - 2) * ARENA_SPACING + 40;
 
             LockstepBotActor bot = new LockstepBotActor(server, level, "LockBot_" + i);
             level.addNewPlayer(bot);
@@ -153,6 +170,8 @@ public class ArenaManager {
         if (s.goalPos != null) {
             s.prevGoalDist = s.bot.position().distanceTo(s.goalPos);
         }
+        s.bot.syncEquipmentAttributes();
+        level.getChunkSource().move(s.bot);
     }
 
     private void fill(int x1, int y1, int z1, int x2, int y2, int z2, Block block) {

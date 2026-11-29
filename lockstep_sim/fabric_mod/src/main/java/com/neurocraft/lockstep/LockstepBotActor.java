@@ -18,6 +18,7 @@ import net.minecraft.server.network.ServerGamePacketListenerImpl;
 import net.minecraft.world.InteractionHand;
 import net.minecraft.world.damagesource.DamageSource;
 import net.minecraft.world.entity.Entity;
+import net.minecraft.world.entity.EquipmentSlot;
 import net.minecraft.world.entity.LivingEntity;
 import net.minecraft.world.entity.projectile.AbstractArrow;
 import net.minecraft.world.item.BlockItem;
@@ -33,6 +34,7 @@ import net.minecraft.world.phys.HitResult;
 import net.minecraft.world.phys.Vec3;
 import org.jetbrains.annotations.Nullable;
 
+import java.util.EnumMap;
 import java.util.List;
 import java.util.UUID;
 
@@ -52,6 +54,7 @@ public class LockstepBotActor extends ServerPlayer {
     private double baseMfPitchRad = 0.0;
     private int bowChargeTicks = 0;
     private int placeCooldown = 0;
+    private final EnumMap<EquipmentSlot, ItemStack> lastSyncedEquipment = new EnumMap<>(EquipmentSlot.class);
 
     private static class DummyConnection extends Connection {
         DummyConnection() {
@@ -116,6 +119,28 @@ public class LockstepBotActor extends ServerPlayer {
         this.bowChargeTicks = 0;
         this.placeCooldown = 0;
         this.invulnerableTime = 0;
+        this.attackStrengthTicker = 20;
+        this.syncEquipmentAttributes();
+    }
+
+    /**
+     * Mirrors LivingEntity.detectEquipmentUpdates() so MAINHAND sword damage, attack speed,
+     * and CHEST/OFFHAND armor attributes apply in lockstep without ServerGamePacketListenerImpl.tick().
+     */
+    public void syncEquipmentAttributes() {
+        for (EquipmentSlot slot : EquipmentSlot.values()) {
+            ItemStack current = this.getItemBySlot(slot);
+            ItemStack prev = this.lastSyncedEquipment.getOrDefault(slot, ItemStack.EMPTY);
+            if (!ItemStack.matches(prev, current)) {
+                if (!prev.isEmpty()) {
+                    this.getAttributes().removeAttributeModifiers(prev.getAttributeModifiers(slot));
+                }
+                if (!current.isEmpty()) {
+                    this.getAttributes().addTransientAttributeModifiers(current.getAttributeModifiers(slot));
+                }
+                this.lastSyncedEquipment.put(slot, current.copy());
+            }
+        }
     }
 
     public void resetChunkCounters() {
@@ -166,6 +191,7 @@ public class LockstepBotActor extends ServerPlayer {
         boolean swapSlot
     ) {
         if (this.diedThisEpisode) return;
+        this.syncEquipmentAttributes();
         if (this.placeCooldown > 0) this.placeCooldown--;
 
         // 1. Apply aim relative to tick-0 camera frame (matching vlaClient.ts executeMotorActionChunk)
