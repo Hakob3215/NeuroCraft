@@ -6201,7 +6201,7 @@ test('91. Headless Fabric 1.20.4 Lockstep mod parity, anti-explosion pass guard,
   assert.ok(mixinSrc.includes('waitUntilNextTick()V') && mixinSrc.includes('onLockstepBarrier'), 'MinecraftServerMixin must redirect waitUntilNextTick into LockstepBridge');
 
   const trainerSrc = fs.readFileSync(path.join(rootDir, 'neural_lab', 'train_lockstep_motor.py'), 'utf8');
-  assert.ok(trainerSrc.includes('AIM_STD_MAX') && trainerSrc.includes('-0.002 * ent.mean()'), 'train_lockstep_motor.py must share damped entropy & bounded stds');
+  assert.ok(trainerSrc.includes('AIM_STD_MAX') && trainerSrc.includes('-0.0001 * ent.mean()'), 'train_lockstep_motor.py must share damped entropy & bounded stds');
   assert.ok(trainerSrc.includes('--minutes') && trainerSrc.includes('lockstep_history.jsonl') && trainerSrc.includes('--gold-ratio'), 'train_lockstep_motor.py must support --minutes, --gold-ratio, and lockstep_history.jsonl');
   assert.ok(fs.existsSync(path.join(rootDir, 'neural_lab', 'render_lockstep_curves.py')), 'render_lockstep_curves.py must exist');
 

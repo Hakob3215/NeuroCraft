@@ -65,32 +65,37 @@ SURVIVAL_MACRO_GOALS: List[str] = [
 
 
 class LiveSurvivalSLM:
-    """Optional 4-bit Qwen2.5-Coder-1.5B director queried periodically for survival intents & GUI ops."""
+    """Optional BF16 Qwen2.5-Coder-1.5B director with dynamic CPU offload during PPO backprop."""
 
     def __init__(self, device: str):
-        from transformers import AutoModelForCausalLM, AutoTokenizer, BitsAndBytesConfig
+        from transformers import AutoModelForCausalLM, AutoTokenizer
         from peft import PeftModel
 
+        self.device = device
         model_id = os.environ.get("SLM_MODEL_ID", "Qwen/Qwen2.5-Coder-1.5B-Instruct")
         adapter_dir = CHECKPOINT_DIR / "slm_minecraft_savant_latest"
-        bnb = BitsAndBytesConfig(
-            load_in_4bit=True,
-            bnb_4bit_quant_type="nf4",
-            bnb_4bit_compute_dtype=torch.bfloat16,
-            bnb_4bit_use_double_quant=True,
-        )
-        print(f"[Survival-SLM] Loading 4-bit {model_id} for periodic survival planning...")
+        print(f"[Survival-SLM] Loading BF16 {model_id} for periodic survival planning...")
         self.tok = AutoTokenizer.from_pretrained(model_id)
         if self.tok.pad_token_id is None:
             self.tok.pad_token = self.tok.eos_token
         self.model = AutoModelForCausalLM.from_pretrained(
             model_id,
-            quantization_config=bnb,
+            dtype=torch.bfloat16 if device.startswith("cuda") else torch.float32,
             device_map=device if device.startswith("cuda") else "cpu",
         )
         if adapter_dir.exists():
             self.model = PeftModel.from_pretrained(self.model, str(adapter_dir))
+            self.model = self.model.merge_and_unload()
         self.model.eval()
+
+    def offload(self) -> None:
+        if self.device.startswith("cuda"):
+            self.model.to("cpu")
+            torch.cuda.empty_cache()
+
+    def reload(self) -> None:
+        if self.device.startswith("cuda"):
+            self.model.to(self.device)
 
     @torch.no_grad()
     def plan_bot(self, summary: Dict[str, Any]) -> Tuple[torch.Tensor, Optional[Tuple[str, str]]]:
@@ -355,6 +360,9 @@ def train_lockstep_survival(
             rollout_cps = (steps_this_rollout * num_bots) / rollout_dt
             rollout_tps = rollout_cps * CHUNK_SIZE
 
+            if live_planner is not None:
+                live_planner.offload()
+
             ppo_stats = run_ppo_rollout_update(
                 model=model,
                 optimizer=optimizer,
@@ -382,6 +390,8 @@ def train_lockstep_survival(
                 bench_only=False,
                 per_slot_latents=per_bot_latents,
             )
+            if live_planner is not None:
+                live_planner.reload()
             ppo_updates += 1
             mean_rew = ppo_stats["mean_rew"]
             last_ev = ppo_stats["explained_var"]
