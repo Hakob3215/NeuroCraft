@@ -71,16 +71,20 @@ ARENA_PROMPTS: Dict[str, str] = {a: p for a, _, p in DEFAULT_ARENA_POOL}
 ARENA_TOOLS: Dict[str, str] = {a: t for a, t, _ in DEFAULT_ARENA_POOL}
 
 
-def load_or_compute_motor_latents(device: str) -> Dict[str, torch.Tensor]:
+def load_or_compute_prompt_latents(
+    prompts_dict: Dict[str, str],
+    cache_path: Path,
+    device: str,
+) -> Dict[str, torch.Tensor]:
     """
-    Loads cached 1,536-dim Qwen2.5-Coder-1.5B latent intent vectors per arena prompt,
-    or computes them once from the local SLM checkpoint and frees SLM VRAM immediately.
+    Loads or extracts 1,536-dim Qwen2.5-Coder-1.5B latent intent vectors for a dict of prompt strings,
+    caching to disk and freeing SLM VRAM immediately.
     """
     RESULTS_DIR.mkdir(parents=True, exist_ok=True)
-    if CACHED_LATENTS_PATH.exists():
+    if cache_path.exists():
         try:
-            cached = torch.load(CACHED_LATENTS_PATH, map_location="cpu", weights_only=True)
-            if isinstance(cached, dict) and all(k in cached and cached[k].shape == (LATENT_DIM,) for k in ARENA_PROMPTS):
+            cached = torch.load(cache_path, map_location="cpu", weights_only=True)
+            if isinstance(cached, dict) and all(k in cached and cached[k].shape == (LATENT_DIM,) for k in prompts_dict):
                 return {k: v.float().to(device) for k, v in cached.items()}
         except Exception as e:
             print(f"[Lockstep] Cache reload notice ({e}); recomputing SLM latents...")
@@ -92,7 +96,7 @@ def load_or_compute_motor_latents(device: str) -> Dict[str, torch.Tensor]:
 
         model_id = os.environ.get("SLM_MODEL_ID", "Qwen/Qwen2.5-Coder-1.5B-Instruct")
         adapter_dir = CHECKPOINT_DIR / "slm_minecraft_savant_latest"
-        print(f"[Lockstep] Extracting 1,536-dim SLM latent intents from {model_id}...")
+        print(f"[Lockstep] Extracting {len(prompts_dict)} x 1,536-dim SLM latent intents from {model_id}...")
         tok = AutoTokenizer.from_pretrained(model_id)
         slm = AutoModelForCausalLM.from_pretrained(
             model_id,
@@ -104,7 +108,7 @@ def load_or_compute_motor_latents(device: str) -> Dict[str, torch.Tensor]:
             slm = slm.merge_and_unload()
         slm.eval()
         with torch.no_grad():
-            for arena_type, prompt in ARENA_PROMPTS.items():
+            for key, prompt in prompts_dict.items():
                 msgs = [
                     {"role": "system", "content": "You are NeuroCraft, an autonomous Minecraft survival & combat agent."},
                     {"role": "user", "content": prompt},
@@ -113,28 +117,40 @@ def load_or_compute_motor_latents(device: str) -> Dict[str, torch.Tensor]:
                 enc = tok(text, return_tensors="pt").to(slm.device)
                 out = slm(**enc, output_hidden_states=True, use_cache=False)
                 h = out.hidden_states[-1][0, -1, :].float().cpu()
-                latents_cpu[arena_type] = h
+                latents_cpu[key] = h
         del slm, tok
         if torch.cuda.is_available():
             torch.cuda.empty_cache()
-        torch.save(latents_cpu, CACHED_LATENTS_PATH)
-        print(f"[Lockstep] Cached {len(latents_cpu)} real SLM intent latents to {CACHED_LATENTS_PATH}")
+        torch.save(latents_cpu, cache_path)
+        print(f"[Lockstep] Cached {len(latents_cpu)} real SLM intent latents to {cache_path}")
     except Exception as e:
         print(f"[Lockstep] Warning: Could not load SLM for latent extraction ({e}); using deterministic fallback latents.")
-        for idx, arena_type in enumerate(ARENA_PROMPTS.keys()):
+        for idx, key in enumerate(prompts_dict.keys()):
             gen = torch.Generator().manual_seed(4200 + idx)
-            latents_cpu[arena_type] = torch.randn(LATENT_DIM, generator=gen) * 0.5
+            latents_cpu[key] = torch.randn(LATENT_DIM, generator=gen) * 0.5
 
     return {k: v.float().to(device) for k, v in latents_cpu.items()}
+
+
+def load_or_compute_motor_latents(device: str) -> Dict[str, torch.Tensor]:
+    """Loads cached 1,536-dim SLM latent intent vectors per gym arena prompt."""
+    return load_or_compute_prompt_latents(ARENA_PROMPTS, CACHED_LATENTS_PATH, device)
 
 
 class FabricLockstepEnv:
     """Manages lifecycle and synchronous TCP JSON-lines RPC with the Fabric 1.20.4 Lockstep server."""
 
-    def __init__(self, port: int = 25600, heap_gb: int = 2, startup_timeout_s: float = 120.0):
+    def __init__(
+        self,
+        port: int = 25600,
+        heap_gb: int = 2,
+        startup_timeout_s: float = 120.0,
+        server_dir: Optional[Path] = None,
+    ):
         self.port = port
         self.heap_gb = heap_gb
         self.startup_timeout_s = startup_timeout_s
+        self.server_dir = Path(server_dir).resolve() if server_dir is not None else LOCKSTEP_SERVER_DIR.resolve()
         self.proc: Optional[subprocess.Popen] = None
         self.sock: Optional[socket.socket] = None
         self.rfile = None
@@ -142,7 +158,7 @@ class FabricLockstepEnv:
         atexit.register(self.close)
 
     def start(self) -> None:
-        launcher = LOCKSTEP_SERVER_DIR / "fabric-server-launch.jar"
+        launcher = self.server_dir / "fabric-server-launch.jar"
         if not launcher.exists():
             raise FileNotFoundError(f"Fabric launcher JAR not found at {launcher}")
 
@@ -156,10 +172,10 @@ class FabricLockstepEnv:
             str(launcher),
             "nogui",
         ]
-        print(f"[Lockstep] Launching Fabric 1.20.4 Lockstep server on 127.0.0.1:{self.port}...")
+        print(f"[Lockstep] Launching Fabric 1.20.4 Lockstep server on 127.0.0.1:{self.port} ({self.server_dir.name})...")
         self.proc = subprocess.Popen(
             cmd,
-            cwd=str(LOCKSTEP_SERVER_DIR),
+            cwd=str(self.server_dir),
             stdout=subprocess.PIPE,
             stderr=subprocess.STDOUT,
             text=True,
@@ -215,6 +231,22 @@ class FabricLockstepEnv:
         resp = self._rpc({"cmd": "STEP", "ticks": ticks, "actions": actions})
         return resp["obs"]
 
+    def init_survival(self, num_bots: int, macro_goals: List[str], stall_chunks: int = 4000) -> List[Dict[str, Any]]:
+        resp = self._rpc({"cmd": "INIT_SURVIVAL", "num_bots": num_bots, "macro_goals": macro_goals, "stall_chunks": stall_chunks})
+        return resp["obs"]
+
+    def reset_survival(self, bot_ids: List[int], macro_goals: List[str]) -> List[Dict[str, Any]]:
+        resp = self._rpc({"cmd": "RESET_SURVIVAL", "bot_ids": bot_ids, "macro_goals": macro_goals})
+        return resp["obs"]
+
+    def step_survival(self, actions: List[List[List[float]]], ticks: int = CHUNK_SIZE) -> List[Dict[str, Any]]:
+        resp = self._rpc({"cmd": "STEP_SURVIVAL", "ticks": ticks, "actions": actions})
+        return resp["obs"]
+
+    def tool_survival(self, bot_id: int, tool_name: str, target_item: str = "") -> str:
+        resp = self._rpc({"cmd": "TOOL_SURVIVAL", "bot_id": bot_id, "tool_name": tool_name, "target_item": target_item})
+        return str(resp.get("result", ""))
+
     def close(self) -> None:
         try:
             if self.wfile is not None and self.sock is not None:
@@ -246,6 +278,7 @@ def obs_list_to_tensors(
     obs_list: List[Dict[str, Any]],
     latents_map: Dict[str, torch.Tensor],
     device: str,
+    per_slot_latents: Optional[List[torch.Tensor]] = None,
 ) -> Tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
     n = len(obs_list)
     lat = torch.zeros(n, LATENT_DIM, dtype=torch.float32, device=device)
@@ -256,7 +289,7 @@ def obs_list_to_tensors(
 
     for i, o in enumerate(obs_list):
         atype = o["arena_type"]
-        h = latents_map[atype]
+        h = per_slot_latents[i] if per_slot_latents is not None else latents_map[atype]
         lat[i] = (h * 0.1).clamp(-10.0, 10.0)
         prop[i] = torch.tensor(o["proprio24"], dtype=torch.float32, device=device)
         vox[i] = torch.tensor(o["voxels"], dtype=torch.long, device=device).view(15, 15, 15).clamp(0, 31)
@@ -264,6 +297,216 @@ def obs_list_to_tensors(
         canon = _resolve_canonical_motor_tool(o.get("tool_name", ARENA_TOOLS.get(atype, "engage_combat")))
         tool_ids[i] = TOOL_TO_IDX.get(canon, 0)
     return lat, prop, vox, ent, tool_ids
+
+
+def sample_motor_actions(
+    model: MinecraftActionHead,
+    lat_t: torch.Tensor,
+    prop_t: torch.Tensor,
+    vox_t: torch.Tensor,
+    ent_t: torch.Tensor,
+    dtype: torch.dtype,
+) -> Tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor, Dict[str, torch.Tensor]]:
+    """Runs batched ActionHead inference and exact on-policy Gaussian+Bernoulli action sampling."""
+    with torch.no_grad():
+        out = model(lat_t.to(dtype), prop_t.to(dtype), voxels=vox_t, entities=ent_t.to(dtype))
+        aim_mu = torch.nan_to_num(out["trajectory_aim"].float(), nan=0.0)
+        move_mu = torch.nan_to_num(out["trajectory_movement"].float(), nan=0.0)
+        disc_logits = torch.nan_to_num(out["trajectory_discrete_logits"].float(), nan=0.0).clamp(-10.0, 10.0)
+        ext_logits = torch.nan_to_num(out["trajectory_extended_logits"].float(), nan=0.0).clamp(-10.0, 10.0)
+
+        aim_std, move_std = model.get_action_stds()
+        aim_act = aim_mu + torch.randn_like(aim_mu) * aim_std.view(1, 1, 2)
+        aim_act[:, :, 0] = aim_act[:, :, 0].clamp(-180.0, 180.0)
+        aim_act[:, :, 1] = aim_act[:, :, 1].clamp(-90.0, 90.0)
+        move_act = (move_mu + torch.randn_like(move_mu) * move_std.view(1, 1, 2)).clamp(-1.0, 1.0)
+        disc_act = torch.distributions.Bernoulli(logits=disc_logits).sample()
+        ext_act = torch.distributions.Bernoulli(logits=ext_logits).sample()
+        old_logp, _, old_val = model.evaluate_action_chunk(out, aim_act, move_act, disc_act, ext_act)
+    return aim_act, move_act, disc_act, ext_act, old_logp, old_val, out
+
+
+def run_ppo_rollout_update(
+    model: MinecraftActionHead,
+    optimizer: torch.optim.Optimizer,
+    buf_lat: List[torch.Tensor],
+    buf_prop: List[torch.Tensor],
+    buf_vox: List[torch.Tensor],
+    buf_ent: List[torch.Tensor],
+    buf_aim: List[torch.Tensor],
+    buf_move: List[torch.Tensor],
+    buf_disc: List[torch.Tensor],
+    buf_ext: List[torch.Tensor],
+    buf_tool: List[torch.Tensor],
+    buf_old_logp: List[torch.Tensor],
+    buf_old_val: List[torch.Tensor],
+    buf_rew: List[torch.Tensor],
+    buf_done: List[torch.Tensor],
+    final_obs: List[Dict[str, Any]],
+    latents_map: Dict[str, torch.Tensor],
+    device: str,
+    dtype: torch.dtype,
+    ppo_epochs: int,
+    batch_size: int,
+    gold_tensors: Optional[Tuple[torch.Tensor, ...]],
+    gold_ratio: float,
+    bench_only: bool = False,
+    per_slot_latents: Optional[List[torch.Tensor]] = None,
+) -> Dict[str, float]:
+    """Computes bootstrapped GAE returns/advantages and runs Clipped PPO updates."""
+    T = len(buf_rew)
+    num_slots = len(final_obs)
+    rew_t = torch.stack(buf_rew, dim=0)     # [T, N]
+    done_t = torch.stack(buf_done, dim=0)   # [T, N]
+    val_t = torch.stack(buf_old_val, dim=0) # [T, N]
+    adv_t = torch.zeros_like(rew_t)
+    ret_t = torch.zeros_like(rew_t)
+    gamma, lam = 0.95, 0.90
+    gae = torch.zeros(num_slots, dtype=torch.float32, device=device)
+    with torch.no_grad():
+        last_lat, last_prop, last_vox, last_ent, _ = obs_list_to_tensors(
+            final_obs, latents_map, device, per_slot_latents=per_slot_latents
+        )
+        last_out = model(last_lat.to(dtype), last_prop.to(dtype), voxels=last_vox, entities=last_ent.to(dtype))
+        next_val = torch.nan_to_num(last_out["value"].float(), nan=0.0, posinf=10.0, neginf=-10.0)
+    for t_idx in reversed(range(T)):
+        mask = 1.0 - done_t[t_idx]
+        delta = rew_t[t_idx] + gamma * next_val * mask - val_t[t_idx]
+        gae = delta + gamma * lam * mask * gae
+        adv_t[t_idx] = gae
+        ret_t[t_idx] = gae + val_t[t_idx]
+        next_val = val_t[t_idx]
+
+    ret_flat = ret_t.reshape(-1)
+    val_flat = val_t.reshape(-1)
+    ret_var = torch.var(ret_flat, unbiased=False)
+    explained_var = 0.0
+    if float(ret_var.item()) > 1e-6:
+        ev = 1.0 - float(torch.var(ret_flat - val_flat, unbiased=False).item()) / float(ret_var.item())
+        explained_var = max(-2.0, min(1.0, ev))
+
+    stats = {
+        "mean_rew": float(rew_t.mean().item()),
+        "explained_var": explained_var,
+        "gold_aim_err": 0.0,
+        "onpol_aim_err": 0.0,
+        "clip_frac": 0.0,
+        "val_loss": 0.0,
+    }
+    if bench_only:
+        return stats
+
+    f_lat = torch.cat(buf_lat, dim=0)
+    f_prop = torch.cat(buf_prop, dim=0)
+    f_vox = torch.cat(buf_vox, dim=0)
+    f_ent = torch.cat(buf_ent, dim=0)
+    f_aim = torch.cat(buf_aim, dim=0)
+    f_move = torch.cat(buf_move, dim=0)
+    f_disc = torch.cat(buf_disc, dim=0)
+    f_ext = torch.cat(buf_ext, dim=0)
+    f_tool = torch.cat(buf_tool, dim=0)
+    f_gate = torch.zeros_like(f_tool, dtype=torch.float32)
+    f_val_tgt = ret_flat
+    f_w = torch.ones_like(f_val_tgt)
+    f_is_gold = torch.zeros_like(f_val_tgt)
+    f_old_logp = torch.cat(buf_old_logp, dim=0)
+    raw_adv = adv_t.reshape(-1)
+    f_adv = ((raw_adv - raw_adv.mean()) / raw_adv.std(unbiased=False).clamp(min=1e-4)).clamp(-2.0, 2.5)
+
+    if gold_tensors is not None and gold_ratio > 0.0:
+        g_n = min(gold_tensors[0].shape[0], max(32, int(f_lat.shape[0] * gold_ratio)))
+        g_idx = torch.randperm(gold_tensors[0].shape[0], device=device)[:g_n]
+        all_lat = torch.cat([f_lat, gold_tensors[0][g_idx]], dim=0)
+        all_prop = torch.cat([f_prop, gold_tensors[1][g_idx]], dim=0)
+        all_vox = torch.cat([f_vox, gold_tensors[2][g_idx]], dim=0)
+        all_ent = torch.cat([f_ent, gold_tensors[3][g_idx]], dim=0)
+        all_aim = torch.cat([f_aim, gold_tensors[4][g_idx]], dim=0)
+        all_move = torch.cat([f_move, gold_tensors[5][g_idx]], dim=0)
+        all_disc = torch.cat([f_disc, gold_tensors[6][g_idx]], dim=0)
+        all_ext = torch.cat([f_ext, gold_tensors[7][g_idx]], dim=0)
+        all_tool = torch.cat([f_tool, gold_tensors[8][g_idx]], dim=0)
+        all_gate = torch.cat([f_gate, gold_tensors[9][g_idx]], dim=0)
+        all_val = torch.cat([f_val_tgt, gold_tensors[10][g_idx]], dim=0)
+        all_w = torch.cat([f_w, gold_tensors[11][g_idx]], dim=0)
+        all_gold = torch.cat([f_is_gold, torch.ones(g_n, device=device)], dim=0)
+        all_old_lp = torch.cat([f_old_logp, torch.zeros(g_n, device=device)], dim=0)
+        all_adv = torch.cat([f_adv, torch.zeros(g_n, device=device)], dim=0)
+    else:
+        all_lat, all_prop, all_vox, all_ent = f_lat, f_prop, f_vox, f_ent
+        all_aim, all_move, all_disc, all_ext = f_aim, f_move, f_disc, f_ext
+        all_tool, all_gate, all_val, all_w = f_tool, f_gate, f_val_tgt, f_w
+        all_gold, all_old_lp, all_adv = f_is_gold, f_old_logp, f_adv
+
+    ds = TensorDataset(
+        all_lat, all_prop, all_vox, all_ent, all_aim, all_move, all_disc, all_ext,
+        all_tool, all_gate, all_val, all_w, all_gold, all_old_lp, all_adv
+    )
+    loader = DataLoader(ds, batch_size=batch_size, shuffle=True)
+
+    g_aim_sum, g_aim_cnt = 0.0, 0
+    o_aim_sum, o_aim_cnt = 0.0, 0
+    clip_sum, fresh_b_cnt = 0.0, 0
+    val_loss_sum, b_cnt = 0.0, 0
+
+    for _ep in range(ppo_epochs):
+        model.eval()
+        for (
+            b_lat, b_prop, b_vox, b_ent, b_aim, b_move, b_disc, b_ext,
+            b_tool, b_gate, b_val, b_w, b_gold, b_old_lp, b_adv
+        ) in loader:
+            optimizer.zero_grad()
+            out = model(b_lat.to(dtype), b_prop.to(dtype), voxels=b_vox, entities=b_ent.to(dtype))
+            new_lp, ent, pred_val = model.evaluate_action_chunk(out, b_aim, b_move, b_disc, b_ext)
+            fresh_m = b_gold < 0.5
+            gold_m = b_gold >= 0.5
+
+            loss_ppo = torch.tensor(0.0, device=device)
+            loss_kl = torch.tensor(0.0, device=device)
+            loss_val = torch.tensor(0.0, device=device)
+            if fresh_m.any():
+                delta_lp = ((new_lp - b_old_lp) * float(CHUNK_SIZE)).clamp(-4.0, 4.0)
+                ratio = torch.exp(delta_lp)
+                s1 = ratio * b_adv
+                s2 = torch.clamp(ratio, 0.8, 1.2) * b_adv
+                loss_ppo = -torch.min(s1, s2)[fresh_m].mean()
+                loss_kl = 0.01 * ((new_lp - b_old_lp)[fresh_m] ** 2).mean()
+                loss_val = F.smooth_l1_loss(pred_val[fresh_m].float(), b_val[fresh_m].float()) * 0.5
+                clip_sum += float(((ratio[fresh_m] - 1.0).abs() > 0.2).float().mean().item())
+                fresh_b_cnt += 1
+
+            loss_anchor = torch.tensor(0.0, device=device)
+            if gold_m.any():
+                gw = b_w[gold_m].clamp(min=0.25)
+                gw = gw / gw.mean().clamp(min=1e-4)
+                l_aim = (F.mse_loss(out["trajectory_aim"][gold_m].float(), b_aim[gold_m].float(), reduction="none").mean(dim=(1, 2)) * gw).mean() * 0.015
+                l_mov = (F.mse_loss(out["trajectory_movement"][gold_m].float(), b_move[gold_m].float(), reduction="none").mean(dim=(1, 2)) * gw).mean() * 1.5
+                l_dsc = (F.binary_cross_entropy_with_logits(out["trajectory_discrete_logits"][gold_m].float(), b_disc[gold_m].float(), reduction="none").mean(dim=(1, 2)) * gw).mean() * 1.5
+                loss_anchor = (l_aim + l_mov + l_dsc) * 0.02
+
+            loss_ent = -0.0001 * ent.mean()
+            total_loss = 1.0 * loss_ppo + loss_kl + loss_anchor + loss_val + loss_ent
+            if not torch.isfinite(total_loss):
+                continue
+            total_loss.backward()
+            torch.nn.utils.clip_grad_norm_(model.parameters(), 1.0)
+            optimizer.step()
+            val_loss_sum += float(loss_val.detach().item())
+            with torch.no_grad():
+                model.aim_log_std.data.clamp_(math.log(AIM_STD_MIN), math.log(AIM_STD_MAX))
+                model.move_log_std.data.clamp_(math.log(MOVE_STD_MIN), math.log(MOVE_STD_MAX))
+                if gold_m.any():
+                    g_aim_sum += float(torch.abs(out["trajectory_aim"][gold_m].float() - b_aim[gold_m].float()).mean().item())
+                    g_aim_cnt += 1
+                if fresh_m.any():
+                    o_aim_sum += float(torch.abs(out["trajectory_aim"][fresh_m].float() - b_aim[fresh_m].float()).mean().item())
+                    o_aim_cnt += 1
+            b_cnt += 1
+
+    stats["gold_aim_err"] = g_aim_sum / max(1, g_aim_cnt)
+    stats["onpol_aim_err"] = o_aim_sum / max(1, o_aim_cnt)
+    stats["clip_frac"] = clip_sum / max(1, fresh_b_cnt)
+    stats["val_loss"] = val_loss_sum / max(1, b_cnt)
+    return stats
 
 
 def train_lockstep_bulk(
@@ -374,32 +617,17 @@ def train_lockstep_bulk(
 
             for _ in range(steps_this_rollout):
                 lat_t, prop_t, vox_t, ent_t, tool_t = obs_list_to_tensors(obs, latents_map, device)
-                with torch.no_grad():
-                    out = model(lat_t.to(dtype), prop_t.to(dtype), voxels=vox_t, entities=ent_t.to(dtype))
-                    aim_mu = torch.nan_to_num(out["trajectory_aim"].float(), nan=0.0)
-                    move_mu = torch.nan_to_num(out["trajectory_movement"].float(), nan=0.0)
-                    disc_logits = torch.nan_to_num(out["trajectory_discrete_logits"].float(), nan=0.0).clamp(-10.0, 10.0)
-                    ext_logits = torch.nan_to_num(out["trajectory_extended_logits"].float(), nan=0.0).clamp(-10.0, 10.0)
-
-                    aim_std, move_std = model.get_action_stds()
-                    aim_act = aim_mu + torch.randn_like(aim_mu) * aim_std.view(1, 1, 2)
-                    aim_act[:, :, 0] = aim_act[:, :, 0].clamp(-180.0, 180.0)
-                    aim_act[:, :, 1] = aim_act[:, :, 1].clamp(-90.0, 90.0)
-                    move_act = (move_mu + torch.randn_like(move_mu) * move_std.view(1, 1, 2)).clamp(-1.0, 1.0)
-                    disc_act = torch.distributions.Bernoulli(logits=disc_logits).sample()
-                    ext_act = torch.distributions.Bernoulli(logits=ext_logits).sample()
-
-                    old_logp, _, old_val = model.evaluate_action_chunk(out, aim_act, move_act, disc_act, ext_act)
+                aim_act, move_act, disc_act, ext_act, old_logp, old_val, _out = sample_motor_actions(
+                    model, lat_t, prop_t, vox_t, ent_t, dtype
+                )
 
                 # Pack [N][8][10] action payload for Fabric Lockstep server
                 aim_cpu = aim_act.cpu().tolist()
                 move_cpu = move_act.cpu().tolist()
                 disc_cpu = disc_act.cpu().tolist()
-                actions_payload = []
-                for i in range(num_arenas):
-                    chunk_rows = []
-                    for t in range(CHUNK_SIZE):
-                        chunk_rows.append([
+                actions_payload = [
+                    [
+                        [
                             round(aim_cpu[i][t][0], 2),
                             round(aim_cpu[i][t][1], 2),
                             round(move_cpu[i][t][0], 3),
@@ -410,8 +638,11 @@ def train_lockstep_bulk(
                             disc_cpu[i][t][3],
                             disc_cpu[i][t][4],
                             disc_cpu[i][t][5],
-                        ])
-                    actions_payload.append(chunk_rows)
+                        ]
+                        for t in range(CHUNK_SIZE)
+                    ]
+                    for i in range(num_arenas)
+                ]
 
                 next_obs = env.step_chunks(actions_payload, ticks=CHUNK_SIZE)
                 rewards = torch.tensor([float(o["reward"]) for o in next_obs], dtype=torch.float32, device=device)
@@ -477,156 +708,45 @@ def train_lockstep_bulk(
             rollout_cps = (steps_this_rollout * num_arenas) / rollout_dt
             rollout_tps = rollout_cps * CHUNK_SIZE
 
-            # Compute GAE returns & advantages across [T, N] with live V(s_T) bootstrap
-            T = len(buf_rew)
-            rew_t = torch.stack(buf_rew, dim=0)     # [T, N]
-            done_t = torch.stack(buf_done, dim=0)   # [T, N]
-            val_t = torch.stack(buf_old_val, dim=0) # [T, N]
-            adv_t = torch.zeros_like(rew_t)
-            ret_t = torch.zeros_like(rew_t)
-            gamma, lam = 0.95, 0.90
-            gae = torch.zeros(num_arenas, dtype=torch.float32, device=device)
-            with torch.no_grad():
-                last_lat, last_prop, last_vox, last_ent, _ = obs_list_to_tensors(obs, latents_map, device)
-                last_out = model(last_lat.to(dtype), last_prop.to(dtype), voxels=last_vox, entities=last_ent.to(dtype))
-                next_val = torch.nan_to_num(last_out["value"].float(), nan=0.0, posinf=10.0, neginf=-10.0)
-            for t_idx in reversed(range(T)):
-                mask = 1.0 - done_t[t_idx]
-                delta = rew_t[t_idx] + gamma * next_val * mask - val_t[t_idx]
-                gae = delta + gamma * lam * mask * gae
-                adv_t[t_idx] = gae
-                ret_t[t_idx] = gae + val_t[t_idx]
-                next_val = val_t[t_idx]
-
-            ret_flat = ret_t.reshape(-1)
-            val_flat = val_t.reshape(-1)
-            ret_var = torch.var(ret_flat, unbiased=False)
-            if float(ret_var.item()) > 1e-6:
-                ev = 1.0 - float(torch.var(ret_flat - val_flat, unbiased=False).item()) / float(ret_var.item())
-                last_explained_var = max(-2.0, min(1.0, ev))
-            else:
-                last_explained_var = 0.0
-
-            # Flatten [T, N, ...] -> [T*N, ...]
-            f_lat = torch.cat(buf_lat, dim=0)
-            f_prop = torch.cat(buf_prop, dim=0)
-            f_vox = torch.cat(buf_vox, dim=0)
-            f_ent = torch.cat(buf_ent, dim=0)
-            f_aim = torch.cat(buf_aim, dim=0)
-            f_move = torch.cat(buf_move, dim=0)
-            f_disc = torch.cat(buf_disc, dim=0)
-            f_ext = torch.cat(buf_ext, dim=0)
-            f_tool = torch.cat(buf_tool, dim=0)
-            f_gate = torch.zeros_like(f_tool, dtype=torch.float32)
-            f_val_tgt = ret_flat
-            f_w = torch.ones_like(f_val_tgt)
-            f_is_gold = torch.zeros_like(f_val_tgt)
-            f_old_logp = torch.cat(buf_old_logp, dim=0)
-            raw_adv = adv_t.reshape(-1)
-            f_adv = ((raw_adv - raw_adv.mean()) / raw_adv.std(unbiased=False).clamp(min=1e-4)).clamp(-2.0, 2.5)
-
+            ppo_stats = run_ppo_rollout_update(
+                model=model,
+                optimizer=optimizer,
+                buf_lat=buf_lat,
+                buf_prop=buf_prop,
+                buf_vox=buf_vox,
+                buf_ent=buf_ent,
+                buf_aim=buf_aim,
+                buf_move=buf_move,
+                buf_disc=buf_disc,
+                buf_ext=buf_ext,
+                buf_tool=buf_tool,
+                buf_old_logp=buf_old_logp,
+                buf_old_val=buf_old_val,
+                buf_rew=buf_rew,
+                buf_done=buf_done,
+                final_obs=obs,
+                latents_map=latents_map,
+                device=device,
+                dtype=dtype,
+                ppo_epochs=ppo_epochs,
+                batch_size=batch_size,
+                gold_tensors=gold_tensors,
+                gold_ratio=gold_ratio,
+                bench_only=bench_only,
+            )
+            mean_rew = ppo_stats["mean_rew"]
+            last_explained_var = ppo_stats["explained_var"]
             if not bench_only:
-                # Mix with Stratified Gold Bank anchors (scaled by gold_ratio to keep backprop fast)
-                if gold_tensors is not None and gold_ratio > 0.0:
-                    g_n = min(gold_tensors[0].shape[0], max(32, int(f_lat.shape[0] * gold_ratio)))
-                    g_idx = torch.randperm(gold_tensors[0].shape[0], device=device)[:g_n]
-                    all_lat = torch.cat([f_lat, gold_tensors[0][g_idx]], dim=0)
-                    all_prop = torch.cat([f_prop, gold_tensors[1][g_idx]], dim=0)
-                    all_vox = torch.cat([f_vox, gold_tensors[2][g_idx]], dim=0)
-                    all_ent = torch.cat([f_ent, gold_tensors[3][g_idx]], dim=0)
-                    all_aim = torch.cat([f_aim, gold_tensors[4][g_idx]], dim=0)
-                    all_move = torch.cat([f_move, gold_tensors[5][g_idx]], dim=0)
-                    all_disc = torch.cat([f_disc, gold_tensors[6][g_idx]], dim=0)
-                    all_ext = torch.cat([f_ext, gold_tensors[7][g_idx]], dim=0)
-                    all_tool = torch.cat([f_tool, gold_tensors[8][g_idx]], dim=0)
-                    all_gate = torch.cat([f_gate, gold_tensors[9][g_idx]], dim=0)
-                    all_val = torch.cat([f_val_tgt, gold_tensors[10][g_idx]], dim=0)
-                    all_w = torch.cat([f_w, gold_tensors[11][g_idx]], dim=0)
-                    all_gold = torch.cat([f_is_gold, torch.ones(g_n, device=device)], dim=0)
-                    all_old_lp = torch.cat([f_old_logp, torch.zeros(g_n, device=device)], dim=0)
-                    all_adv = torch.cat([f_adv, torch.zeros(g_n, device=device)], dim=0)
-                else:
-                    all_lat, all_prop, all_vox, all_ent = f_lat, f_prop, f_vox, f_ent
-                    all_aim, all_move, all_disc, all_ext = f_aim, f_move, f_disc, f_ext
-                    all_tool, all_gate, all_val, all_w = f_tool, f_gate, f_val_tgt, f_w
-                    all_gold, all_old_lp, all_adv = f_is_gold, f_old_logp, f_adv
-
-                ds = TensorDataset(
-                    all_lat, all_prop, all_vox, all_ent, all_aim, all_move, all_disc, all_ext,
-                    all_tool, all_gate, all_val, all_w, all_gold, all_old_lp, all_adv
-                )
-                loader = DataLoader(ds, batch_size=batch_size, shuffle=True)
-
-                g_aim_sum, g_aim_cnt = 0.0, 0
-                o_aim_sum, o_aim_cnt = 0.0, 0
-                clip_sum, fresh_b_cnt = 0.0, 0
-                val_loss_sum, b_cnt = 0.0, 0
-
-                for _ep in range(ppo_epochs):
-                    model.eval()
-                    for (
-                        b_lat, b_prop, b_vox, b_ent, b_aim, b_move, b_disc, b_ext,
-                        b_tool, b_gate, b_val, b_w, b_gold, b_old_lp, b_adv
-                    ) in loader:
-                        optimizer.zero_grad()
-                        out = model(b_lat.to(dtype), b_prop.to(dtype), voxels=b_vox, entities=b_ent.to(dtype))
-                        new_lp, ent, pred_val = model.evaluate_action_chunk(out, b_aim, b_move, b_disc, b_ext)
-                        fresh_m = b_gold < 0.5
-                        gold_m = b_gold >= 0.5
-
-                        loss_ppo = torch.tensor(0.0, device=device)
-                        loss_kl = torch.tensor(0.0, device=device)
-                        loss_val = torch.tensor(0.0, device=device)
-                        if fresh_m.any():
-                            delta_lp = ((new_lp - b_old_lp) * float(CHUNK_SIZE)).clamp(-4.0, 4.0)
-                            ratio = torch.exp(delta_lp)
-                            s1 = ratio * b_adv
-                            s2 = torch.clamp(ratio, 0.8, 1.2) * b_adv
-                            loss_ppo = -torch.min(s1, s2)[fresh_m].mean()
-                            loss_kl = 0.01 * ((new_lp - b_old_lp)[fresh_m] ** 2).mean()
-                            loss_val = F.smooth_l1_loss(pred_val[fresh_m].float(), b_val[fresh_m].float()) * 0.5
-                            clip_sum += float(((ratio[fresh_m] - 1.0).abs() > 0.2).float().mean().item())
-                            fresh_b_cnt += 1
-
-                        loss_anchor = torch.tensor(0.0, device=device)
-                        if gold_m.any():
-                            gw = b_w[gold_m].clamp(min=0.25)
-                            gw = gw / gw.mean().clamp(min=1e-4)
-                            l_aim = (F.mse_loss(out["trajectory_aim"][gold_m].float(), b_aim[gold_m].float(), reduction="none").mean(dim=(1, 2)) * gw).mean() * 0.015
-                            l_mov = (F.mse_loss(out["trajectory_movement"][gold_m].float(), b_move[gold_m].float(), reduction="none").mean(dim=(1, 2)) * gw).mean() * 1.5
-                            l_dsc = (F.binary_cross_entropy_with_logits(out["trajectory_discrete_logits"][gold_m].float(), b_disc[gold_m].float(), reduction="none").mean(dim=(1, 2)) * gw).mean() * 1.5
-                            loss_anchor = (l_aim + l_mov + l_dsc) * 0.02
-
-                        loss_ent = -0.0001 * ent.mean()
-                        total_loss = 1.0 * loss_ppo + loss_kl + loss_anchor + loss_val + loss_ent
-                        if not torch.isfinite(total_loss):
-                            continue
-                        total_loss.backward()
-                        torch.nn.utils.clip_grad_norm_(model.parameters(), 1.0)
-                        optimizer.step()
-                        val_loss_sum += float(loss_val.detach().item())
-                        with torch.no_grad():
-                            model.aim_log_std.data.clamp_(math.log(AIM_STD_MIN), math.log(AIM_STD_MAX))
-                            model.move_log_std.data.clamp_(math.log(MOVE_STD_MIN), math.log(MOVE_STD_MAX))
-                            if gold_m.any():
-                                g_aim_sum += float(torch.abs(out["trajectory_aim"][gold_m].float() - b_aim[gold_m].float()).mean().item())
-                                g_aim_cnt += 1
-                            if fresh_m.any():
-                                o_aim_sum += float(torch.abs(out["trajectory_aim"][fresh_m].float() - b_aim[fresh_m].float()).mean().item())
-                                o_aim_cnt += 1
-                        b_cnt += 1
-
                 ppo_updates += 1
-                last_gold_aim_deg = g_aim_sum / max(1, g_aim_cnt)
-                last_onpol_aim_deg = o_aim_sum / max(1, o_aim_cnt)
-                last_clip_frac = clip_sum / max(1, fresh_b_cnt)
-                last_val_loss = val_loss_sum / max(1, b_cnt)
+                last_gold_aim_deg = ppo_stats["gold_aim_err"]
+                last_onpol_aim_deg = ppo_stats["onpol_aim_err"]
+                last_clip_frac = ppo_stats["clip_frac"]
+                last_val_loss = ppo_stats["val_loss"]
 
             aim_s, move_s = model.get_action_stds()
             elapsed_now = max(1e-4, time.perf_counter() - t_start)
             e2e_cps = chunks_collected / elapsed_now
             target_label = f"{max_minutes:.1f}m" if max_minutes is not None else f"{total_chunks} chunks"
-            mean_rew = float(rew_t.mean().item())
             print(
                 f"  [Lockstep {chunks_collected} ({target_label})] "
                 f"Rollout: {rollout_cps:.1f} c/s ({rollout_tps:.0f} TPS) | E2E: {e2e_cps:.1f} c/s | "

@@ -30,6 +30,7 @@ minebench/server/
 minebench/servers/
 minebench/server_dragon/
 lockstep_sim/server/
+lockstep_sim/survival_server/
 lockstep_sim/fabric_mod/.gradle/
 lockstep_sim/fabric_mod/build/
 lockstep_sim/fabric_mod/run/

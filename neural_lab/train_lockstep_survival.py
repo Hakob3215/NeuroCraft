@@ -1,0 +1,494 @@
+"""
+NeuroCraft Headless Fabric 1.20.4 Lockstep Open-World Survival Trainer
+======================================================================
+Runs N parallel survival bots in real procedural vanilla Minecraft 1.20.4 terrain
+with progress-based horizons (death / Dragon / stall guard), Vanilla Advancements,
+first-time item & biome discovery rewards, hindsight gold harvesting, and optional
+batched 4-bit System 2 SLM sub-goal + GUI tool co-evolution.
+
+Usage:
+  neural_lab\\.venv\\Scripts\\python.exe neural_lab\\train_lockstep_survival.py --bots 8 --minutes 5
+"""
+
+import argparse
+import json
+import math
+import os
+import re
+import signal
+import sys
+import time
+from pathlib import Path
+from typing import Any, Dict, List, Optional, Tuple
+
+import torch
+
+ROOT_DIR = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT_DIR))
+
+from neural_lab.action_head import (
+    AIM_STD_MAX,
+    AIM_STD_MIN,
+    CHUNK_SIZE,
+    LATENT_DIM,
+    MOVE_STD_MAX,
+    MOVE_STD_MIN,
+    MinecraftActionHead,
+)
+from neural_lab.train_action_head import load_motor_chunks_with_returns
+from neural_lab.train_lockstep_motor import (
+    CHECKPOINT_DIR,
+    MOTOR_GOLD_PATH,
+    RESULTS_DIR,
+    FabricLockstepEnv,
+    load_or_compute_prompt_latents,
+    obs_list_to_tensors,
+    run_ppo_rollout_update,
+    sample_motor_actions,
+)
+
+SURVIVAL_SERVER_DIR = ROOT_DIR / "lockstep_sim" / "survival_server"
+SURVIVAL_LATENTS_PATH = RESULTS_DIR / "cached_survival_latents.pt"
+SURVIVAL_METRICS_PATH = RESULTS_DIR / "lockstep_survival_metrics.json"
+SURVIVAL_HISTORY_PATH = RESULTS_DIR / "lockstep_survival_history.jsonl"
+
+SURVIVAL_MACRO_GOALS: List[str] = [
+    "Gather wood, craft wooden and stone tools, mine iron ore, smelt iron ingots, and equip full iron armor.",
+    "Gear up with iron/diamond tools and armor, build a Nether portal, and explore a Nether Fortress.",
+    "Explore the world to find a Jungle, Ocean Monument, or Ancient City while surviving mobs and unlocking advancements.",
+    "Advance through the tech tree to collect Ender Pearls and Blaze Rods, find a Stronghold, and defeat the Ender Dragon.",
+    "Survive across biomes, hunt hostiles, mine ores underground, cook food, and unlock Vanilla Advancements.",
+    "Obtain diamond tools and diamond armor by mining deep caves and surviving nightfall.",
+    "Explore oceans and rare structures, craft a shield and weapons, and survive hostile encounters.",
+    "Gather resources freely, craft workstations, smelt ores, explore new biomes, and progress without dying.",
+]
+
+
+class LiveSurvivalSLM:
+    """Optional 4-bit Qwen2.5-Coder-1.5B director queried periodically for survival intents & GUI ops."""
+
+    def __init__(self, device: str):
+        from transformers import AutoModelForCausalLM, AutoTokenizer, BitsAndBytesConfig
+        from peft import PeftModel
+
+        model_id = os.environ.get("SLM_MODEL_ID", "Qwen/Qwen2.5-Coder-1.5B-Instruct")
+        adapter_dir = CHECKPOINT_DIR / "slm_minecraft_savant_latest"
+        bnb = BitsAndBytesConfig(
+            load_in_4bit=True,
+            bnb_4bit_quant_type="nf4",
+            bnb_4bit_compute_dtype=torch.bfloat16,
+            bnb_4bit_use_double_quant=True,
+        )
+        print(f"[Survival-SLM] Loading 4-bit {model_id} for periodic survival planning...")
+        self.tok = AutoTokenizer.from_pretrained(model_id)
+        if self.tok.pad_token_id is None:
+            self.tok.pad_token = self.tok.eos_token
+        self.model = AutoModelForCausalLM.from_pretrained(
+            model_id,
+            quantization_config=bnb,
+            device_map=device if device.startswith("cuda") else "cpu",
+        )
+        if adapter_dir.exists():
+            self.model = PeftModel.from_pretrained(self.model, str(adapter_dir))
+        self.model.eval()
+
+    @torch.no_grad()
+    def plan_bot(self, summary: Dict[str, Any]) -> Tuple[torch.Tensor, Optional[Tuple[str, str]]]:
+        inv = summary.get("inventory", {})
+        inv_str = ", ".join(f"{k}:{v}" for k, v in list(inv.items())[:12]) or "empty"
+        prompt = (
+            f"MacroGoal: {summary.get('macro_goal')}\n"
+            f"Biome: {summary.get('biome')} | HP: {summary.get('hp')}/20 | Food: {summary.get('food')}/20 | Time: {summary.get('time_of_day')}\n"
+            f"Inventory: {inv_str}\n"
+            f"Reply ONLY JSON: {{\"subgoal\":\"short motor directive\",\"gui_tool\":\"none|craft_item|smelt_item|equip_best\",\"target_item\":\"\"}}"
+        )
+        msgs = [
+            {"role": "system", "content": "You are NeuroCraft System 2 survival planner. Rules: allowAutoPrereqs=false; only issue craft_item/smelt_item when raw ingredients exist in inventory."},
+            {"role": "user", "content": prompt},
+        ]
+        text = self.tok.apply_chat_template(msgs, tokenize=False, add_generation_prompt=True)
+        enc = self.tok(text, return_tensors="pt").to(self.model.device)
+        gen = self.model.generate(
+            **enc,
+            max_new_tokens=48,
+            do_sample=True,
+            temperature=0.7,
+            top_p=0.9,
+            pad_token_id=self.tok.pad_token_id,
+            output_hidden_states=False,
+        )
+        reply = self.tok.decode(gen[0][enc["input_ids"].shape[1]:], skip_special_tokens=True)
+        # Re-encode prompt + subgoal once cleanly for fresh 1,536-dim latent h
+        out_enc = self.tok(text + reply[:120], return_tensors="pt").to(self.model.device)
+        h_out = self.model(**out_enc, output_hidden_states=True, use_cache=False)
+        h = h_out.hidden_states[-1][0, -1, :].float()
+
+        tool_call: Optional[Tuple[str, str]] = None
+        m = re.search(r"\{.*?\}", reply, re.S)
+        if m:
+            try:
+                obj = json.loads(m.group(0))
+                tname = str(obj.get("gui_tool", "none")).strip()
+                titem = str(obj.get("target_item", "")).strip()
+                if tname in ("craft_item", "smelt_item", "equip_best"):
+                    tool_call = (tname, titem)
+            except Exception:
+                pass
+        return h, tool_call
+
+
+def train_lockstep_survival(
+    num_bots: int = 8,
+    total_chunks: int = 4096,
+    rollout_chunks: int = 1024,
+    ppo_epochs: int = 2,
+    batch_size: int = 64,
+    gold_ratio: float = 0.1,
+    lr: float = 2e-5,
+    slm_interval: int = 25,
+    stall_chunks: int = 4000,
+    port: int = 25601,
+    max_minutes: Optional[float] = None,
+    live_slm: bool = False,
+) -> Dict[str, Any]:
+    device = "cuda:0" if torch.cuda.is_available() else "cpu"
+    dtype = torch.bfloat16 if device.startswith("cuda") else torch.float32
+    CHECKPOINT_DIR.mkdir(parents=True, exist_ok=True)
+    RESULTS_DIR.mkdir(parents=True, exist_ok=True)
+
+    goal_prompts = {g: g for g in SURVIVAL_MACRO_GOALS}
+    latents_map = load_or_compute_prompt_latents(goal_prompts, SURVIVAL_LATENTS_PATH, device)
+
+    live_planner = LiveSurvivalSLM(device) if live_slm else None
+
+    model = MinecraftActionHead().to(device=device, dtype=dtype)
+    model.aim_log_std.data = model.aim_log_std.data.to(device=device, dtype=torch.float32)
+    model.move_log_std.data = model.move_log_std.data.to(device=device, dtype=torch.float32)
+    ckpt_path = CHECKPOINT_DIR / "action_head_latest.pt"
+    if ckpt_path.exists():
+        sd = torch.load(ckpt_path, map_location=device, weights_only=True)
+        model.load_state_dict(sd, strict=False)
+        model.aim_log_std.data = model.aim_log_std.data.to(device=device, dtype=torch.float32).clamp(
+            math.log(AIM_STD_MIN), math.log(AIM_STD_MAX)
+        )
+        model.move_log_std.data = model.move_log_std.data.to(device=device, dtype=torch.float32).clamp(
+            math.log(MOVE_STD_MIN), math.log(MOVE_STD_MAX)
+        )
+        print(f"[Survival] Loaded ActionHead weights from {ckpt_path}")
+
+    gold_pack = load_motor_chunks_with_returns(
+        MOTOR_GOLD_PATH, max_samples=1200, device=device, balance_by_tool=True, is_gold_flag=1.0
+    )
+    gold_tensors = gold_pack[0] if gold_pack is not None else None
+    print(f"[Survival] Loaded {gold_tensors[0].shape[0] if gold_tensors is not None else 0} Gold Bank anchor chunks.")
+
+    heap_gb = 4 if num_bots >= 8 else 3
+    env = FabricLockstepEnv(port=port, heap_gb=heap_gb, startup_timeout_s=180.0, server_dir=SURVIVAL_SERVER_DIR)
+
+    def _sig_handler(signum, frame):
+        print("\n[Survival] Interrupt received, shutting down cleanly...")
+        env.close()
+        sys.exit(0)
+
+    signal.signal(signal.SIGINT, _sig_handler)
+    signal.signal(signal.SIGTERM, _sig_handler)
+
+    env.start()
+    bot_goals = [SURVIVAL_MACRO_GOALS[i % len(SURVIVAL_MACRO_GOALS)] for i in range(num_bots)]
+    per_bot_latents = [latents_map[g] for g in bot_goals]
+    obs = env.init_survival(num_bots=num_bots, macro_goals=bot_goals, stall_chunks=stall_chunks)
+    t_start = time.perf_counter()
+
+    chunks_collected = 0
+    episodes_finished = 0
+    episodes_passed = 0
+    ppo_updates = 0
+    goal_cursor = num_bots
+
+    advancements_unlocked = 0
+    blocks_mined_total = 0
+    kills_total = 0
+    gold_harvested = 0
+    gui_ops_succeeded = 0
+    unique_items_ever: set[str] = set()
+    unique_biomes_ever: set[str] = set()
+    last_val_loss = 0.0
+    last_ev = 0.0
+    last_clip = 0.0
+    last_gold_err = 0.0
+    last_onpol_err = 0.0
+
+    optimizer = torch.optim.AdamW(model.parameters(), lr=lr, weight_decay=1e-4)
+
+    try:
+        while True:
+            if max_minutes is not None:
+                if (time.perf_counter() - t_start) / 60.0 >= max_minutes:
+                    break
+            elif chunks_collected >= total_chunks:
+                break
+
+            buf_lat, buf_prop, buf_vox, buf_ent = [], [], [], []
+            buf_aim, buf_move, buf_disc, buf_ext = [], [], [], []
+            buf_tool, buf_old_logp, buf_old_val, buf_rew, buf_done = [], [], [], [], []
+
+            steps_this_rollout = max(1, rollout_chunks // num_bots)
+            rollout_t0 = time.perf_counter()
+            model.eval()
+
+            for step_i in range(steps_this_rollout):
+                lat_t, prop_t, vox_t, ent_t, tool_t = obs_list_to_tensors(
+                    obs, latents_map, device, per_slot_latents=per_bot_latents
+                )
+                aim_act, move_act, disc_act, ext_act, old_logp, old_val, _out = sample_motor_actions(
+                    model, lat_t, prop_t, vox_t, ent_t, dtype
+                )
+
+                # Periodic System 2 refresh (or equip_best check) every slm_interval chunks when --live-slm is active
+                if live_planner is not None and ((step_i % max(1, slm_interval)) == 0):
+                    for bi, o in enumerate(obs):
+                        h_new, tool_call = live_planner.plan_bot(o.get("survival", {}))
+                        per_bot_latents[bi] = h_new.to(device)
+                        if tool_call is not None:
+                            res = env.tool_survival(bi, tool_call[0], tool_call[1])
+                            if res.startswith(("CRAFTED:", "SMELTED:", "EQUIPPED")):
+                                gui_ops_succeeded += 1
+
+                # Pack [N][8][12] payload including dig_block and drop_item
+                aim_cpu = aim_act.cpu().tolist()
+                move_cpu = move_act.cpu().tolist()
+                disc_cpu = disc_act.cpu().tolist()
+                ext_cpu = ext_act.cpu().tolist()
+                actions_payload = [
+                    [
+                        [
+                            round(aim_cpu[i][t][0], 2),
+                            round(aim_cpu[i][t][1], 2),
+                            round(move_cpu[i][t][0], 3),
+                            round(move_cpu[i][t][1], 3),
+                            disc_cpu[i][t][0],
+                            disc_cpu[i][t][1],
+                            disc_cpu[i][t][2],
+                            disc_cpu[i][t][3],
+                            disc_cpu[i][t][4],
+                            disc_cpu[i][t][5],
+                            ext_cpu[i][t][0],
+                            ext_cpu[i][t][1],
+                        ]
+                        for t in range(CHUNK_SIZE)
+                    ]
+                    for i in range(num_bots)
+                ]
+
+                next_obs = env.step_survival(actions_payload, ticks=CHUNK_SIZE)
+                rewards = torch.tensor([float(o["reward"]) for o in next_obs], dtype=torch.float32, device=device)
+                dones = torch.tensor([1.0 if o["done"] else 0.0 for o in next_obs], dtype=torch.float32, device=device)
+
+                buf_lat.append(lat_t)
+                buf_prop.append(prop_t)
+                buf_vox.append(vox_t)
+                buf_ent.append(ent_t)
+                buf_aim.append(aim_act)
+                buf_move.append(move_act)
+                buf_disc.append(disc_act)
+                buf_ext.append(ext_act)
+                buf_tool.append(tool_t)
+                buf_old_logp.append(torch.nan_to_num(old_logp, nan=0.0, posinf=0.0, neginf=-5.0))
+                buf_old_val.append(torch.nan_to_num(old_val, nan=0.0, posinf=10.0, neginf=-10.0))
+                buf_rew.append(rewards)
+                buf_done.append(dones)
+
+                reset_ids: List[int] = []
+                reset_goals: List[str] = []
+                for i, o in enumerate(next_obs):
+                    surv = o.get("survival", {})
+                    blocks_mined_total += int(o.get("blocks_mined", 0))
+                    biome = str(surv.get("biome", ""))
+                    if biome:
+                        unique_biomes_ever.add(biome)
+                    for item_name in surv.get("inventory", {}).keys():
+                        unique_items_ever.add(item_name)
+
+                    disc = str(surv.get("last_discovery", ""))
+                    if disc.startswith("advancement:"):
+                        advancements_unlocked += 1
+                    if disc and float(o["reward"]) > 0.2:
+                        # Hindsight-relabeled Gold Bank harvest from genuine survival discovery
+                        gold_rec = {
+                            "latent_h": per_bot_latents[i].detach().cpu().tolist(),
+                            "proprio24": obs[i]["proprio24"],
+                            "voxels": obs[i]["voxels"],
+                            "entities": obs[i]["entities"],
+                            "aimTargets": aim_cpu[i],
+                            "moveTargets": move_cpu[i],
+                            "discreteTargets": disc_cpu[i],
+                            "extendedTargets": ext_cpu[i],
+                            "toolName": o.get("tool_name", "gather_resource"),
+                            "chunkReturn": float(o["reward"]),
+                            "episodePassed": True,
+                            "stepSuccess": True,
+                            "hindsightGoal": disc,
+                            "source": "fabric_lockstep_survival_1_20_4",
+                        }
+                        with open(MOTOR_GOLD_PATH, "a", encoding="utf-8") as gf:
+                            gf.write(json.dumps(gold_rec, separators=(",", ":")) + "\n")
+                        gold_harvested += 1
+
+                    if o["done"]:
+                        episodes_finished += 1
+                        if o["passed"]:
+                            episodes_passed += 1
+                        next_goal = SURVIVAL_MACRO_GOALS[goal_cursor % len(SURVIVAL_MACRO_GOALS)]
+                        goal_cursor += 1
+                        bot_goals[i] = next_goal
+                        per_bot_latents[i] = latents_map[next_goal]
+                        reset_ids.append(i)
+                        reset_goals.append(next_goal)
+
+                obs = next_obs
+                if reset_ids:
+                    obs = env.reset_survival(reset_ids, reset_goals)
+
+                chunks_collected += num_bots
+
+            rollout_dt = max(1e-4, time.perf_counter() - rollout_t0)
+            rollout_cps = (steps_this_rollout * num_bots) / rollout_dt
+            rollout_tps = rollout_cps * CHUNK_SIZE
+
+            ppo_stats = run_ppo_rollout_update(
+                model=model,
+                optimizer=optimizer,
+                buf_lat=buf_lat,
+                buf_prop=buf_prop,
+                buf_vox=buf_vox,
+                buf_ent=buf_ent,
+                buf_aim=buf_aim,
+                buf_move=buf_move,
+                buf_disc=buf_disc,
+                buf_ext=buf_ext,
+                buf_tool=buf_tool,
+                buf_old_logp=buf_old_logp,
+                buf_old_val=buf_old_val,
+                buf_rew=buf_rew,
+                buf_done=buf_done,
+                final_obs=obs,
+                latents_map=latents_map,
+                device=device,
+                dtype=dtype,
+                ppo_epochs=ppo_epochs,
+                batch_size=batch_size,
+                gold_tensors=gold_tensors,
+                gold_ratio=gold_ratio,
+                bench_only=False,
+                per_slot_latents=per_bot_latents,
+            )
+            ppo_updates += 1
+            mean_rew = ppo_stats["mean_rew"]
+            last_ev = ppo_stats["explained_var"]
+            last_clip = ppo_stats["clip_frac"]
+            last_val_loss = ppo_stats["val_loss"]
+            last_gold_err = ppo_stats["gold_aim_err"]
+            last_onpol_err = ppo_stats["onpol_aim_err"]
+
+            aim_s, move_s = model.get_action_stds()
+            elapsed_now = max(1e-4, time.perf_counter() - t_start)
+            e2e_cps = chunks_collected / elapsed_now
+            max_chunks_alive = max((int(o.get("survival", {}).get("chunks_elapsed", 0)) for o in obs), default=0)
+            print(
+                f"  [Survival {chunks_collected}] Rollout: {rollout_cps:.1f} c/s ({rollout_tps:.0f} TPS) | E2E: {e2e_cps:.1f} c/s | "
+                f"Rew: {mean_rew:+.4f} EV: {last_ev:+.3f} Clip: {last_clip:.3f} | "
+                f"Items: {len(unique_items_ever)} Biomes: {len(unique_biomes_ever)} Advs: {advancements_unlocked} Mined: {blocks_mined_total} MaxAge: {max_chunks_alive}"
+            )
+            hist_rec = {
+                "timestamp": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+                "rollout": ppo_updates,
+                "session_chunks": chunks_collected,
+                "num_bots": num_bots,
+                "rollout_cps": round(rollout_cps, 2),
+                "rollout_tps": round(rollout_tps, 1),
+                "e2e_cps": round(e2e_cps, 2),
+                "episodes_finished": episodes_finished,
+                "episodes_passed": episodes_passed,
+                "mean_chunk_reward": round(mean_rew, 4),
+                "explained_var": round(last_ev, 4),
+                "value_loss": round(last_val_loss, 4),
+                "clip_fraction": round(last_clip, 4),
+                "unique_items_discovered": len(unique_items_ever),
+                "unique_biomes_visited": len(unique_biomes_ever),
+                "advancements_unlocked": advancements_unlocked,
+                "blocks_mined": blocks_mined_total,
+                "gold_harvested": gold_harvested,
+                "aim_yaw_std_deg": round(float(aim_s[0].detach().item()), 2),
+                "move_std": round(float(move_s.mean().detach().item()), 3),
+            }
+            with open(SURVIVAL_HISTORY_PATH, "a", encoding="utf-8") as hf:
+                hf.write(json.dumps(hist_rec, separators=(",", ":")) + "\n")
+    finally:
+        env.close()
+
+    total_time = max(1e-4, time.perf_counter() - t_start)
+    torch.save(model.state_dict(), ckpt_path)
+    print(f"[Survival] Saved updated 211.4M ActionHead weights to {ckpt_path}")
+
+    peak_vram = torch.cuda.max_memory_allocated() / (1024 * 1024) if torch.cuda.is_available() else 0.0
+    metrics = {
+        "status": "success",
+        "num_bots": num_bots,
+        "total_chunks": chunks_collected,
+        "total_ticks": chunks_collected * CHUNK_SIZE,
+        "elapsed_seconds": round(total_time, 2),
+        "chunks_per_second": round(chunks_collected / total_time, 2),
+        "effective_tps": round((chunks_collected * CHUNK_SIZE) / total_time, 1),
+        "episodes_finished": episodes_finished,
+        "episodes_passed": episodes_passed,
+        "ppo_updates": ppo_updates,
+        "explained_var": round(last_ev, 4),
+        "clip_fraction": round(last_clip, 4),
+        "gold_aim_error_deg": round(last_gold_err, 2),
+        "onpolicy_aim_error_deg": round(last_onpol_err, 2),
+        "unique_items_discovered": sorted(unique_items_ever),
+        "unique_items_count": len(unique_items_ever),
+        "unique_biomes_visited": sorted(unique_biomes_ever),
+        "unique_biomes_count": len(unique_biomes_ever),
+        "advancements_unlocked": advancements_unlocked,
+        "blocks_mined": blocks_mined_total,
+        "gold_harvested": gold_harvested,
+        "gui_ops_succeeded": gui_ops_succeeded,
+        "peak_vram_mb": round(peak_vram, 1),
+        "live_slm": live_slm,
+    }
+    with open(SURVIVAL_METRICS_PATH, "w", encoding="utf-8") as mf:
+        json.dump(metrics, mf, indent=2)
+    print(json.dumps(metrics, indent=2))
+    return metrics
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description="NeuroCraft Headless Fabric 1.20.4 Lockstep Open-World Survival Trainer")
+    parser.add_argument("--bots", type=int, default=8, help="Parallel open-world survival bots")
+    parser.add_argument("--total-chunks", type=int, default=4096, help="Total chunks (ignored if --minutes set)")
+    parser.add_argument("--minutes", type=float, default=None, help="Run for N minutes")
+    parser.add_argument("--rollout-chunks", type=int, default=1024, help="Chunks per PPO update")
+    parser.add_argument("--ppo-epochs", type=int, default=2, help="PPO epochs per rollout")
+    parser.add_argument("--batch-size", type=int, default=64, help="Mini-batch size")
+    parser.add_argument("--gold-ratio", type=float, default=0.1, help="Gold Bank anchor ratio")
+    parser.add_argument("--lr", type=float, default=2e-5, help="Learning rate")
+    parser.add_argument("--slm-interval", type=int, default=25, help="Chunks between System 2 SLM queries (with --live-slm)")
+    parser.add_argument("--stall-chunks", type=int, default=4000, help="Stall guard horizon in chunks")
+    parser.add_argument("--port", type=int, default=25601, help="Lockstep survival RPC port")
+    parser.add_argument("--live-slm", action="store_true", help="Enable periodic 4-bit System 2 SLM planning & GUI tool execution")
+    args = parser.parse_args()
+    train_lockstep_survival(
+        num_bots=args.bots,
+        total_chunks=args.total_chunks,
+        rollout_chunks=args.rollout_chunks,
+        ppo_epochs=args.ppo_epochs,
+        batch_size=args.batch_size,
+        gold_ratio=args.gold_ratio,
+        lr=args.lr,
+        slm_interval=args.slm_interval,
+        stall_chunks=args.stall_chunks,
+        port=args.port,
+        max_minutes=args.minutes,
+        live_slm=args.live_slm,
+    )

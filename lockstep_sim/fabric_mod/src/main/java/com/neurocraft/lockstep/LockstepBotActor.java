@@ -2,13 +2,17 @@ package com.neurocraft.lockstep;
 
 import com.mojang.authlib.GameProfile;
 import io.netty.channel.embedded.EmbeddedChannel;
+import net.minecraft.advancements.CriteriaTriggers;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
+import net.minecraft.core.NonNullList;
+import net.minecraft.core.registries.BuiltInRegistries;
 import net.minecraft.network.Connection;
 import net.minecraft.network.ConnectionProtocol;
 import net.minecraft.network.PacketSendListener;
 import net.minecraft.network.protocol.Packet;
 import net.minecraft.network.protocol.PacketFlow;
+import net.minecraft.resources.ResourceLocation;
 import net.minecraft.server.MinecraftServer;
 import net.minecraft.server.level.ClientInformation;
 import net.minecraft.server.level.ServerLevel;
@@ -20,22 +24,37 @@ import net.minecraft.world.damagesource.DamageSource;
 import net.minecraft.world.entity.Entity;
 import net.minecraft.world.entity.EquipmentSlot;
 import net.minecraft.world.entity.LivingEntity;
+import net.minecraft.world.entity.item.ItemEntity;
 import net.minecraft.world.entity.projectile.AbstractArrow;
+import net.minecraft.world.item.ArmorItem;
+import net.minecraft.world.item.AxeItem;
 import net.minecraft.world.item.BlockItem;
 import net.minecraft.world.item.BowItem;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.item.Items;
+import net.minecraft.world.item.PickaxeItem;
 import net.minecraft.world.item.ShieldItem;
+import net.minecraft.world.item.SwordItem;
+import net.minecraft.world.item.TieredItem;
 import net.minecraft.world.item.context.UseOnContext;
+import net.minecraft.world.item.crafting.CraftingRecipe;
+import net.minecraft.world.item.crafting.Ingredient;
+import net.minecraft.world.item.crafting.RecipeHolder;
+import net.minecraft.world.item.crafting.RecipeType;
+import net.minecraft.world.item.crafting.SmeltingRecipe;
 import net.minecraft.world.level.ClipContext;
+import net.minecraft.world.level.block.Blocks;
+import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.phys.AABB;
 import net.minecraft.world.phys.BlockHitResult;
 import net.minecraft.world.phys.HitResult;
 import net.minecraft.world.phys.Vec3;
 import org.jetbrains.annotations.Nullable;
 
+import java.util.ArrayList;
 import java.util.EnumMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.UUID;
 
 /**
@@ -46,6 +65,7 @@ public class LockstepBotActor extends ServerPlayer {
     public float chunkDamageDealt = 0.0f;
     public float chunkDamageTaken = 0.0f;
     public int chunkBlocksPlaced = 0;
+    public int chunkBlocksMined = 0;
     public int chunkAttacks = 0;
     public int chunkKills = 0;
     public boolean diedThisEpisode = false;
@@ -53,7 +73,11 @@ public class LockstepBotActor extends ServerPlayer {
     private double baseMfYawRad = 0.0;
     private double baseMfPitchRad = 0.0;
     private int bowChargeTicks = 0;
+    private int eatTicks = 0;
     private int placeCooldown = 0;
+    private int survivalTickCounter = 0;
+    private @Nullable BlockPos miningPos = null;
+    private float miningProgress = 0.0f;
     private final EnumMap<EquipmentSlot, ItemStack> lastSyncedEquipment = new EnumMap<>(EquipmentSlot.class);
 
     private static class DummyConnection extends Connection {
@@ -117,7 +141,11 @@ public class LockstepBotActor extends ServerPlayer {
         this.resetChunkCounters();
         this.diedThisEpisode = false;
         this.bowChargeTicks = 0;
+        this.eatTicks = 0;
         this.placeCooldown = 0;
+        this.survivalTickCounter = 0;
+        this.miningPos = null;
+        this.miningProgress = 0.0f;
         this.invulnerableTime = 0;
         this.attackStrengthTicker = 20;
         this.syncEquipmentAttributes();
@@ -147,6 +175,7 @@ public class LockstepBotActor extends ServerPlayer {
         this.chunkDamageDealt = 0.0f;
         this.chunkDamageTaken = 0.0f;
         this.chunkBlocksPlaced = 0;
+        this.chunkBlocksMined = 0;
         this.chunkAttacks = 0;
         this.chunkKills = 0;
     }
@@ -176,7 +205,7 @@ public class LockstepBotActor extends ServerPlayer {
     }
 
     /**
-     * Applies 1 tick of the 8-tick ActionHead motor chunk using exact Mojang 1.20.4 physics.
+     * Backward-compatible 10-action overload used by the 7-arena motor gym.
      */
     public void applyMotorStepAndTick(
         double deltaYawDeg,
@@ -189,6 +218,27 @@ public class LockstepBotActor extends ServerPlayer {
         boolean attack,
         boolean useItem,
         boolean swapSlot
+    ) {
+        applyMotorStepAndTick(deltaYawDeg, deltaPitchDeg, vx, vz, jump, sprint, sneak, attack, useItem, swapSlot, false, false);
+    }
+
+    /**
+     * Applies 1 tick of the 8-tick ActionHead motor chunk using exact Mojang 1.20.4 physics,
+     * including optional extended motor actions (dig_block, drop_item) for open-world survival.
+     */
+    public void applyMotorStepAndTick(
+        double deltaYawDeg,
+        double deltaPitchDeg,
+        double vx,
+        double vz,
+        boolean jump,
+        boolean sprint,
+        boolean sneak,
+        boolean attack,
+        boolean useItem,
+        boolean swapSlot,
+        boolean digBlock,
+        boolean dropItem
     ) {
         if (this.diedThisEpisode) return;
         this.syncEquipmentAttributes();
@@ -249,7 +299,7 @@ public class LockstepBotActor extends ServerPlayer {
             }
         }
 
-        // 5. Use item: shield / bow / block placement
+        // 5. Use item: bow / shield / eating food / block placement
         ItemStack main = this.getMainHandItem();
         ItemStack off = this.getOffhandItem();
         if (useItem) {
@@ -258,14 +308,24 @@ public class LockstepBotActor extends ServerPlayer {
                     this.startUsingItem(InteractionHand.MAIN_HAND);
                 }
                 this.bowChargeTicks++;
+                this.eatTicks = 0;
+            } else if (main.isEdible() && this.getFoodData().needsFood()) {
+                this.eatTicks++;
+                if (this.eatTicks >= 24) {
+                    main.finishUsingItem(this.level(), this);
+                    this.eatTicks = 0;
+                }
             } else if (off.getItem() instanceof ShieldItem) {
                 if (!this.isUsingItem()) {
                     this.startUsingItem(InteractionHand.OFF_HAND);
                 }
+                this.eatTicks = 0;
             } else if (main.getItem() instanceof BlockItem blockItem && this.placeCooldown == 0) {
                 tryPlaceBlock(blockItem, main);
+                this.eatTicks = 0;
             }
         } else {
+            this.eatTicks = 0;
             if (this.bowChargeTicks >= 6 && main.getItem() instanceof BowItem) {
                 int timeLeft = main.getUseDuration() - Math.min(20, this.bowChargeTicks);
                 main.releaseUsing(this.level(), this, timeLeft);
@@ -277,7 +337,32 @@ public class LockstepBotActor extends ServerPlayer {
             }
         }
 
-        // Tick invulnerability frames, fire, item-use updates
+        // 6. Real block mining (dig_block) + drop_item + automatic nearby ItemEntity pickup
+        if (digBlock) {
+            tryMineTargetedBlock();
+        } else {
+            this.miningPos = null;
+            this.miningProgress = 0.0f;
+        }
+        if (dropItem && !this.getMainHandItem().isEmpty()) {
+            ItemStack dropped = this.getInventory().removeItem(this.getInventory().selected, 1);
+            if (!dropped.isEmpty()) {
+                this.drop(dropped, false, true);
+            }
+        }
+        pickupNearbyItems();
+
+        // 7. Natural survival vitals + chunk tracking
+        this.survivalTickCounter++;
+        if (this.survivalTickCounter % 40 == 0 && this.getFoodData().getFoodLevel() >= 18 && this.getHealth() < this.getMaxHealth()) {
+            this.heal(1.0f);
+            this.getFoodData().addExhaustion(2.0f);
+        }
+        if (this.survivalTickCounter % 16 == 0 && this.level() instanceof ServerLevel sl) {
+            sl.getChunkSource().move(this);
+        }
+
+        // Tick invulnerability frames, item-use updates
         if (this.invulnerableTime > 0) this.invulnerableTime--;
         if (this.isUsingItem()) {
             this.updateUsingItem(this.getUseItem());
@@ -323,5 +408,240 @@ public class LockstepBotActor extends ServerPlayer {
                 }
             }
         }
+    }
+
+    private void tryMineTargetedBlock() {
+        Vec3 eye = this.getEyePosition();
+        Vec3 end = eye.add(this.getLookAngle().scale(4.5));
+        BlockHitResult hit = this.level().clip(new ClipContext(eye, end, ClipContext.Block.OUTLINE, ClipContext.Fluid.NONE, this));
+        if (hit.getType() != HitResult.Type.BLOCK) {
+            this.miningPos = null;
+            this.miningProgress = 0.0f;
+            return;
+        }
+        BlockPos pos = hit.getBlockPos();
+        BlockState state = this.level().getBlockState(pos);
+        if (state.isAir() || state.getDestroySpeed(this.level(), pos) < 0.0f) {
+            this.miningPos = null;
+            this.miningProgress = 0.0f;
+            return;
+        }
+        if (this.miningPos == null || !this.miningPos.equals(pos)) {
+            this.miningPos = pos.immutable();
+            this.miningProgress = 0.0f;
+        }
+        float delta = state.getDestroyProgress(this, this.level(), pos);
+        this.miningProgress += delta;
+        if (this.miningProgress >= 1.0f) {
+            if (this.level().destroyBlock(pos, true, this)) {
+                this.chunkBlocksMined++;
+            }
+            this.miningPos = null;
+            this.miningProgress = 0.0f;
+        }
+    }
+
+    private void pickupNearbyItems() {
+        AABB box = this.getBoundingBox().inflate(1.5, 0.75, 1.5);
+        List<ItemEntity> items = this.level().getEntitiesOfClass(ItemEntity.class, box, Entity::isAlive);
+        for (ItemEntity item : items) {
+            item.playerTouch(this);
+        }
+    }
+
+    private boolean isNearbyBlock(net.minecraft.world.level.block.Block targetBlock, int radius) {
+        BlockPos center = this.blockPosition();
+        BlockPos.MutableBlockPos mp = new BlockPos.MutableBlockPos();
+        for (int dx = -radius; dx <= radius; dx++) {
+            for (int dy = -2; dy <= 2; dy++) {
+                for (int dz = -radius; dz <= radius; dz++) {
+                    mp.set(center.getX() + dx, center.getY() + dy, center.getZ() + dz);
+                    if (this.level().getBlockState(mp).is(targetBlock)) {
+                        return true;
+                    }
+                }
+            }
+        }
+        return false;
+    }
+
+    /**
+     * Discrete combinatorial GUI operations (strictly allowAutoPrereqs = false).
+     */
+    public String executeGuiTool(String toolName, String targetItemRaw) {
+        String target = (targetItemRaw == null ? "" : targetItemRaw).trim().toLowerCase(Locale.ROOT);
+        if ("equip_best".equals(toolName)) {
+            return equipBestGear();
+        }
+        if ("craft_item".equals(toolName)) {
+            return craftExactItem(target);
+        }
+        if ("smelt_item".equals(toolName)) {
+            return smeltExactItem(target);
+        }
+        return "UNKNOWN_TOOL:" + toolName;
+    }
+
+    private String craftExactItem(String targetItem) {
+        if (targetItem.isEmpty()) return "MISSING_TARGET";
+        boolean hasTableNearby = isNearbyBlock(Blocks.CRAFTING_TABLE, 4);
+        List<RecipeHolder<CraftingRecipe>> all = this.server.getRecipeManager().getAllRecipesFor(RecipeType.CRAFTING);
+        for (RecipeHolder<CraftingRecipe> holder : all) {
+            CraftingRecipe recipe = holder.value();
+            ItemStack out = recipe.getResultItem(this.level().registryAccess());
+            if (out.isEmpty()) continue;
+            ResourceLocation outId = BuiltInRegistries.ITEM.getKey(out.getItem());
+            String outName = outId.getPath().toLowerCase(Locale.ROOT);
+            if (!outName.equals(targetItem)) continue;
+
+            if (!recipe.canCraftInDimensions(2, 2) && !hasTableNearby) {
+                return "MISSING_WORKSTATION:crafting_table";
+            }
+            NonNullList<Ingredient> ings = recipe.getIngredients();
+            List<Integer> matchedSlots = new ArrayList<>();
+            int[] usedPerSlot = new int[this.getInventory().getContainerSize()];
+            boolean allMatched = true;
+            for (Ingredient ing : ings) {
+                if (ing.isEmpty()) continue;
+                int foundSlot = -1;
+                for (int slot = 0; slot < this.getInventory().getContainerSize(); slot++) {
+                    ItemStack st = this.getInventory().getItem(slot);
+                    if (!st.isEmpty() && st.getCount() > usedPerSlot[slot] && ing.test(st)) {
+                        foundSlot = slot;
+                        usedPerSlot[slot]++;
+                        break;
+                    }
+                }
+                if (foundSlot < 0) {
+                    allMatched = false;
+                    break;
+                }
+                matchedSlots.add(foundSlot);
+            }
+            if (!allMatched) continue;
+
+            for (int slot : matchedSlots) {
+                this.getInventory().removeItem(slot, 1);
+            }
+            ItemStack resultCopy = out.copy();
+            if (!this.getInventory().add(resultCopy)) {
+                this.drop(resultCopy, false);
+            }
+            CriteriaTriggers.INVENTORY_CHANGED.trigger(this, this.getInventory(), out.copy());
+            syncEquipmentAttributes();
+            return "CRAFTED:" + outName;
+        }
+        return "MISSING_PREREQS:" + targetItem;
+    }
+
+    private String smeltExactItem(String targetItem) {
+        if (!isNearbyBlock(Blocks.FURNACE, 4) && !isNearbyBlock(Blocks.BLAST_FURNACE, 4) && !isNearbyBlock(Blocks.SMOKER, 4)) {
+            return "MISSING_WORKSTATION:furnace";
+        }
+        int fuelSlot = -1;
+        for (int slot = 0; slot < this.getInventory().getContainerSize(); slot++) {
+            ItemStack st = this.getInventory().getItem(slot);
+            if (st.isEmpty()) continue;
+            String n = BuiltInRegistries.ITEM.getKey(st.getItem()).getPath().toLowerCase(Locale.ROOT);
+            if (n.equals("coal") || n.equals("charcoal") || n.endsWith("_planks") || n.endsWith("_log")) {
+                fuelSlot = slot;
+                break;
+            }
+        }
+        if (fuelSlot < 0) return "MISSING_FUEL";
+
+        List<RecipeHolder<SmeltingRecipe>> all = this.server.getRecipeManager().getAllRecipesFor(RecipeType.SMELTING);
+        for (RecipeHolder<SmeltingRecipe> holder : all) {
+            SmeltingRecipe recipe = holder.value();
+            ItemStack out = recipe.getResultItem(this.level().registryAccess());
+            if (out.isEmpty()) continue;
+            String outName = BuiltInRegistries.ITEM.getKey(out.getItem()).getPath().toLowerCase(Locale.ROOT);
+            if (!targetItem.isEmpty() && !outName.equals(targetItem)) continue;
+
+            NonNullList<Ingredient> ings = recipe.getIngredients();
+            if (ings.isEmpty()) continue;
+            Ingredient ing = ings.get(0);
+            int inSlot = -1;
+            for (int slot = 0; slot < this.getInventory().getContainerSize(); slot++) {
+                if (slot == fuelSlot && this.getInventory().getItem(slot).getCount() <= 1) continue;
+                ItemStack st = this.getInventory().getItem(slot);
+                if (!st.isEmpty() && ing.test(st)) {
+                    inSlot = slot;
+                    break;
+                }
+            }
+            if (inSlot < 0) continue;
+
+            this.getInventory().removeItem(inSlot, 1);
+            this.getInventory().removeItem(fuelSlot, 1);
+            ItemStack res = out.copy();
+            if (!this.getInventory().add(res)) {
+                this.drop(res, false);
+            }
+            CriteriaTriggers.INVENTORY_CHANGED.trigger(this, this.getInventory(), out.copy());
+            return "SMELTED:" + outName;
+        }
+        return "MISSING_PREREQS:" + targetItem;
+    }
+
+    private String equipBestGear() {
+        int bestWeaponSlot = -1;
+        float bestWeaponScore = -1.0f;
+        int bestPickSlot = -1;
+        float bestPickScore = -1.0f;
+        int shieldSlot = -1;
+        EnumMap<EquipmentSlot, Integer> bestArmorSlot = new EnumMap<>(EquipmentSlot.class);
+        EnumMap<EquipmentSlot, Integer> bestArmorVal = new EnumMap<>(EquipmentSlot.class);
+
+        for (int slot = 0; slot < 36; slot++) {
+            ItemStack st = this.getInventory().getItem(slot);
+            if (st.isEmpty()) continue;
+            if (st.getItem() instanceof SwordItem sw) {
+                float sc = 10.0f + sw.getDamage();
+                if (sc > bestWeaponScore) { bestWeaponScore = sc; bestWeaponSlot = slot; }
+            } else if (st.getItem() instanceof AxeItem ax) {
+                float sc = 5.0f + ax.getAttackDamage();
+                if (sc > bestWeaponScore) { bestWeaponScore = sc; bestWeaponSlot = slot; }
+            } else if (st.getItem() instanceof PickaxeItem pk) {
+                float sc = pk.getTier().getLevel() + 1.0f;
+                if (sc > bestPickScore) { bestPickScore = sc; bestPickSlot = slot; }
+            } else if (st.getItem() instanceof ShieldItem && shieldSlot < 0) {
+                shieldSlot = slot;
+            } else if (st.getItem() instanceof ArmorItem arm) {
+                EquipmentSlot es = arm.getEquipmentSlot();
+                int def = arm.getDefense();
+                if (def > bestArmorVal.getOrDefault(es, -1)) {
+                    bestArmorVal.put(es, def);
+                    bestArmorSlot.put(es, slot);
+                }
+            }
+        }
+
+        int chosenMain = bestWeaponSlot >= 0 ? bestWeaponSlot : bestPickSlot;
+        if (chosenMain >= 0 && chosenMain != 0) {
+            ItemStack prev0 = this.getInventory().getItem(0).copy();
+            this.getInventory().setItem(0, this.getInventory().getItem(chosenMain).copy());
+            this.getInventory().setItem(chosenMain, prev0);
+            this.getInventory().selected = 0;
+        } else if (chosenMain == 0) {
+            this.getInventory().selected = 0;
+        }
+        if (shieldSlot >= 0 && this.getOffhandItem().isEmpty()) {
+            ItemStack sh = this.getInventory().removeItem(shieldSlot, 1);
+            this.setItemSlot(EquipmentSlot.OFFHAND, sh);
+        }
+        for (var entry : bestArmorSlot.entrySet()) {
+            EquipmentSlot es = entry.getKey();
+            int src = entry.getValue();
+            ItemStack curArmor = this.getItemBySlot(es);
+            int curDef = (curArmor.getItem() instanceof ArmorItem ca) ? ca.getDefense() : 0;
+            if (bestArmorVal.get(es) > curDef) {
+                ItemStack newArmor = this.getInventory().removeItem(src, 1);
+                if (!curArmor.isEmpty()) this.getInventory().add(curArmor.copy());
+                this.setItemSlot(es, newArmor);
+            }
+        }
+        syncEquipmentAttributes();
+        return "EQUIPPED";
     }
 }
