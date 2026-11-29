@@ -618,6 +618,16 @@ function renderHtmlDashboard(history: IterationRecord[], state: PersistentTraini
   const latestLockstep = lockstepHistory.length > 0 ? lockstepHistory[lockstepHistory.length - 1] : null;
   const peakLockstepTps = lockstepHistory.reduce((mx, r) => Math.max(mx, Number(r.rollout_tps || 0)), 0);
   const lockstepTotalChunks = latestLockstep ? Number(latestLockstep.cumulative_chunks || 0) : 0;
+  const latestLockstepPass = latestLockstep ? Number(latestLockstep.pass_rate_pct || 0) : 0;
+  const peakLockstepPass = lockstepHistory.reduce((mx, r) => Math.max(mx, Number(r.pass_rate_pct || 0)), 0);
+  const autoPassMax =
+    peakLockstepPass <= 4 ? 5 : peakLockstepPass <= 8 ? 10 : peakLockstepPass <= 20 ? 25 : peakLockstepPass <= 40 ? 50 : 100;
+  const latestLockstepRew = latestLockstep ? Number(latestLockstep.mean_chunk_reward || 0) : 0;
+  const peakLockstepRew =
+    lockstepHistory.length > 0
+      ? lockstepHistory.reduce((mx, r) => Math.max(mx, Number(r.mean_chunk_reward ?? -Infinity)), -Infinity)
+      : 0;
+  const formatSigned4 = (v: number) => `${v >= 0 ? '+' : ''}${v.toFixed(4)}`;
 
   return `<!DOCTYPE html>
 <html lang="en">
@@ -1054,7 +1064,48 @@ function renderHtmlDashboard(history: IterationRecord[], state: PersistentTraini
 
     <div class="sec-bar">
       <span>SEC-03B // FABRIC 1.20.4 LOCKSTEP BULK MOTOR RL (SYSTEM 1)</span>
-      <span class="sec-note">${lockstepHistory.length > 0 ? `${lockstepTotalChunks.toLocaleString()} CUMULATIVE CHUNKS // PEAK ${peakLockstepTps.toFixed(0)} TPS // ${lockstepHistory.length} PPO UPDATES` : 'NO LOCKSTEP RUNS RECORDED YET (RUN train_lockstep.bat)'}</span>
+      <span class="sec-note">${lockstepHistory.length > 0 ? `${lockstepTotalChunks.toLocaleString()} CUMULATIVE CHUNKS // PASS ${latestLockstepPass.toFixed(2)}% // REW ${formatSigned4(latestLockstepRew)} // PEAK ${peakLockstepTps.toFixed(0)} TPS` : 'NO LOCKSTEP RUNS RECORDED YET (RUN train_lockstep.bat)'}</span>
+    </div>
+
+    <div class="deck-2">
+      <div class="slab">
+        <div class="slab-head">
+          <div class="head-left">
+            <span class="color-lug" style="background:#15803d;"></span>
+            <span class="mod-code">MOD-06A</span>
+            <span class="mod-title">LOCKSTEP MOTOR PASS RATE (%) VS CHUNKS</span>
+          </div>
+          <span class="head-meta">NOW ${latestLockstepPass.toFixed(2)}% // PEAK ${peakLockstepPass.toFixed(2)}%</span>
+        </div>
+        <div class="slab-toolbar">
+          <span>GREEN: EPISODE PASS % (${lockstepHistory.length} PPO UPDATES)</span>
+          <div class="btn-bank">
+            <button class="mech-btn active" id="btnLockPassZoom" type="button" onclick="setLockstepPassScale('auto')">AUTO (0–${autoPassMax}%)</button>
+            <button class="mech-btn" id="btnLockPassFull" type="button" onclick="setLockstepPassScale('full')">0–100%</button>
+          </div>
+        </div>
+        <div class="slab-body">
+          <canvas id="lockstepPassChart"></canvas>
+        </div>
+      </div>
+
+      <div class="slab">
+        <div class="slab-head">
+          <div class="head-left">
+            <span class="color-lug" style="background:#2563eb;"></span>
+            <span class="mod-code">MOD-06B</span>
+            <span class="mod-title">LOCKSTEP MEAN CHUNK REWARD VS CHUNKS</span>
+          </div>
+          <span class="head-meta">NOW ${formatSigned4(latestLockstepRew)} // PEAK ${formatSigned4(peakLockstepRew)}</span>
+        </div>
+        <div class="slab-toolbar">
+          <span>BLUE: MEAN REWARD PER 8-TICK CHUNK</span>
+          <span>AUTO-ZOOMED SCALE + 0.000 BASELINE</span>
+        </div>
+        <div class="slab-body">
+          <canvas id="lockstepRewardChart"></canvas>
+        </div>
+      </div>
     </div>
 
     <div class="deck-2">
@@ -1062,10 +1113,10 @@ function renderHtmlDashboard(history: IterationRecord[], state: PersistentTraini
         <div class="slab-head">
           <div class="head-left">
             <span class="color-lug" style="background:#b91c1c;"></span>
-            <span class="mod-code">MOD-06A</span>
-            <span class="mod-title">LOCKSTEP AIM ACCURACY &amp; PASS RATE VS CHUNKS</span>
+            <span class="mod-code">MOD-06C</span>
+            <span class="mod-title">LOCKSTEP AIM ACCURACY &amp; YAW STD VS CHUNKS</span>
           </div>
-          <span class="head-meta">AIM ERR &amp; YAW STD (L) / PASS % (R)</span>
+          <span class="head-meta">AIM ERR &amp; YAW STD (DEG)</span>
         </div>
         <div class="slab-body">
           <canvas id="lockstepAimChart"></canvas>
@@ -1076,7 +1127,7 @@ function renderHtmlDashboard(history: IterationRecord[], state: PersistentTraini
         <div class="slab-head">
           <div class="head-left">
             <span class="color-lug" style="background:#0f766e;"></span>
-            <span class="mod-code">MOD-06B</span>
+            <span class="mod-code">MOD-06D</span>
             <span class="mod-title">LOCKSTEP SIMULATION THROUGHPUT (TPS &amp; E2E CHUNKS/S)</span>
           </div>
           <span class="head-meta">ROLLOUT TPS (L) / E2E C/S (R)</span>
@@ -1170,7 +1221,7 @@ function renderHtmlDashboard(history: IterationRecord[], state: PersistentTraini
     let useSma3 = false;
     let activeCatMetric = 'passRate';
 
-    function smoothSeries(arr) {
+    function smoothSeries(arr, decimals = 2) {
       if (!useSma3) return arr;
       return arr.map((v, i) => {
         if (v === null || v === undefined) return null;
@@ -1178,7 +1229,7 @@ function renderHtmlDashboard(history: IterationRecord[], state: PersistentTraini
         for (let j = Math.max(0, i - 2); j <= i; j++) {
           if (arr[j] !== null && arr[j] !== undefined && Number.isFinite(arr[j])) win.push(arr[j]);
         }
-        return win.length > 0 ? Number((win.reduce((a, b) => a + b, 0) / win.length).toFixed(2)) : v;
+        return win.length > 0 ? Number((win.reduce((a, b) => a + b, 0) / win.length).toFixed(decimals)) : v;
       });
     }
 
@@ -1435,50 +1486,37 @@ function renderHtmlDashboard(history: IterationRecord[], state: PersistentTraini
       }
     });
 
-    // 7. MOD-06A & MOD-06B: Fabric 1.20.4 Lockstep Bulk Motor RL Panels
+    // 7. MOD-06A .. MOD-06D: Fabric 1.20.4 Lockstep Bulk Motor RL Panels
     const lsLabels = lockstepData.map(r => (r.cumulative_chunks >= 1000 ? (r.cumulative_chunks / 1000).toFixed(1) + 'k' : String(r.cumulative_chunks)));
-    new Chart(document.getElementById('lockstepAimChart'), {
+    const rawLsPass = lockstepData.map(r => r.pass_rate_pct ?? null);
+    const rawLsRew = lockstepData.map(r => r.mean_chunk_reward ?? null);
+    const rawLsGoldAim = lockstepData.map(r => r.gold_aim_error_deg ?? null);
+    const rawLsOnPolAim = lockstepData.map(r => r.onpolicy_aim_error_deg ?? null);
+    const rawLsYawStd = lockstepData.map(r => r.aim_yaw_std_deg ?? null);
+    const rawLsTps = lockstepData.map(r => r.rollout_tps ?? null);
+    const rawLsCps = lockstepData.map(r => r.e2e_cps ?? null);
+
+    const validLsPass = rawLsPass.filter(v => v !== null && Number.isFinite(v));
+    const maxLsPassRaw = validLsPass.length > 0 ? Math.max(...validLsPass) : 0;
+    const autoLsPassCeiling =
+      maxLsPassRaw <= 4 ? 5 : maxLsPassRaw <= 8 ? 10 : maxLsPassRaw <= 20 ? 25 : maxLsPassRaw <= 40 ? 50 : 100;
+    let lockPassScaleMode = 'auto';
+
+    const lockstepPassChart = new Chart(document.getElementById('lockstepPassChart'), {
       type: 'line',
       data: {
         labels: lsLabels,
         datasets: [
           {
-            label: 'Gold Aim Err (deg)',
-            data: lockstepData.map(r => r.gold_aim_error_deg ?? null),
-            borderColor: '#b91c1c',
+            label: 'Lockstep Pass Rate (%)',
+            data: smoothSeries(rawLsPass, 2),
+            borderColor: '#15803d',
+            backgroundColor: 'rgba(21, 128, 61, 0.14)',
             borderWidth: 2.3,
             pointRadius: 1.5,
-            yAxisID: 'yDeg',
-            tension: 0.15,
-          },
-          {
-            label: 'On-Policy Aim Err (deg)',
-            data: lockstepData.map(r => r.onpolicy_aim_error_deg ?? null),
-            borderColor: '#ea580c',
-            borderWidth: 1.8,
-            borderDash: [4, 3],
-            pointRadius: 1,
-            yAxisID: 'yDeg',
-            tension: 0.15,
-          },
-          {
-            label: 'Yaw Std (deg)',
-            data: lockstepData.map(r => r.aim_yaw_std_deg ?? null),
-            borderColor: '#7c3aed',
-            borderWidth: 1.8,
-            pointRadius: 0,
-            yAxisID: 'yDeg',
-            tension: 0.15,
-          },
-          {
-            label: 'Lockstep Pass %',
-            data: lockstepData.map(r => r.pass_rate_pct ?? 0),
-            borderColor: '#15803d',
-            backgroundColor: 'rgba(21, 128, 61, 0.12)',
-            borderWidth: 2.2,
-            pointRadius: 1.5,
+            pointHoverRadius: 4,
             fill: true,
-            yAxisID: 'yPass',
+            spanGaps: true,
             tension: 0.15,
           }
         ]
@@ -1489,21 +1527,125 @@ function renderHtmlDashboard(history: IterationRecord[], state: PersistentTraini
         interaction: { mode: 'index', intersect: false },
         plugins: { legend: { labels: { color: '#1b1c19', boxWidth: 11 } } },
         scales: {
-          yDeg: { type: 'linear', position: 'left', min: 0, max: 16, grid: { color: '#cfccc0' }, ticks: { color: '#b91c1c' } },
-          yPass: { type: 'linear', position: 'right', min: 0, max: 100, grid: { drawOnChartArea: false }, ticks: { color: '#15803d' } },
+          y: {
+            min: 0,
+            max: autoLsPassCeiling,
+            grid: { color: '#cfccc0' },
+            ticks: { color: '#15803d', callback: (v) => v + '%' }
+          },
           x: { grid: { color: '#e1ded3' }, ticks: { color: '#3a3c36', maxTicksLimit: 10 } }
         }
       }
     });
 
-    new Chart(document.getElementById('lockstepSpeedChart'), {
+    const validLsRew = rawLsRew.filter(v => v !== null && Number.isFinite(v));
+    const minLsRew = validLsRew.length > 0 ? Math.min(...validLsRew) : -0.2;
+    const maxLsRew = validLsRew.length > 0 ? Math.max(...validLsRew) : 0.1;
+    const padLsRew = Math.max(0.02, (maxLsRew - minLsRew) * 0.15);
+    const rewAxisMin = Number((minLsRew - padLsRew).toFixed(3));
+    const rewAxisMax = Number((maxLsRew + padLsRew).toFixed(3));
+    const rewDatasets = [
+      {
+        label: 'Mean Chunk Reward',
+        data: smoothSeries(rawLsRew, 4),
+        borderColor: '#2563eb',
+        backgroundColor: 'rgba(37, 99, 235, 0.12)',
+        borderWidth: 2.3,
+        pointRadius: 1.5,
+        pointHoverRadius: 4,
+        fill: true,
+        spanGaps: true,
+        tension: 0.15,
+      }
+    ];
+    if (rewAxisMin < 0 && rewAxisMax > 0 && lsLabels.length > 0) {
+      rewDatasets.push({
+        label: 'Zero Baseline (0.000)',
+        data: lsLabels.map(() => 0),
+        borderColor: 'rgba(59, 130, 246, 0.55)',
+        borderWidth: 1.2,
+        borderDash: [5, 4],
+        pointRadius: 0,
+        fill: false,
+        tension: 0,
+      });
+    }
+
+    const lockstepRewardChart = new Chart(document.getElementById('lockstepRewardChart'), {
+      type: 'line',
+      data: {
+        labels: lsLabels,
+        datasets: rewDatasets
+      },
+      options: {
+        responsive: true,
+        maintainAspectRatio: false,
+        interaction: { mode: 'index', intersect: false },
+        plugins: { legend: { labels: { color: '#1b1c19', boxWidth: 11 } } },
+        scales: {
+          y: {
+            suggestedMin: rewAxisMin,
+            suggestedMax: rewAxisMax,
+            grid: { color: '#cfccc0' },
+            ticks: { color: '#2563eb', callback: (v) => Number(v).toFixed(3) }
+          },
+          x: { grid: { color: '#e1ded3' }, ticks: { color: '#3a3c36', maxTicksLimit: 10 } }
+        }
+      }
+    });
+
+    const lockstepAimChart = new Chart(document.getElementById('lockstepAimChart'), {
+      type: 'line',
+      data: {
+        labels: lsLabels,
+        datasets: [
+          {
+            label: 'Gold Aim Err (deg)',
+            data: smoothSeries(rawLsGoldAim, 2),
+            borderColor: '#b91c1c',
+            borderWidth: 2.3,
+            pointRadius: 1.5,
+            tension: 0.15,
+          },
+          {
+            label: 'On-Policy Aim Err (deg)',
+            data: smoothSeries(rawLsOnPolAim, 2),
+            borderColor: '#ea580c',
+            borderWidth: 1.8,
+            borderDash: [4, 3],
+            pointRadius: 1,
+            tension: 0.15,
+          },
+          {
+            label: 'Yaw Std (deg)',
+            data: smoothSeries(rawLsYawStd, 2),
+            borderColor: '#7c3aed',
+            borderWidth: 1.8,
+            pointRadius: 0,
+            tension: 0.15,
+          }
+        ]
+      },
+      options: {
+        responsive: true,
+        maintainAspectRatio: false,
+        interaction: { mode: 'index', intersect: false },
+        plugins: { legend: { labels: { color: '#1b1c19', boxWidth: 11 } } },
+        scales: {
+          y: { type: 'linear', position: 'left', min: 0, max: 16, grid: { color: '#cfccc0' }, ticks: { color: '#b91c1c' } },
+          x: { grid: { color: '#e1ded3' }, ticks: { color: '#3a3c36', maxTicksLimit: 10 } }
+        }
+      }
+    });
+
+    const lockstepSpeedChart = new Chart(document.getElementById('lockstepSpeedChart'), {
       type: 'line',
       data: {
         labels: lsLabels,
         datasets: [
           {
             label: 'Rollout Speed (TPS)',
-            data: lockstepData.map(r => r.rollout_tps ?? null),
+            data: smoothSeries(rawLsTps, 1),
             borderColor: '#0f766e',
             backgroundColor: 'rgba(15, 118, 110, 0.12)',
             borderWidth: 2.4,
@@ -1514,7 +1656,7 @@ function renderHtmlDashboard(history: IterationRecord[], state: PersistentTraini
           },
           {
             label: 'End-to-End (chunks/s)',
-            data: lockstepData.map(r => r.e2e_cps ?? null),
+            data: smoothSeries(rawLsCps, 2),
             borderColor: '#1b1c19',
             borderWidth: 2.2,
             pointRadius: 1.5,
@@ -1554,7 +1696,30 @@ function renderHtmlDashboard(history: IterationRecord[], state: PersistentTraini
       neuralChart.data.datasets[0].data = smoothSeries(rawSlmLoss);
       neuralChart.data.datasets[1].data = smoothSeries(rawActAim);
       neuralChart.update('none');
+
+      lockstepPassChart.data.datasets[0].data = smoothSeries(rawLsPass, 2);
+      lockstepPassChart.update('none');
+
+      lockstepRewardChart.data.datasets[0].data = smoothSeries(rawLsRew, 4);
+      lockstepRewardChart.update('none');
+
+      lockstepAimChart.data.datasets[0].data = smoothSeries(rawLsGoldAim, 2);
+      lockstepAimChart.data.datasets[1].data = smoothSeries(rawLsOnPolAim, 2);
+      lockstepAimChart.data.datasets[2].data = smoothSeries(rawLsYawStd, 2);
+      lockstepAimChart.update('none');
+
+      lockstepSpeedChart.data.datasets[0].data = smoothSeries(rawLsTps, 1);
+      lockstepSpeedChart.data.datasets[1].data = smoothSeries(rawLsCps, 2);
+      lockstepSpeedChart.update('none');
     }
+
+    window.setLockstepPassScale = function(mode) {
+      lockPassScaleMode = mode === 'full' ? 'full' : 'auto';
+      document.getElementById('btnLockPassZoom').classList.toggle('active', lockPassScaleMode === 'auto');
+      document.getElementById('btnLockPassFull').classList.toggle('active', lockPassScaleMode === 'full');
+      lockstepPassChart.options.scales.y.max = lockPassScaleMode === 'full' ? 100 : autoLsPassCeiling;
+      lockstepPassChart.update('none');
+    };
 
     window.setSmoothingMode = function(enableSma) {
       useSma3 = Boolean(enableSma);
