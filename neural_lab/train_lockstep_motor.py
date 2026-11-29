@@ -54,6 +54,7 @@ RESULTS_DIR = ROOT_DIR / "neural_lab" / "results"
 MINEBENCH_RESULTS_DIR = ROOT_DIR / "minebench" / "results"
 CACHED_LATENTS_PATH = RESULTS_DIR / "cached_motor_latents.pt"
 LOCKSTEP_METRICS_PATH = RESULTS_DIR / "lockstep_metrics.json"
+LOCKSTEP_HISTORY_PATH = RESULTS_DIR / "lockstep_history.jsonl"
 MOTOR_GOLD_PATH = MINEBENCH_RESULTS_DIR / "real_motor_gold.jsonl"
 
 DEFAULT_ARENA_POOL: List[Tuple[str, str, str]] = [
@@ -266,13 +267,15 @@ def obs_list_to_tensors(
 
 
 def train_lockstep_bulk(
-    num_arenas: int = 8,
-    total_chunks: int = 1024,
-    rollout_chunks: int = 256,
-    ppo_epochs: int = 3,
-    batch_size: int = 32,
+    num_arenas: int = 16,
+    total_chunks: int = 2048,
+    rollout_chunks: int = 1024,
+    ppo_epochs: int = 2,
+    batch_size: int = 64,
+    gold_ratio: float = 0.5,
     lr: float = 1.2e-5,
     port: int = 25600,
+    max_minutes: Optional[float] = None,
     bench_only: bool = False,
 ) -> Dict[str, Any]:
     device = "cuda:0" if torch.cuda.is_available() else "cpu"
@@ -301,13 +304,14 @@ def train_lockstep_bulk(
 
     # Load Stratified Gold Bank anchor chunks once on GPU for PPO stability
     gold_pack = load_motor_chunks_with_returns(
-        MOTOR_GOLD_PATH, max_samples=800, device=device, balance_by_tool=True, is_gold_flag=1.0
+        MOTOR_GOLD_PATH, max_samples=1200, device=device, balance_by_tool=True, is_gold_flag=1.0
     )
     gold_tensors = gold_pack[0] if gold_pack is not None else None
     print(f"[Lockstep] Loaded {gold_tensors[0].shape[0] if gold_tensors is not None else 0} Gold Bank anchor chunks.")
 
-    # 3. Boot Fabric 1.20.4 Lockstep Server
-    env = FabricLockstepEnv(port=port)
+    # 3. Boot Fabric 1.20.4 Lockstep Server (scale JVM heap cleanly for >=12 arenas)
+    heap_gb = 3 if num_arenas >= 12 else 2
+    env = FabricLockstepEnv(port=port, heap_gb=heap_gb)
 
     def _sig_handler(signum, frame):
         print("\n[Lockstep] Interrupt received, shutting down cleanly...")
@@ -325,6 +329,20 @@ def train_lockstep_bulk(
     obs = env.init_arenas(arena_types)
     t_start = time.perf_counter()
 
+    # Load cumulative chunk offset from lockstep_history.jsonl so curves are continuous across runs
+    cumulative_chunks_offset = 0
+    if LOCKSTEP_HISTORY_PATH.exists():
+        try:
+            with open(LOCKSTEP_HISTORY_PATH, "r", encoding="utf-8") as hf:
+                last_line = ""
+                for ln in hf:
+                    if ln.strip():
+                        last_line = ln.strip()
+                if last_line:
+                    cumulative_chunks_offset = int(json.loads(last_line).get("cumulative_chunks", 0))
+        except Exception:
+            cumulative_chunks_offset = 0
+
     chunks_collected = 0
     episodes_finished = 0
     episodes_passed = 0
@@ -336,7 +354,12 @@ def train_lockstep_bulk(
     ppo_updates = 0
 
     try:
-        while chunks_collected < total_chunks:
+        while True:
+            if max_minutes is not None:
+                if (time.perf_counter() - t_start) / 60.0 >= max_minutes:
+                    break
+            elif chunks_collected >= total_chunks:
+                break
             # Buffers for one batched PPO rollout cycle
             buf_lat, buf_prop, buf_vox, buf_ent = [], [], [], []
             buf_aim, buf_move, buf_disc, buf_ext = [], [], [], []
@@ -488,9 +511,9 @@ def train_lockstep_bulk(
             f_adv = ((raw_adv - raw_adv.mean()) / raw_adv.std(unbiased=False).clamp(min=1e-4)).clamp(-2.0, 2.5)
 
             if not bench_only:
-                # Mix with Stratified Gold Bank anchors
-                if gold_tensors is not None:
-                    g_n = min(gold_tensors[0].shape[0], f_lat.shape[0])
+                # Mix with Stratified Gold Bank anchors (scaled by gold_ratio to keep backprop fast)
+                if gold_tensors is not None and gold_ratio > 0.0:
+                    g_n = min(gold_tensors[0].shape[0], max(32, int(f_lat.shape[0] * gold_ratio)))
                     g_idx = torch.randperm(gold_tensors[0].shape[0], device=device)[:g_n]
                     all_lat = torch.cat([f_lat, gold_tensors[0][g_idx]], dim=0)
                     all_prop = torch.cat([f_prop, gold_tensors[1][g_idx]], dim=0)
@@ -581,13 +604,38 @@ def train_lockstep_bulk(
                 del optimizer
 
             aim_s, _ = model.get_action_stds()
+            elapsed_now = max(1e-4, time.perf_counter() - t_start)
+            e2e_cps = chunks_collected / elapsed_now
+            target_label = f"{max_minutes:.1f}m" if max_minutes is not None else f"{total_chunks} chunks"
             print(
-                f"  [Lockstep {chunks_collected}/{total_chunks} chunks] "
-                f"Speed: {rollout_cps:.1f} chunks/s ({rollout_tps:.0f} TPS) | "
+                f"  [Lockstep {chunks_collected} ({target_label})] "
+                f"Rollout: {rollout_cps:.1f} c/s ({rollout_tps:.0f} TPS) | E2E: {e2e_cps:.1f} c/s | "
                 f"Eps: {episodes_passed}/{episodes_finished} passed | "
                 f"GoldAimErr: {last_gold_aim_deg:.2f}° (std={float(aim_s[0].detach().item()):.2f}°/{float(aim_s[1].detach().item()):.2f}°) | "
                 f"Clip: {last_clip_frac:.3f}"
             )
+            if not bench_only:
+                hist_rec = {
+                    "timestamp": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+                    "cumulative_chunks": cumulative_chunks_offset + chunks_collected,
+                    "session_chunks": chunks_collected,
+                    "num_arenas": num_arenas,
+                    "rollout_cps": round(rollout_cps, 2),
+                    "rollout_tps": round(rollout_tps, 1),
+                    "e2e_cps": round(e2e_cps, 2),
+                    "episodes_finished": episodes_finished,
+                    "episodes_passed": episodes_passed,
+                    "pass_rate_pct": round((episodes_passed / max(1, episodes_finished)) * 100.0, 2),
+                    "mean_chunk_reward": round(float(rew_t.mean().item()), 4),
+                    "gold_aim_error_deg": round(last_gold_aim_deg, 2),
+                    "onpolicy_aim_error_deg": round(last_onpol_aim_deg, 2),
+                    "aim_yaw_std_deg": round(float(aim_s[0].detach().item()), 2),
+                    "aim_pitch_std_deg": round(float(aim_s[1].detach().item()), 2),
+                    "clip_fraction": round(last_clip_frac, 4),
+                    "per_arena_stats": {k: dict(v) for k, v in per_arena_stats.items()},
+                }
+                with open(LOCKSTEP_HISTORY_PATH, "a", encoding="utf-8") as hf:
+                    hf.write(json.dumps(hist_rec, separators=(",", ":")) + "\n")
     finally:
         env.close()
 
@@ -622,20 +670,28 @@ def train_lockstep_bulk(
     }
     with open(LOCKSTEP_METRICS_PATH, "w", encoding="utf-8") as mf:
         json.dump(metrics, mf, indent=2)
+    if not bench_only:
+        try:
+            from neural_lab.render_lockstep_curves import render_lockstep_curves
+            render_lockstep_curves()
+        except Exception as re:
+            print(f"[Lockstep] Curve render notice: {re}")
     print(json.dumps(metrics, indent=2))
     return metrics
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description="NeuroCraft Headless Fabric 1.20.4 Lockstep Bulk Motor PPO Trainer")
-    parser.add_argument("--arenas", type=int, default=8, help="Parallel sharded arenas inside Fabric JVM")
-    parser.add_argument("--total-chunks", type=int, default=1024, help="Total 8-tick motor chunks to collect")
-    parser.add_argument("--rollout-chunks", type=int, default=256, help="Chunks per Clipped PPO update")
-    parser.add_argument("--ppo-epochs", type=int, default=3, help="PPO epochs per rollout")
-    parser.add_argument("--batch-size", type=int, default=32, help="Mini-batch size")
+    parser.add_argument("--arenas", type=int, default=16, help="Parallel sharded arenas inside Fabric JVM")
+    parser.add_argument("--total-chunks", type=int, default=2048, help="Total 8-tick motor chunks to collect (ignored if --minutes is set)")
+    parser.add_argument("--minutes", type=float, default=None, help="Run for N minutes instead of fixed chunk count")
+    parser.add_argument("--rollout-chunks", type=int, default=1024, help="Chunks per Clipped PPO update")
+    parser.add_argument("--ppo-epochs", type=int, default=2, help="PPO epochs per rollout")
+    parser.add_argument("--batch-size", type=int, default=64, help="Mini-batch size")
+    parser.add_argument("--gold-ratio", type=float, default=0.5, help="Gold Bank anchor ratio relative to fresh rollout size")
     parser.add_argument("--lr", type=float, default=1.2e-5, help="Learning rate")
     parser.add_argument("--port", type=int, default=25600, help="Localhost lockstep RPC port")
-    parser.add_argument("--bench-only", action="store_true", help="Benchmark throughput without saving weights")
+    parser.add_argument("--bench-only", action="store_true", help="Benchmark throughput without saving weights or history")
     args = parser.parse_args()
     train_lockstep_bulk(
         num_arenas=args.arenas,
@@ -643,7 +699,9 @@ if __name__ == "__main__":
         rollout_chunks=args.rollout_chunks,
         ppo_epochs=args.ppo_epochs,
         batch_size=args.batch_size,
+        gold_ratio=args.gold_ratio,
         lr=args.lr,
         port=args.port,
+        max_minutes=args.minutes,
         bench_only=args.bench_only,
     )
