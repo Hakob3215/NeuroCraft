@@ -273,7 +273,7 @@ def train_lockstep_bulk(
     ppo_epochs: int = 2,
     batch_size: int = 64,
     gold_ratio: float = 0.5,
-    lr: float = 1.2e-5,
+    lr: float = 3e-5,
     port: int = 25600,
     max_minutes: Optional[float] = None,
     bench_only: bool = False,
@@ -352,6 +352,7 @@ def train_lockstep_bulk(
     last_onpol_aim_deg = 0.0
     last_clip_frac = 0.0
     ppo_updates = 0
+    optimizer = torch.optim.AdamW(model.parameters(), lr=lr, weight_decay=1e-4)
 
     try:
         while True:
@@ -541,7 +542,6 @@ def train_lockstep_bulk(
                     all_tool, all_gate, all_val, all_w, all_gold, all_old_lp, all_adv
                 )
                 loader = DataLoader(ds, batch_size=batch_size, shuffle=True)
-                optimizer = torch.optim.AdamW(model.parameters(), lr=lr, weight_decay=1e-4)
 
                 g_aim_sum, g_aim_cnt = 0.0, 0
                 o_aim_sum, o_aim_cnt = 0.0, 0
@@ -601,7 +601,6 @@ def train_lockstep_bulk(
                 last_gold_aim_deg = g_aim_sum / max(1, g_aim_cnt)
                 last_onpol_aim_deg = o_aim_sum / max(1, o_aim_cnt)
                 last_clip_frac = clip_sum / max(1, b_cnt)
-                del optimizer
 
             aim_s, _ = model.get_action_stds()
             elapsed_now = max(1e-4, time.perf_counter() - t_start)
@@ -689,7 +688,7 @@ if __name__ == "__main__":
     parser.add_argument("--ppo-epochs", type=int, default=2, help="PPO epochs per rollout")
     parser.add_argument("--batch-size", type=int, default=64, help="Mini-batch size")
     parser.add_argument("--gold-ratio", type=float, default=0.5, help="Gold Bank anchor ratio relative to fresh rollout size")
-    parser.add_argument("--lr", type=float, default=1.2e-5, help="Learning rate")
+    parser.add_argument("--lr", type=float, default=3e-5, help="Learning rate")
     parser.add_argument("--port", type=int, default=25600, help="Localhost lockstep RPC port")
     parser.add_argument("--bench-only", action="store_true", help="Benchmark throughput without saving weights or history")
     args = parser.parse_args()
