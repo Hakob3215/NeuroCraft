@@ -749,25 +749,6 @@ def train_slm_qlora(
             f"| DPO+NLL Mean: {dpo_mean_loss:.4f} ({batches} steps)"
         )
 
-    if val_sft_tokenized:
-        model.eval()
-        val_losses: list[float] = []
-        with torch.no_grad():
-            for v_ids, v_lbls, _ in val_sft_tokenized:
-                p_ids, p_lbls, p_mask = _pad_1d_multiple_of_8(v_ids, v_lbls, pad_id)
-                _, val_nll = compute_masked_logp_and_nll(
-                    model,
-                    p_ids.to(device),
-                    p_mask.to(device),
-                    p_lbls.to(device),
-                    label_smoothing=0.0,
-                )
-                if val_nll is not None and torch.isfinite(val_nll):
-                    val_losses.append(float(val_nll.item()))
-        if val_losses:
-            val_unsmoothed_loss = sum(val_losses) / len(val_losses)
-            print(f"  [Val Split] Held-Out Unsmoothed Loss: {val_unsmoothed_loss:.4f} ({len(val_losses)} samples)")
-
     if torch.cuda.is_available():
         try:
             torch.cuda.synchronize()
@@ -780,10 +761,39 @@ def train_slm_qlora(
         torch.cuda.max_memory_allocated() / (1024 * 1024) if torch.cuda.is_available() else 0.0
     )
 
-    # 5. Save LoRA Adapters atomically (Zero-Disk-Bloat Policy: latest + best + loop checkpoint)
+    # 5. Free optimizer state BEFORE validation & save so 1280-tok val pass never OOMs on 8GB GPU
     model.zero_grad(set_to_none=True)
     del optimizer
     _safe_cuda_empty_cache()
+
+    if val_sft_tokenized:
+        model.eval()
+        val_losses: list[float] = []
+        with torch.no_grad():
+            for v_ids, v_lbls, _ in val_sft_tokenized:
+                try:
+                    p_ids, p_lbls, p_mask = _pad_1d_multiple_of_8(v_ids, v_lbls, pad_id)
+                    _, val_nll = compute_masked_logp_and_nll(
+                        model,
+                        p_ids.to(device),
+                        p_mask.to(device),
+                        p_lbls.to(device),
+                        label_smoothing=0.0,
+                    )
+                    if val_nll is not None and torch.isfinite(val_nll):
+                        val_losses.append(float(val_nll.item()))
+                except RuntimeError as val_oom:
+                    if "out of memory" in str(val_oom).lower():
+                        print(f"  [Val Split Warning] Skipping remaining val samples on VRAM pressure: {val_oom}")
+                        _safe_cuda_empty_cache()
+                        break
+                    raise
+        if val_losses:
+            val_unsmoothed_loss = sum(val_losses) / len(val_losses)
+            print(f"  [Val Split] Held-Out Unsmoothed Loss: {val_unsmoothed_loss:.4f} ({len(val_losses)} samples)")
+        _safe_cuda_empty_cache()
+
+    # 6. Save LoRA Adapters atomically (Zero-Disk-Bloat Policy: latest + best + loop checkpoint)
     tmp_adapter = CHECKPOINT_DIR / "slm_minecraft_savant_latest_tmp"
     if tmp_adapter.exists():
         shutil.rmtree(tmp_adapter, ignore_errors=True)

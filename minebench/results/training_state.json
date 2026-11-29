@@ -1,14 +1,14 @@
 {
-  "sessionCount": 19,
-  "currentIteration": 75,
-  "totalEpisodesPlayed": 6300,
+  "sessionCount": 20,
+  "currentIteration": 80,
+  "totalEpisodesPlayed": 6720,
   "bestPassRate": 67.9,
   "bestMeanScore": 76.9,
   "bestIteration": 38,
-  "latestMeanScore": 51.6,
-  "latestPassRate": 35.7,
-  "latestReward": 4822.6,
-  "lastSavedAt": "2026-11-28T19:04:42.868Z",
+  "latestMeanScore": 57.8,
+  "latestPassRate": 40.5,
+  "latestReward": 5800.6,
+  "lastSavedAt": "2026-11-28T23:43:27.586Z",
   "latestCheckpoint": "voxel_reflex_policy_latest.pt",
   "bestCheckpoint": "voxel_reflex_policy_best.pt",
   "history": [
@@ -5576,6 +5576,383 @@
         "survivalSteps": 10,
         "score": 28
       }
+    },
+    {
+      "iteration": 76,
+      "phase": "Exhaustive Loop (84 Tasks across 3 Sharded Bots + Survival)",
+      "timestamp": "2026-11-28T22:30:33.334Z",
+      "meanScore": 59.4,
+      "passRate": 42.9,
+      "tasksPassed": 36,
+      "totalTasks": 84,
+      "heldOutMeanScore": 77.5,
+      "heldOutPassRate": 58.3,
+      "heldOutPassed": 7,
+      "heldOutTotal": 12,
+      "rawReward": 5414.3,
+      "durationSeconds": 1021,
+      "slmInitialLoss": 0.7171,
+      "slmFinalLoss": 0.7001,
+      "actAimErrorDeg": 11.01,
+      "actDiscreteAccPct": 95.92,
+      "domainBreakdown": {
+        "Agility & Parkour": {
+          "passed": 0,
+          "total": 2,
+          "passRate": 0,
+          "meanScore": 0
+        },
+        "Building & 3D": {
+          "passed": 2,
+          "total": 3,
+          "passRate": 66.7,
+          "meanScore": 63.3
+        },
+        "Tactical Combat": {
+          "passed": 5,
+          "total": 22,
+          "passRate": 22.7,
+          "meanScore": 45
+        },
+        "Survival & Affordances": {
+          "passed": 20,
+          "total": 21,
+          "passRate": 95.2,
+          "meanScore": 95.2
+        },
+        "Puzzles & Tooling": {
+          "passed": 1,
+          "total": 2,
+          "passRate": 50,
+          "meanScore": 50
+        },
+        "Crafting & Tech": {
+          "passed": 4,
+          "total": 16,
+          "passRate": 25,
+          "meanScore": 71.9
+        },
+        "Multiplayer": {
+          "passed": 4,
+          "total": 18,
+          "passRate": 22.2,
+          "meanScore": 30.9
+        }
+      },
+      "survivalCampaign": {
+        "goalId": "ender_dragon",
+        "goalTitle": "Slay the Ender Dragon",
+        "goalPassed": false,
+        "techTierReached": "Wood",
+        "advancementsUnlocked": [
+          "Wood Age",
+          "Homesteader & Hunter"
+        ],
+        "survivalSteps": 30,
+        "score": 32
+      }
+    },
+    {
+      "iteration": 77,
+      "phase": "Exhaustive Loop (84 Tasks across 3 Sharded Bots + Survival)",
+      "timestamp": "2026-11-28T22:48:36.436Z",
+      "meanScore": 53.7,
+      "passRate": 38.1,
+      "tasksPassed": 32,
+      "totalTasks": 84,
+      "heldOutMeanScore": 61.7,
+      "heldOutPassRate": 50,
+      "heldOutPassed": 6,
+      "heldOutTotal": 12,
+      "rawReward": 5160,
+      "durationSeconds": 1083,
+      "slmInitialLoss": 0.6732,
+      "slmFinalLoss": 0.6759,
+      "actAimErrorDeg": 11.11,
+      "actDiscreteAccPct": 95.9,
+      "domainBreakdown": {
+        "Agility & Parkour": {
+          "passed": 0,
+          "total": 2,
+          "passRate": 0,
+          "meanScore": 0
+        },
+        "Building & 3D": {
+          "passed": 2,
+          "total": 3,
+          "passRate": 66.7,
+          "meanScore": 66.7
+        },
+        "Tactical Combat": {
+          "passed": 4,
+          "total": 22,
+          "passRate": 18.2,
+          "meanScore": 40.2
+        },
+        "Survival & Affordances": {
+          "passed": 17,
+          "total": 21,
+          "passRate": 81,
+          "meanScore": 81
+        },
+        "Puzzles & Tooling": {
+          "passed": 1,
+          "total": 2,
+          "passRate": 50,
+          "meanScore": 50
+        },
+        "Crafting & Tech": {
+          "passed": 2,
+          "total": 16,
+          "passRate": 12.5,
+          "meanScore": 54.7
+        },
+        "Multiplayer": {
+          "passed": 6,
+          "total": 18,
+          "passRate": 33.3,
+          "meanScore": 41.8
+        }
+      },
+      "survivalCampaign": {
+        "goalId": "ender_dragon",
+        "goalTitle": "Slay the Ender Dragon",
+        "goalPassed": false,
+        "techTierReached": "Wood",
+        "advancementsUnlocked": [
+          "Wood Age",
+          "Homesteader & Hunter"
+        ],
+        "survivalSteps": 30,
+        "score": 28
+      }
+    },
+    {
+      "iteration": 78,
+      "phase": "Exhaustive Loop (84 Tasks across 3 Sharded Bots + Survival)",
+      "timestamp": "2026-11-28T23:04:51.881Z",
+      "meanScore": 49.8,
+      "passRate": 34.5,
+      "tasksPassed": 29,
+      "totalTasks": 84,
+      "heldOutMeanScore": 55.4,
+      "heldOutPassRate": 41.7,
+      "heldOutPassed": 5,
+      "heldOutTotal": 12,
+      "rawReward": 4570.1,
+      "durationSeconds": 975,
+      "actAimErrorDeg": 10.8,
+      "actDiscreteAccPct": 95.79,
+      "domainBreakdown": {
+        "Agility & Parkour": {
+          "passed": 0,
+          "total": 2,
+          "passRate": 0,
+          "meanScore": 0
+        },
+        "Building & 3D": {
+          "passed": 2,
+          "total": 3,
+          "passRate": 66.7,
+          "meanScore": 60
+        },
+        "Tactical Combat": {
+          "passed": 3,
+          "total": 22,
+          "passRate": 13.6,
+          "meanScore": 34.5
+        },
+        "Survival & Affordances": {
+          "passed": 16,
+          "total": 21,
+          "passRate": 76.2,
+          "meanScore": 76.2
+        },
+        "Puzzles & Tooling": {
+          "passed": 1,
+          "total": 2,
+          "passRate": 50,
+          "meanScore": 50
+        },
+        "Crafting & Tech": {
+          "passed": 2,
+          "total": 16,
+          "passRate": 12.5,
+          "meanScore": 59.4
+        },
+        "Multiplayer": {
+          "passed": 5,
+          "total": 18,
+          "passRate": 27.8,
+          "meanScore": 32.9
+        }
+      },
+      "survivalCampaign": {
+        "goalId": "ender_dragon",
+        "goalTitle": "Slay the Ender Dragon",
+        "goalPassed": false,
+        "techTierReached": "Wood",
+        "advancementsUnlocked": [
+          "Wood Age",
+          "Homesteader & Hunter"
+        ],
+        "survivalSteps": 30,
+        "score": 28
+      }
+    },
+    {
+      "iteration": 79,
+      "phase": "Exhaustive Loop (84 Tasks across 3 Sharded Bots + Survival)",
+      "timestamp": "2026-11-28T23:22:17.932Z",
+      "meanScore": 53.3,
+      "passRate": 36.9,
+      "tasksPassed": 31,
+      "totalTasks": 84,
+      "heldOutMeanScore": 67.9,
+      "heldOutPassRate": 50,
+      "heldOutPassed": 6,
+      "heldOutTotal": 12,
+      "rawReward": 4857.9,
+      "durationSeconds": 1046,
+      "slmInitialLoss": 0.6912,
+      "slmFinalLoss": 0.6751,
+      "actAimErrorDeg": 11.22,
+      "actDiscreteAccPct": 95.88,
+      "domainBreakdown": {
+        "Agility & Parkour": {
+          "passed": 0,
+          "total": 2,
+          "passRate": 0,
+          "meanScore": 0
+        },
+        "Building & 3D": {
+          "passed": 2,
+          "total": 3,
+          "passRate": 66.7,
+          "meanScore": 60
+        },
+        "Tactical Combat": {
+          "passed": 7,
+          "total": 22,
+          "passRate": 31.8,
+          "meanScore": 48.5
+        },
+        "Survival & Affordances": {
+          "passed": 18,
+          "total": 21,
+          "passRate": 85.7,
+          "meanScore": 85.7
+        },
+        "Puzzles & Tooling": {
+          "passed": 0,
+          "total": 2,
+          "passRate": 0,
+          "meanScore": 44
+        },
+        "Crafting & Tech": {
+          "passed": 0,
+          "total": 16,
+          "passRate": 0,
+          "meanScore": 45.3
+        },
+        "Multiplayer": {
+          "passed": 4,
+          "total": 18,
+          "passRate": 22.2,
+          "meanScore": 34.3
+        }
+      },
+      "survivalCampaign": {
+        "goalId": "ender_dragon",
+        "goalTitle": "Slay the Ender Dragon",
+        "goalPassed": false,
+        "techTierReached": "Wood",
+        "advancementsUnlocked": [
+          "Wood Age",
+          "Homesteader & Hunter"
+        ],
+        "survivalSteps": 30,
+        "score": 28
+      }
+    },
+    {
+      "iteration": 80,
+      "phase": "Exhaustive Loop (84 Tasks across 3 Sharded Bots + Survival)",
+      "timestamp": "2026-11-28T23:43:27.586Z",
+      "meanScore": 57.8,
+      "passRate": 40.5,
+      "tasksPassed": 34,
+      "totalTasks": 84,
+      "heldOutMeanScore": 67.1,
+      "heldOutPassRate": 41.7,
+      "heldOutPassed": 5,
+      "heldOutTotal": 12,
+      "rawReward": 5800.6,
+      "durationSeconds": 1270,
+      "slmInitialLoss": 0.6707,
+      "slmFinalLoss": 0.6658,
+      "actAimErrorDeg": 11.32,
+      "actDiscreteAccPct": 95.9,
+      "domainBreakdown": {
+        "Agility & Parkour": {
+          "passed": 0,
+          "total": 2,
+          "passRate": 0,
+          "meanScore": 17.5
+        },
+        "Building & 3D": {
+          "passed": 2,
+          "total": 3,
+          "passRate": 66.7,
+          "meanScore": 66.7
+        },
+        "Tactical Combat": {
+          "passed": 7,
+          "total": 22,
+          "passRate": 31.8,
+          "meanScore": 53.9
+        },
+        "Survival & Affordances": {
+          "passed": 17,
+          "total": 21,
+          "passRate": 81,
+          "meanScore": 81
+        },
+        "Puzzles & Tooling": {
+          "passed": 0,
+          "total": 2,
+          "passRate": 0,
+          "meanScore": 25
+        },
+        "Crafting & Tech": {
+          "passed": 1,
+          "total": 16,
+          "passRate": 6.3,
+          "meanScore": 54.7
+        },
+        "Multiplayer": {
+          "passed": 7,
+          "total": 18,
+          "passRate": 38.9,
+          "meanScore": 45.1
+        }
+      },
+      "survivalCampaign": {
+        "goalId": "ender_dragon",
+        "goalTitle": "Slay the Ender Dragon",
+        "goalPassed": false,
+        "techTierReached": "Wood",
+        "advancementsUnlocked": [
+          "Wood Age",
+          "Homesteader & Hunter"
+        ],
+        "survivalSteps": 30,
+        "score": 28
+      },
+      "dragonSurvivalScore": 10,
+      "dragonMilestones": 1,
+      "milestone": "Dragon Run: 10% (1/8)"
     }
-  ]
+  ],
+  "survivalSectorSeeded": true
 }

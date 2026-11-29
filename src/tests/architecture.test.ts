@@ -6172,6 +6172,19 @@ test('89. Persistent survival sector non-wipe, 30-step horizon, and exact frozen
   assert.ok(tlSrc.includes('survivalCampaign?.advancementsUnlocked'), 'train_loop.ts must restore prior unlocked advancements on restart');
 });
 
+test('90. SLM post-optimizer validation order & train_loop partial-iteration history guard', async () => {
+  const rootDir = path.resolve(__dirname, '..', '..');
+  const slmTrainerSrc = fs.readFileSync(path.join(rootDir, 'minebench', 'slm_trainer.py'), 'utf8');
+  const delOptIdx = slmTrainerSrc.indexOf('del optimizer');
+  const valIdx = slmTrainerSrc.indexOf('if val_sft_tokenized:');
+  assert.ok(delOptIdx > 0 && valIdx > delOptIdx, 'slm_trainer.py must free optimizer VRAM before running val_sft_tokenized eval');
+  assert.ok(slmTrainerSrc.includes('except RuntimeError as val_oom:'), 'slm_trainer.py must catch CUDA OOM gracefully inside val split eval');
+
+  const tlSrc = fs.readFileSync(path.join(rootDir, 'minebench', 'train_loop.ts'), 'utf8');
+  assert.ok(tlSrc.includes('const isPartialIteration = evaluatedTasksCount < numTasks;'), 'train_loop.ts must detect partial deadline-cut iterations');
+  assert.ok(tlSrc.includes('Skipping partial iteration #'), 'train_loop.ts must skip partial iterations from history & currentIteration');
+});
+
 
 
 

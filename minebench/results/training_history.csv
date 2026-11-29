@@ -74,3 +74,8 @@ iteration,phase,timestamp,mean_score,pass_rate_pct,tasks_passed,total_tasks,held
 73,"Exhaustive Loop (84 Tasks across 3 Sharded Bots + Survival)","2026-11-28T18:25:33.363Z",46.8,33.3,28,84,58.2,45.5,0.6578,0.6571,12.29,"Wood",2,,""
 74,"Exhaustive Loop (84 Tasks across 3 Sharded Bots + Survival)","2026-11-28T18:44:45.094Z",50.5,34.5,29,84,74.1,63.6,0.8068,0.6575,12.49,"Wood",2,,""
 75,"Exhaustive Loop (84 Tasks across 3 Sharded Bots + Survival)","2026-11-28T19:04:42.868Z",51.6,35.7,30,84,61.8,45.5,0.6575,0.6575,12.45,"Wood",2,,""
+76,"Exhaustive Loop (84 Tasks across 3 Sharded Bots + Survival)","2026-11-28T22:30:33.334Z",59.4,42.9,36,84,77.5,58.3,0.7171,0.7001,11.01,"Wood",2,,""
+77,"Exhaustive Loop (84 Tasks across 3 Sharded Bots + Survival)","2026-11-28T22:48:36.436Z",53.7,38.1,32,84,61.7,50,0.6732,0.6759,11.11,"Wood",2,,""
+78,"Exhaustive Loop (84 Tasks across 3 Sharded Bots + Survival)","2026-11-28T23:04:51.881Z",49.8,34.5,29,84,55.4,41.7,,,10.8,"Wood",2,,""
+79,"Exhaustive Loop (84 Tasks across 3 Sharded Bots + Survival)","2026-11-28T23:22:17.932Z",53.3,36.9,31,84,67.9,50,0.6912,0.6751,11.22,"Wood",2,,""
+80,"Exhaustive Loop (84 Tasks across 3 Sharded Bots + Survival)","2026-11-28T23:43:27.586Z",57.8,40.5,34,84,67.1,41.7,0.6707,0.6658,11.32,"Wood",2,10,"Dragon Run: 10% (1/8)"

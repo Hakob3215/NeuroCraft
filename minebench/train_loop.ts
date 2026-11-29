@@ -2760,24 +2760,29 @@ export async function runContinuousTrainingLoop(): Promise<void> {
       }
 
       // Iteration summary calculation across all sharded episodes
+      const evaluatedTasksCount = Object.values(domainStats).reduce((acc, s) => acc + s.total, 0);
+      const isPartialIteration = evaluatedTasksCount < numTasks;
       const iterPassRate = Number(((iterPassed / numTasks) * 100).toFixed(1));
       const iterMeanScore = Number((iterScoreSum / numTasks).toFixed(1));
       const iterTotalReward = Number(iterRewardSum.toFixed(1));
 
-      state.latestMeanScore = iterMeanScore;
-      state.latestPassRate = iterPassRate;
-      state.latestReward = iterTotalReward;
+      let isNewBest = false;
+      if (!isPartialIteration) {
+        state.latestMeanScore = iterMeanScore;
+        state.latestPassRate = iterPassRate;
+        state.latestReward = iterTotalReward;
 
-      const isNewBestScore = iterMeanScore > state.bestMeanScore;
-      const isNewBestPass = iterPassRate > state.bestPassRate;
-      if (isNewBestScore) {
-        state.bestMeanScore = iterMeanScore;
-        state.bestIteration = iter;
+        const isNewBestScore = iterMeanScore > state.bestMeanScore;
+        const isNewBestPass = iterPassRate > state.bestPassRate;
+        if (isNewBestScore) {
+          state.bestMeanScore = iterMeanScore;
+          state.bestIteration = iter;
+        }
+        if (isNewBestPass) {
+          state.bestPassRate = iterPassRate;
+        }
+        isNewBest = isNewBestScore || isNewBestPass;
       }
-      if (isNewBestPass) {
-        state.bestPassRate = iterPassRate;
-      }
-      const isNewBest = isNewBestScore || isNewBestPass;
 
       // 1. Trigger RTX 5060 PPO + GRPO gradient update for System 1 Motor Reflex
       const venvPython = path.resolve(process.cwd(), 'neural_lab', '.venv', 'Scripts', 'python.exe');
@@ -3084,30 +3089,37 @@ export async function runContinuousTrainingLoop(): Promise<void> {
       const heldOutMeanScore = heldOutTotal > 0 ? Number((heldOutScoreSum / heldOutTotal).toFixed(1)) : undefined;
       const heldOutPassRate = heldOutTotal > 0 ? Number(((heldOutPassed / heldOutTotal) * 100).toFixed(1)) : undefined;
 
-      state.history.push({
-        iteration: iter,
-        phase: `Exhaustive Loop (${numTasks} Tasks across ${concurrency} Sharded Bots${survivalWorker ? ' + Survival' : ''})`,
-        timestamp: new Date().toISOString(),
-        meanScore: iterMeanScore,
-        passRate: iterPassRate,
-        tasksPassed: iterPassed,
-        totalTasks: numTasks,
-        heldOutMeanScore,
-        heldOutPassRate,
-        heldOutPassed: heldOutTotal > 0 ? heldOutPassed : undefined,
-        heldOutTotal: heldOutTotal > 0 ? heldOutTotal : undefined,
-        rawReward: iterTotalReward,
-        durationSeconds: Math.round((Date.now() - iterStartTime) / 1000),
-        slmInitialLoss: slmInitLoss,
-        slmFinalLoss: slmFinLoss,
-        actAimErrorDeg,
-        actDiscreteAccPct,
-        domainBreakdown,
-        survivalCampaign: survivalCampaignRes,
-        dragonSurvivalScore: dragonScore,
-        dragonMilestones: dragonMilestonesCount,
-        milestone: dragonScore !== undefined ? `Dragon Run: ${dragonScore.toFixed(0)}% (${dragonMilestonesCount}/8)` : undefined,
-      });
+      if (isPartialIteration) {
+        state.currentIteration = Math.max(0, state.currentIteration - 1);
+        console.log(
+          `[TrainLoop] Skipping partial iteration #${iter} (${evaluatedTasksCount}/${numTasks} tasks) from training_state history so curves stay clean.`
+        );
+      } else {
+        state.history.push({
+          iteration: iter,
+          phase: `Exhaustive Loop (${numTasks} Tasks across ${concurrency} Sharded Bots${survivalWorker ? ' + Survival' : ''})`,
+          timestamp: new Date().toISOString(),
+          meanScore: iterMeanScore,
+          passRate: iterPassRate,
+          tasksPassed: iterPassed,
+          totalTasks: numTasks,
+          heldOutMeanScore,
+          heldOutPassRate,
+          heldOutPassed: heldOutTotal > 0 ? heldOutPassed : undefined,
+          heldOutTotal: heldOutTotal > 0 ? heldOutTotal : undefined,
+          rawReward: iterTotalReward,
+          durationSeconds: Math.round((Date.now() - iterStartTime) / 1000),
+          slmInitialLoss: slmInitLoss,
+          slmFinalLoss: slmFinLoss,
+          actAimErrorDeg,
+          actDiscreteAccPct,
+          domainBreakdown,
+          survivalCampaign: survivalCampaignRes,
+          dragonSurvivalScore: dragonScore,
+          dragonMilestones: dragonMilestonesCount,
+          milestone: dragonScore !== undefined ? `Dragon Run: ${dragonScore.toFixed(0)}% (${dragonMilestonesCount}/8)` : undefined,
+        });
+      }
 
       if (survivalCampaignRes?.goalPassed) {
         state.activeSurvivalGoalIndex = ((state.activeSurvivalGoalIndex ?? 0) + 1) % SURVIVAL_CAMPAIGN_GOALS.length;
