@@ -675,6 +675,13 @@ def train_lockstep_bulk(
             render_lockstep_curves()
         except Exception as re:
             print(f"[Lockstep] Curve render notice: {re}")
+        try:
+            node_bin = ROOT_DIR / ".runtime" / "node" / "node.exe"
+            graph_js = ROOT_DIR / "minebench" / "dist" / "minebench" / "generate_training_graphs.js"
+            if node_bin.exists() and graph_js.exists():
+                subprocess.run([str(node_bin), str(graph_js)], cwd=str(ROOT_DIR), timeout=10, check=False)
+        except Exception as ge:
+            print(f"[Lockstep] Dashboard refresh notice: {ge}")
     print(json.dumps(metrics, indent=2))
     return metrics
 

@@ -601,6 +601,24 @@ function renderHtmlDashboard(history: IterationRecord[], state: PersistentTraini
   const safeColorsJson = JSON.stringify(DOMAIN_COLORS).replace(/<\//g, '<\\/');
   const safeCodesJson = JSON.stringify(DOMAIN_CODES).replace(/<\//g, '<\\/');
 
+  // Load Headless Fabric 1.20.4 Lockstep Bulk Motor RL history (kept cleanly separate from official server.jar exam)
+  const lockstepHistoryPath = path.resolve(process.cwd(), 'neural_lab', 'results', 'lockstep_history.jsonl');
+  const lockstepHistory: any[] = [];
+  if (fs.existsSync(lockstepHistoryPath)) {
+    try {
+      const lines = fs.readFileSync(lockstepHistoryPath, 'utf-8').split(/\r?\n/).filter(Boolean);
+      for (const ln of lines) {
+        try {
+          lockstepHistory.push(JSON.parse(ln));
+        } catch {}
+      }
+    } catch {}
+  }
+  const safeLockstepJson = JSON.stringify(lockstepHistory).replace(/<\//g, '<\\/');
+  const latestLockstep = lockstepHistory.length > 0 ? lockstepHistory[lockstepHistory.length - 1] : null;
+  const peakLockstepTps = lockstepHistory.reduce((mx, r) => Math.max(mx, Number(r.rollout_tps || 0)), 0);
+  const lockstepTotalChunks = latestLockstep ? Number(latestLockstep.cumulative_chunks || 0) : 0;
+
   return `<!DOCTYPE html>
 <html lang="en">
 <head>
@@ -1035,6 +1053,41 @@ function renderHtmlDashboard(history: IterationRecord[], state: PersistentTraini
     </div>
 
     <div class="sec-bar">
+      <span>SEC-03B // FABRIC 1.20.4 LOCKSTEP BULK MOTOR RL (SYSTEM 1)</span>
+      <span class="sec-note">${lockstepHistory.length > 0 ? `${lockstepTotalChunks.toLocaleString()} CUMULATIVE CHUNKS // PEAK ${peakLockstepTps.toFixed(0)} TPS // ${lockstepHistory.length} PPO UPDATES` : 'NO LOCKSTEP RUNS RECORDED YET (RUN train_lockstep.bat)'}</span>
+    </div>
+
+    <div class="deck-2">
+      <div class="slab">
+        <div class="slab-head">
+          <div class="head-left">
+            <span class="color-lug" style="background:#b91c1c;"></span>
+            <span class="mod-code">MOD-06A</span>
+            <span class="mod-title">LOCKSTEP AIM ACCURACY &amp; PASS RATE VS CHUNKS</span>
+          </div>
+          <span class="head-meta">AIM ERR &amp; YAW STD (L) / PASS % (R)</span>
+        </div>
+        <div class="slab-body">
+          <canvas id="lockstepAimChart"></canvas>
+        </div>
+      </div>
+
+      <div class="slab">
+        <div class="slab-head">
+          <div class="head-left">
+            <span class="color-lug" style="background:#0f766e;"></span>
+            <span class="mod-code">MOD-06B</span>
+            <span class="mod-title">LOCKSTEP SIMULATION THROUGHPUT (TPS &amp; E2E CHUNKS/S)</span>
+          </div>
+          <span class="head-meta">ROLLOUT TPS (L) / E2E C/S (R)</span>
+        </div>
+        <div class="slab-body">
+          <canvas id="lockstepSpeedChart"></canvas>
+        </div>
+      </div>
+    </div>
+
+    <div class="sec-bar">
       <span>SEC-04 // ITERATION TELEMETRY REGISTER</span>
       <span class="sec-note">REVERSE CHRONOLOGICAL LOG // PASS RATES BY CATEGORY</span>
     </div>
@@ -1072,6 +1125,7 @@ function renderHtmlDashboard(history: IterationRecord[], state: PersistentTraini
     const domainBuckets = ${safeBucketsJson};
     const domainColors = ${safeColorsJson};
     const domainCodes = ${safeCodesJson};
+    const lockstepData = ${safeLockstepJson};
 
     Chart.defaults.font.family = "'Cascadia Mono', 'JetBrains Mono', ui-monospace, Consolas, monospace";
     Chart.defaults.font.size = 11;
@@ -1377,6 +1431,107 @@ function renderHtmlDashboard(history: IterationRecord[], state: PersistentTraini
         scales: {
           y: { min: 0, max: 100, grid: { color: '#cfccc0' }, ticks: { color: '#3a3c36' } },
           x: { grid: { color: '#e1ded3' }, ticks: { color: '#3a3c36' } }
+        }
+      }
+    });
+
+    // 7. MOD-06A & MOD-06B: Fabric 1.20.4 Lockstep Bulk Motor RL Panels
+    const lsLabels = lockstepData.map(r => (r.cumulative_chunks >= 1000 ? (r.cumulative_chunks / 1000).toFixed(1) + 'k' : String(r.cumulative_chunks)));
+    new Chart(document.getElementById('lockstepAimChart'), {
+      type: 'line',
+      data: {
+        labels: lsLabels,
+        datasets: [
+          {
+            label: 'Gold Aim Err (deg)',
+            data: lockstepData.map(r => r.gold_aim_error_deg ?? null),
+            borderColor: '#b91c1c',
+            borderWidth: 2.3,
+            pointRadius: 1.5,
+            yAxisID: 'yDeg',
+            tension: 0.15,
+          },
+          {
+            label: 'On-Policy Aim Err (deg)',
+            data: lockstepData.map(r => r.onpolicy_aim_error_deg ?? null),
+            borderColor: '#ea580c',
+            borderWidth: 1.8,
+            borderDash: [4, 3],
+            pointRadius: 1,
+            yAxisID: 'yDeg',
+            tension: 0.15,
+          },
+          {
+            label: 'Yaw Std (deg)',
+            data: lockstepData.map(r => r.aim_yaw_std_deg ?? null),
+            borderColor: '#7c3aed',
+            borderWidth: 1.8,
+            pointRadius: 0,
+            yAxisID: 'yDeg',
+            tension: 0.15,
+          },
+          {
+            label: 'Lockstep Pass %',
+            data: lockstepData.map(r => r.pass_rate_pct ?? 0),
+            borderColor: '#15803d',
+            backgroundColor: 'rgba(21, 128, 61, 0.12)',
+            borderWidth: 2.2,
+            pointRadius: 1.5,
+            fill: true,
+            yAxisID: 'yPass',
+            tension: 0.15,
+          }
+        ]
+      },
+      options: {
+        responsive: true,
+        maintainAspectRatio: false,
+        interaction: { mode: 'index', intersect: false },
+        plugins: { legend: { labels: { color: '#1b1c19', boxWidth: 11 } } },
+        scales: {
+          yDeg: { type: 'linear', position: 'left', min: 0, max: 16, grid: { color: '#cfccc0' }, ticks: { color: '#b91c1c' } },
+          yPass: { type: 'linear', position: 'right', min: 0, max: 100, grid: { drawOnChartArea: false }, ticks: { color: '#15803d' } },
+          x: { grid: { color: '#e1ded3' }, ticks: { color: '#3a3c36', maxTicksLimit: 10 } }
+        }
+      }
+    });
+
+    new Chart(document.getElementById('lockstepSpeedChart'), {
+      type: 'line',
+      data: {
+        labels: lsLabels,
+        datasets: [
+          {
+            label: 'Rollout Speed (TPS)',
+            data: lockstepData.map(r => r.rollout_tps ?? null),
+            borderColor: '#0f766e',
+            backgroundColor: 'rgba(15, 118, 110, 0.12)',
+            borderWidth: 2.4,
+            pointRadius: 1.5,
+            fill: true,
+            yAxisID: 'yTps',
+            tension: 0.15,
+          },
+          {
+            label: 'End-to-End (chunks/s)',
+            data: lockstepData.map(r => r.e2e_cps ?? null),
+            borderColor: '#1b1c19',
+            borderWidth: 2.2,
+            pointRadius: 1.5,
+            yAxisID: 'yCps',
+            tension: 0.15,
+          }
+        ]
+      },
+      options: {
+        responsive: true,
+        maintainAspectRatio: false,
+        interaction: { mode: 'index', intersect: false },
+        plugins: { legend: { labels: { color: '#1b1c19', boxWidth: 11 } } },
+        scales: {
+          yTps: { type: 'linear', position: 'left', min: 0, grid: { color: '#cfccc0' }, ticks: { color: '#0f766e' } },
+          yCps: { type: 'linear', position: 'right', min: 0, grid: { drawOnChartArea: false }, ticks: { color: '#1b1c19' } },
+          x: { grid: { color: '#e1ded3' }, ticks: { color: '#3a3c36', maxTicksLimit: 10 } }
         }
       }
     });
