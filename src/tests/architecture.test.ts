@@ -6185,6 +6185,35 @@ test('90. SLM post-optimizer validation order & train_loop partial-iteration his
   assert.ok(tlSrc.includes('Skipping partial iteration #'), 'train_loop.ts must skip partial iterations from history & currentIteration');
 });
 
+test('91. Headless Fabric 1.20.4 Lockstep mod parity, anti-explosion pass guard, and Gold Bank integrity', async () => {
+  const rootDir = path.resolve(__dirname, '..', '..');
+  const modDir = path.join(rootDir, 'lockstep_sim', 'fabric_mod', 'src', 'main', 'java', 'com', 'neurocraft', 'lockstep');
+
+  const encoderSrc = fs.readFileSync(path.join(modDir, 'StateEncoder.java'), 'utf8');
+  assert.ok(encoderSrc.includes('180.0 - yRotDeg'), 'StateEncoder must convert Vanilla yRot to Mineflayer yaw frame');
+  assert.ok(encoderSrc.includes('Math.toRadians(-xRotDeg)'), 'StateEncoder must invert Vanilla xRot to Mineflayer pitch frame');
+  assert.ok(encoderSrc.includes('new float[24]') && encoderSrc.includes('new int[3375]') && encoderSrc.includes('new float[16][12]'), 'StateEncoder must match exact VLA tensor shapes');
+
+  const arenaSrc = fs.readFileSync(path.join(modDir, 'ArenaManager.java'), 'utf8');
+  assert.ok(arenaSrc.includes('s.episodeKills > 0 && s.episodeDamageDealt >= 10.0'), 'Combat arenas must require genuine bot kills + damage (no creeper self-explosion false pass)');
+
+  const mixinSrc = fs.readFileSync(path.join(modDir, 'mixin', 'MinecraftServerMixin.java'), 'utf8');
+  assert.ok(mixinSrc.includes('waitUntilNextTick()V') && mixinSrc.includes('onLockstepBarrier'), 'MinecraftServerMixin must redirect waitUntilNextTick into LockstepBridge');
+
+  const trainerSrc = fs.readFileSync(path.join(rootDir, 'neural_lab', 'train_lockstep_motor.py'), 'utf8');
+  assert.ok(trainerSrc.includes('AIM_STD_MAX') && trainerSrc.includes('-0.002 * ent.mean()'), 'train_lockstep_motor.py must share damped entropy & bounded stds');
+
+  const goldPath = path.join(rootDir, 'minebench', 'results', 'real_motor_gold.jsonl');
+  if (fs.existsSync(goldPath)) {
+    const lines = fs.readFileSync(goldPath, 'utf8').split(/\r?\n/).filter(Boolean);
+    for (const line of lines.slice(-200)) {
+      const obj = JSON.parse(line);
+      assert.equal(Array.isArray(obj.proprio24) && obj.proprio24.length === 24, true, 'Gold Bank proprio24 must have length 24');
+      assert.equal(Array.isArray(obj.voxels) && obj.voxels.length === 3375, true, 'Gold Bank voxels must have length 3375');
+    }
+  }
+});
+
 
 
 

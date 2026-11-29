@@ -1,0 +1,23 @@
+{
+  "schemaVersion": 1,
+  "id": "neurocraft_lockstep",
+  "version": "${version}",
+  "name": "NeuroCraft Lockstep 1.20.4 Server Bridge",
+  "description": "Zero-sleep lockstep tick controller and multi-arena RL bridge for NeuroCraft System 1 training.",
+  "authors": ["NeuroCraft"],
+  "license": "MIT",
+  "environment": "server",
+  "entrypoints": {
+    "server": [
+      "com.neurocraft.lockstep.LockstepMod"
+    ]
+  },
+  "mixins": [
+    "neurocraft-lockstep.mixins.json"
+  ],
+  "depends": {
+    "fabricloader": ">=0.15.0",
+    "minecraft": "1.20.4",
+    "java": ">=17"
+  }
+}

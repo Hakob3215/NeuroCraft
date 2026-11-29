@@ -1,0 +1,649 @@
+"""
+NeuroCraft Headless Fabric 1.20.4 Lockstep Bulk Motor RL Trainer (RTX 5060 GPU)
+===============================================================================
+Drives N parallel Mojang 1.20.4 arenas in zero-sleep lockstep (100% real vanilla
+physics & mob AI, zero Mineflayer/TCP client overhead) with batched BF16 inference
+and Clipped PPO + Stratified Gold Anchor updates on the 211.4M MinecraftActionHead.
+
+Usage:
+  neural_lab\\.venv\\Scripts\\python.exe neural_lab\\train_lockstep_motor.py --arenas 8 --total-chunks 1024
+"""
+
+import argparse
+import atexit
+import json
+import math
+import os
+import signal
+import socket
+import subprocess
+import sys
+import time
+from pathlib import Path
+from typing import Any, Dict, List, Optional, Tuple
+
+import torch
+import torch.nn.functional as F
+from torch.utils.data import DataLoader, TensorDataset
+
+ROOT_DIR = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT_DIR))
+
+from neural_lab.action_head import (
+    AIM_STD_MAX,
+    AIM_STD_MIN,
+    CANONICAL_MOTOR_TOOLS,
+    CHUNK_SIZE,
+    ENTITY_FEAT_DIM,
+    LATENT_DIM,
+    MOVE_STD_MAX,
+    MOVE_STD_MIN,
+    NUM_ENTITIES,
+    PROPRIOCEPTION_DIM,
+    MinecraftActionHead,
+)
+from neural_lab.train_action_head import (
+    TOOL_TO_IDX,
+    _resolve_canonical_motor_tool,
+    load_motor_chunks_with_returns,
+)
+
+LOCKSTEP_SERVER_DIR = ROOT_DIR / "lockstep_sim" / "server"
+CHECKPOINT_DIR = ROOT_DIR / "neural_lab" / "checkpoints"
+RESULTS_DIR = ROOT_DIR / "neural_lab" / "results"
+MINEBENCH_RESULTS_DIR = ROOT_DIR / "minebench" / "results"
+CACHED_LATENTS_PATH = RESULTS_DIR / "cached_motor_latents.pt"
+LOCKSTEP_METRICS_PATH = RESULTS_DIR / "lockstep_metrics.json"
+MOTOR_GOLD_PATH = MINEBENCH_RESULTS_DIR / "real_motor_gold.jsonl"
+
+DEFAULT_ARENA_POOL: List[Tuple[str, str, str]] = [
+    ("combat_zombie_skirmish", "engage_combat", "Defeat the hostile zombie using sword melee and shield blocking."),
+    ("combat_skeleton_duel", "engage_combat", "Close distance on the skeleton archer while blocking arrows and eliminate it."),
+    ("combat_creeper_kiting", "engage_combat", "Kite and eliminate the creeper without letting it explode."),
+    ("combat_spider_swarm", "engage_combat", "Fight off and defeat the swarm of spiders in the arena."),
+    ("pvp_duel_melee", "engage_combat", "Win the 1v1 armored melee duel with strafing, critical hits, and shield timing."),
+    ("agility_sky_parkour", "navigate_parkour_or_bridge", "Sprint-jump across the elevated stone brick platforms to reach the emerald goal block."),
+    ("agility_ravine_bridge", "navigate_parkour_or_bridge", "Sneak-bridge across the ravine using cobblestone blocks to reach the emerald goal platform."),
+]
+
+ARENA_PROMPTS: Dict[str, str] = {a: p for a, _, p in DEFAULT_ARENA_POOL}
+ARENA_TOOLS: Dict[str, str] = {a: t for a, t, _ in DEFAULT_ARENA_POOL}
+
+
+def load_or_compute_motor_latents(device: str) -> Dict[str, torch.Tensor]:
+    """
+    Loads cached 1,536-dim Qwen2.5-Coder-1.5B latent intent vectors per arena prompt,
+    or computes them once from the local SLM checkpoint and frees SLM VRAM immediately.
+    """
+    RESULTS_DIR.mkdir(parents=True, exist_ok=True)
+    if CACHED_LATENTS_PATH.exists():
+        try:
+            cached = torch.load(CACHED_LATENTS_PATH, map_location="cpu", weights_only=True)
+            if isinstance(cached, dict) and all(k in cached and cached[k].shape == (LATENT_DIM,) for k in ARENA_PROMPTS):
+                return {k: v.float().to(device) for k, v in cached.items()}
+        except Exception as e:
+            print(f"[Lockstep] Cache reload notice ({e}); recomputing SLM latents...")
+
+    latents_cpu: Dict[str, torch.Tensor] = {}
+    try:
+        from transformers import AutoModelForCausalLM, AutoTokenizer
+        from peft import PeftModel
+
+        model_id = os.environ.get("SLM_MODEL_ID", "Qwen/Qwen2.5-Coder-1.5B-Instruct")
+        adapter_dir = CHECKPOINT_DIR / "slm_minecraft_savant_latest"
+        print(f"[Lockstep] Extracting 1,536-dim SLM latent intents from {model_id}...")
+        tok = AutoTokenizer.from_pretrained(model_id)
+        slm = AutoModelForCausalLM.from_pretrained(
+            model_id,
+            dtype=torch.bfloat16 if torch.cuda.is_available() else torch.float32,
+            device_map=device if torch.cuda.is_available() else "cpu",
+        )
+        if adapter_dir.exists():
+            slm = PeftModel.from_pretrained(slm, str(adapter_dir))
+            slm = slm.merge_and_unload()
+        slm.eval()
+        with torch.no_grad():
+            for arena_type, prompt in ARENA_PROMPTS.items():
+                msgs = [
+                    {"role": "system", "content": "You are NeuroCraft, an autonomous Minecraft survival & combat agent."},
+                    {"role": "user", "content": prompt},
+                ]
+                text = tok.apply_chat_template(msgs, tokenize=False, add_generation_prompt=True)
+                enc = tok(text, return_tensors="pt").to(slm.device)
+                out = slm(**enc, output_hidden_states=True, use_cache=False)
+                h = out.hidden_states[-1][0, -1, :].float().cpu()
+                latents_cpu[arena_type] = h
+        del slm, tok
+        if torch.cuda.is_available():
+            torch.cuda.empty_cache()
+        torch.save(latents_cpu, CACHED_LATENTS_PATH)
+        print(f"[Lockstep] Cached {len(latents_cpu)} real SLM intent latents to {CACHED_LATENTS_PATH}")
+    except Exception as e:
+        print(f"[Lockstep] Warning: Could not load SLM for latent extraction ({e}); using deterministic fallback latents.")
+        for idx, arena_type in enumerate(ARENA_PROMPTS.keys()):
+            gen = torch.Generator().manual_seed(4200 + idx)
+            latents_cpu[arena_type] = torch.randn(LATENT_DIM, generator=gen) * 0.5
+
+    return {k: v.float().to(device) for k, v in latents_cpu.items()}
+
+
+class FabricLockstepEnv:
+    """Manages lifecycle and synchronous TCP JSON-lines RPC with the Fabric 1.20.4 Lockstep server."""
+
+    def __init__(self, port: int = 25600, heap_gb: int = 2, startup_timeout_s: float = 120.0):
+        self.port = port
+        self.heap_gb = heap_gb
+        self.startup_timeout_s = startup_timeout_s
+        self.proc: Optional[subprocess.Popen] = None
+        self.sock: Optional[socket.socket] = None
+        self.rfile = None
+        self.wfile = None
+        atexit.register(self.close)
+
+    def start(self) -> None:
+        launcher = LOCKSTEP_SERVER_DIR / "fabric-server-launch.jar"
+        if not launcher.exists():
+            raise FileNotFoundError(f"Fabric launcher JAR not found at {launcher}")
+
+        cmd = [
+            "java",
+            f"-Xmx{self.heap_gb}G",
+            "-Xms1G",
+            "-Dneurocraft.lockstep=true",
+            f"-Dneurocraft.port={self.port}",
+            "-jar",
+            str(launcher),
+            "nogui",
+        ]
+        print(f"[Lockstep] Launching Fabric 1.20.4 Lockstep server on 127.0.0.1:{self.port}...")
+        self.proc = subprocess.Popen(
+            cmd,
+            cwd=str(LOCKSTEP_SERVER_DIR),
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            bufsize=1,
+        )
+
+        t0 = time.perf_counter()
+        ready = False
+        assert self.proc.stdout is not None
+        while time.perf_counter() - t0 < self.startup_timeout_s:
+            if self.proc.poll() is not None:
+                raise RuntimeError(f"Fabric Lockstep server exited early with code {self.proc.returncode}")
+            line = self.proc.stdout.readline()
+            if not line:
+                time.sleep(0.05)
+                continue
+            if "[NeuroCraft Lockstep] READY" in line:
+                ready = True
+                print(f"[Lockstep] Server ready in {time.perf_counter() - t0:.1f}s!")
+                break
+            if "ERROR" in line or "Exception" in line or "Failed" in line:
+                print(f"  [Fabric] {line.strip()}")
+
+        if not ready:
+            self.close()
+            raise TimeoutError(f"Fabric Lockstep server did not become ready within {self.startup_timeout_s}s")
+
+        self.sock = socket.create_connection(("127.0.0.1", self.port), timeout=60.0)
+        self.sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+        self.rfile = self.sock.makefile("r", encoding="utf-8", buffering=65536)
+        self.wfile = self.sock.makefile("w", encoding="utf-8", buffering=65536)
+
+    def _rpc(self, payload: Dict[str, Any]) -> Dict[str, Any]:
+        assert self.wfile is not None and self.rfile is not None
+        self.wfile.write(json.dumps(payload, separators=(",", ":")) + "\n")
+        self.wfile.flush()
+        line = self.rfile.readline()
+        if not line:
+            raise ConnectionError("Fabric Lockstep server closed connection unexpectedly.")
+        return json.loads(line)
+
+    def init_arenas(self, arena_types: List[str]) -> List[Dict[str, Any]]:
+        resp = self._rpc({"cmd": "INIT", "arenas": arena_types})
+        return resp["obs"]
+
+    def reset_arenas(self, arena_ids: List[int], arena_types: List[str]) -> List[Dict[str, Any]]:
+        resp = self._rpc({"cmd": "RESET", "arena_ids": arena_ids, "arena_types": arena_types})
+        return resp["obs"]
+
+    def step_chunks(self, actions: List[List[List[float]]], ticks: int = CHUNK_SIZE) -> List[Dict[str, Any]]:
+        resp = self._rpc({"cmd": "STEP", "ticks": ticks, "actions": actions})
+        return resp["obs"]
+
+    def close(self) -> None:
+        try:
+            if self.wfile is not None and self.sock is not None:
+                self._rpc({"cmd": "SHUTDOWN"})
+        except Exception:
+            pass
+        for h in (self.wfile, self.rfile, self.sock):
+            try:
+                if h is not None:
+                    h.close()
+            except Exception:
+                pass
+        self.wfile = None
+        self.rfile = None
+        self.sock = None
+        if self.proc is not None and self.proc.poll() is None:
+            try:
+                self.proc.wait(timeout=8.0)
+            except subprocess.TimeoutExpired:
+                self.proc.terminate()
+                try:
+                    self.proc.wait(timeout=4.0)
+                except subprocess.TimeoutExpired:
+                    self.proc.kill()
+        self.proc = None
+
+
+def obs_list_to_tensors(
+    obs_list: List[Dict[str, Any]],
+    latents_map: Dict[str, torch.Tensor],
+    device: str,
+) -> Tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
+    n = len(obs_list)
+    lat = torch.zeros(n, LATENT_DIM, dtype=torch.float32, device=device)
+    prop = torch.zeros(n, PROPRIOCEPTION_DIM, dtype=torch.float32, device=device)
+    vox = torch.zeros(n, 15, 15, 15, dtype=torch.long, device=device)
+    ent = torch.zeros(n, NUM_ENTITIES, ENTITY_FEAT_DIM, dtype=torch.float32, device=device)
+    tool_ids = torch.zeros(n, dtype=torch.long, device=device)
+
+    for i, o in enumerate(obs_list):
+        atype = o["arena_type"]
+        h = latents_map[atype]
+        lat[i] = (h * 0.1).clamp(-10.0, 10.0)
+        prop[i] = torch.tensor(o["proprio24"], dtype=torch.float32, device=device)
+        vox[i] = torch.tensor(o["voxels"], dtype=torch.long, device=device).view(15, 15, 15).clamp(0, 31)
+        ent[i] = torch.tensor(o["entities"], dtype=torch.float32, device=device)
+        canon = _resolve_canonical_motor_tool(o.get("tool_name", ARENA_TOOLS.get(atype, "engage_combat")))
+        tool_ids[i] = TOOL_TO_IDX.get(canon, 0)
+    return lat, prop, vox, ent, tool_ids
+
+
+def train_lockstep_bulk(
+    num_arenas: int = 8,
+    total_chunks: int = 1024,
+    rollout_chunks: int = 256,
+    ppo_epochs: int = 3,
+    batch_size: int = 32,
+    lr: float = 1.2e-5,
+    port: int = 25600,
+    bench_only: bool = False,
+) -> Dict[str, Any]:
+    device = "cuda:0" if torch.cuda.is_available() else "cpu"
+    dtype = torch.bfloat16 if device.startswith("cuda") else torch.float32
+    CHECKPOINT_DIR.mkdir(parents=True, exist_ok=True)
+    RESULTS_DIR.mkdir(parents=True, exist_ok=True)
+
+    # 1. Extract/load cached real SLM latents BEFORE loading ActionHead to preserve VRAM headroom
+    latents_map = load_or_compute_motor_latents(device)
+
+    # 2. Load 211.4M MinecraftActionHead
+    model = MinecraftActionHead().to(device=device, dtype=dtype)
+    model.aim_log_std.data = model.aim_log_std.data.to(device=device, dtype=torch.float32)
+    model.move_log_std.data = model.move_log_std.data.to(device=device, dtype=torch.float32)
+    ckpt_path = CHECKPOINT_DIR / "action_head_latest.pt"
+    if ckpt_path.exists():
+        sd = torch.load(ckpt_path, map_location=device, weights_only=True)
+        model.load_state_dict(sd, strict=False)
+        model.aim_log_std.data = model.aim_log_std.data.to(device=device, dtype=torch.float32).clamp(
+            math.log(AIM_STD_MIN), math.log(AIM_STD_MAX)
+        )
+        model.move_log_std.data = model.move_log_std.data.to(device=device, dtype=torch.float32).clamp(
+            math.log(MOVE_STD_MIN), math.log(MOVE_STD_MAX)
+        )
+        print(f"[Lockstep] Loaded ActionHead weights from {ckpt_path}")
+
+    # Load Stratified Gold Bank anchor chunks once on GPU for PPO stability
+    gold_pack = load_motor_chunks_with_returns(
+        MOTOR_GOLD_PATH, max_samples=800, device=device, balance_by_tool=True, is_gold_flag=1.0
+    )
+    gold_tensors = gold_pack[0] if gold_pack is not None else None
+    print(f"[Lockstep] Loaded {gold_tensors[0].shape[0] if gold_tensors is not None else 0} Gold Bank anchor chunks.")
+
+    # 3. Boot Fabric 1.20.4 Lockstep Server
+    env = FabricLockstepEnv(port=port)
+
+    def _sig_handler(signum, frame):
+        print("\n[Lockstep] Interrupt received, shutting down cleanly...")
+        env.close()
+        sys.exit(0)
+
+    signal.signal(signal.SIGINT, _sig_handler)
+    signal.signal(signal.SIGTERM, _sig_handler)
+
+    env.start()
+    pool_names = [a for a, _, _ in DEFAULT_ARENA_POOL]
+    arena_types = [pool_names[i % len(pool_names)] for i in range(num_arenas)]
+    rot_cursor = num_arenas
+
+    obs = env.init_arenas(arena_types)
+    t_start = time.perf_counter()
+
+    chunks_collected = 0
+    episodes_finished = 0
+    episodes_passed = 0
+    per_arena_stats: Dict[str, Dict[str, int]] = {a: {"passed": 0, "total": 0} for a in pool_names}
+    gold_candidates_written = 0
+    last_gold_aim_deg = 0.0
+    last_onpol_aim_deg = 0.0
+    last_clip_frac = 0.0
+    ppo_updates = 0
+
+    try:
+        while chunks_collected < total_chunks:
+            # Buffers for one batched PPO rollout cycle
+            buf_lat, buf_prop, buf_vox, buf_ent = [], [], [], []
+            buf_aim, buf_move, buf_disc, buf_ext = [], [], [], []
+            buf_tool, buf_old_logp, buf_old_val, buf_rew, buf_done = [], [], [], [], []
+
+            steps_this_rollout = max(1, rollout_chunks // num_arenas)
+            rollout_t0 = time.perf_counter()
+            model.eval()
+
+            for _ in range(steps_this_rollout):
+                lat_t, prop_t, vox_t, ent_t, tool_t = obs_list_to_tensors(obs, latents_map, device)
+                with torch.no_grad():
+                    out = model(lat_t.to(dtype), prop_t.to(dtype), voxels=vox_t, entities=ent_t.to(dtype))
+                    aim_mu = torch.nan_to_num(out["trajectory_aim"].float(), nan=0.0)
+                    move_mu = torch.nan_to_num(out["trajectory_movement"].float(), nan=0.0)
+                    disc_probs = torch.nan_to_num(out["trajectory_discrete_probs"].float(), nan=0.5).clamp(0.02, 0.98)
+                    ext_probs = torch.nan_to_num(out["trajectory_extended_probs"].float(), nan=0.0).clamp(0.02, 0.98)
+
+                    aim_std, move_std = model.get_action_stds()
+                    aim_act = aim_mu + torch.randn_like(aim_mu) * aim_std.view(1, 1, 2)
+                    aim_act[:, :, 0] = aim_act[:, :, 0].clamp(-180.0, 180.0)
+                    aim_act[:, :, 1] = aim_act[:, :, 1].clamp(-90.0, 90.0)
+                    move_act = (move_mu + torch.randn_like(move_mu) * move_std.view(1, 1, 2)).clamp(-1.0, 1.0)
+                    disc_act = torch.bernoulli(disc_probs)
+                    ext_act = torch.bernoulli(ext_probs)
+
+                    old_logp, _, old_val = model.evaluate_action_chunk(out, aim_act, move_act, disc_act, ext_act)
+
+                # Pack [N][8][10] action payload for Fabric Lockstep server
+                aim_cpu = aim_act.cpu().tolist()
+                move_cpu = move_act.cpu().tolist()
+                disc_cpu = disc_act.cpu().tolist()
+                actions_payload = []
+                for i in range(num_arenas):
+                    chunk_rows = []
+                    for t in range(CHUNK_SIZE):
+                        chunk_rows.append([
+                            round(aim_cpu[i][t][0], 2),
+                            round(aim_cpu[i][t][1], 2),
+                            round(move_cpu[i][t][0], 3),
+                            round(move_cpu[i][t][1], 3),
+                            disc_cpu[i][t][0],
+                            disc_cpu[i][t][1],
+                            disc_cpu[i][t][2],
+                            disc_cpu[i][t][3],
+                            disc_cpu[i][t][4],
+                            disc_cpu[i][t][5],
+                        ])
+                    actions_payload.append(chunk_rows)
+
+                next_obs = env.step_chunks(actions_payload, ticks=CHUNK_SIZE)
+                rewards = torch.tensor([float(o["reward"]) for o in next_obs], dtype=torch.float32, device=device)
+                dones = torch.tensor([1.0 if o["done"] else 0.0 for o in next_obs], dtype=torch.float32, device=device)
+
+                buf_lat.append(lat_t)
+                buf_prop.append(prop_t)
+                buf_vox.append(vox_t)
+                buf_ent.append(ent_t)
+                buf_aim.append(aim_act)
+                buf_move.append(move_act)
+                buf_disc.append(disc_act)
+                buf_ext.append(ext_act)
+                buf_tool.append(tool_t)
+                buf_old_logp.append(torch.nan_to_num(old_logp, nan=0.0, posinf=0.0, neginf=-5.0))
+                buf_old_val.append(torch.nan_to_num(old_val, nan=0.0, posinf=1.0, neginf=0.0))
+                buf_rew.append(rewards)
+                buf_done.append(dones)
+
+                # Track completed episodes & harvest passing gold chunks
+                reset_ids: List[int] = []
+                reset_types: List[str] = []
+                for i, o in enumerate(next_obs):
+                    if o["done"]:
+                        episodes_finished += 1
+                        atype = o["arena_type"]
+                        per_arena_stats.setdefault(atype, {"passed": 0, "total": 0})
+                        per_arena_stats[atype]["total"] += 1
+                        if o["passed"]:
+                            episodes_passed += 1
+                            per_arena_stats[atype]["passed"] += 1
+                            if not bench_only:
+                                gold_rec = {
+                                    "latent_h": latents_map[atype].cpu().tolist(),
+                                    "proprio24": obs[i]["proprio24"],
+                                    "voxels": obs[i]["voxels"],
+                                    "entities": obs[i]["entities"],
+                                    "aimTargets": aim_cpu[i],
+                                    "moveTargets": move_cpu[i],
+                                    "discreteTargets": disc_cpu[i],
+                                    "extendedTargets": ext_act[i].cpu().tolist(),
+                                    "toolName": o["tool_name"],
+                                    "chunkReturn": float(o["reward"]),
+                                    "episodePassed": True,
+                                    "stepSuccess": True,
+                                    "source": "fabric_lockstep_1_20_4",
+                                }
+                                with open(MOTOR_GOLD_PATH, "a", encoding="utf-8") as gf:
+                                    gf.write(json.dumps(gold_rec, separators=(",", ":")) + "\n")
+                                gold_candidates_written += 1
+                        reset_ids.append(i)
+                        next_type = pool_names[rot_cursor % len(pool_names)]
+                        rot_cursor += 1
+                        reset_types.append(next_type)
+
+                obs = next_obs
+                if reset_ids:
+                    obs = env.reset_arenas(reset_ids, reset_types)
+
+                chunks_collected += num_arenas
+
+            rollout_dt = max(1e-4, time.perf_counter() - rollout_t0)
+            rollout_cps = (steps_this_rollout * num_arenas) / rollout_dt
+            rollout_tps = rollout_cps * CHUNK_SIZE
+
+            # Compute GAE returns & advantages across [T, N]
+            T = len(buf_rew)
+            rew_t = torch.stack(buf_rew, dim=0)     # [T, N]
+            done_t = torch.stack(buf_done, dim=0)   # [T, N]
+            val_t = torch.stack(buf_old_val, dim=0) # [T, N]
+            adv_t = torch.zeros_like(rew_t)
+            ret_t = torch.zeros_like(rew_t)
+            gamma, lam = 0.95, 0.90
+            gae = torch.zeros(num_arenas, dtype=torch.float32, device=device)
+            next_val = torch.zeros(num_arenas, dtype=torch.float32, device=device)
+            for t_idx in reversed(range(T)):
+                mask = 1.0 - done_t[t_idx]
+                delta = rew_t[t_idx] + gamma * next_val * mask - val_t[t_idx]
+                gae = delta + gamma * lam * mask * gae
+                adv_t[t_idx] = gae
+                ret_t[t_idx] = gae + val_t[t_idx]
+                next_val = val_t[t_idx]
+
+            # Flatten [T, N, ...] -> [T*N, ...]
+            f_lat = torch.cat(buf_lat, dim=0)
+            f_prop = torch.cat(buf_prop, dim=0)
+            f_vox = torch.cat(buf_vox, dim=0)
+            f_ent = torch.cat(buf_ent, dim=0)
+            f_aim = torch.cat(buf_aim, dim=0)
+            f_move = torch.cat(buf_move, dim=0)
+            f_disc = torch.cat(buf_disc, dim=0)
+            f_ext = torch.cat(buf_ext, dim=0)
+            f_tool = torch.cat(buf_tool, dim=0)
+            f_gate = torch.zeros_like(f_tool, dtype=torch.float32)
+            f_val_tgt = torch.sigmoid(ret_t.reshape(-1) * 0.5)
+            f_w = torch.ones_like(f_val_tgt)
+            f_is_gold = torch.zeros_like(f_val_tgt)
+            f_old_logp = torch.cat(buf_old_logp, dim=0)
+            raw_adv = adv_t.reshape(-1)
+            f_adv = ((raw_adv - raw_adv.mean()) / raw_adv.std(unbiased=False).clamp(min=1e-4)).clamp(-2.0, 2.5)
+
+            if not bench_only:
+                # Mix with Stratified Gold Bank anchors
+                if gold_tensors is not None:
+                    g_n = min(gold_tensors[0].shape[0], f_lat.shape[0])
+                    g_idx = torch.randperm(gold_tensors[0].shape[0], device=device)[:g_n]
+                    all_lat = torch.cat([f_lat, gold_tensors[0][g_idx]], dim=0)
+                    all_prop = torch.cat([f_prop, gold_tensors[1][g_idx]], dim=0)
+                    all_vox = torch.cat([f_vox, gold_tensors[2][g_idx]], dim=0)
+                    all_ent = torch.cat([f_ent, gold_tensors[3][g_idx]], dim=0)
+                    all_aim = torch.cat([f_aim, gold_tensors[4][g_idx]], dim=0)
+                    all_move = torch.cat([f_move, gold_tensors[5][g_idx]], dim=0)
+                    all_disc = torch.cat([f_disc, gold_tensors[6][g_idx]], dim=0)
+                    all_ext = torch.cat([f_ext, gold_tensors[7][g_idx]], dim=0)
+                    all_tool = torch.cat([f_tool, gold_tensors[8][g_idx]], dim=0)
+                    all_gate = torch.cat([f_gate, gold_tensors[9][g_idx]], dim=0)
+                    all_val = torch.cat([f_val_tgt, gold_tensors[10][g_idx]], dim=0)
+                    all_w = torch.cat([f_w, gold_tensors[11][g_idx]], dim=0)
+                    all_gold = torch.cat([f_is_gold, torch.ones(g_n, device=device)], dim=0)
+                    all_old_lp = torch.cat([f_old_logp, torch.zeros(g_n, device=device)], dim=0)
+                    all_adv = torch.cat([f_adv, torch.zeros(g_n, device=device)], dim=0)
+                else:
+                    all_lat, all_prop, all_vox, all_ent = f_lat, f_prop, f_vox, f_ent
+                    all_aim, all_move, all_disc, all_ext = f_aim, f_move, f_disc, f_ext
+                    all_tool, all_gate, all_val, all_w = f_tool, f_gate, f_val_tgt, f_w
+                    all_gold, all_old_lp, all_adv = f_is_gold, f_old_logp, f_adv
+
+                ds = TensorDataset(
+                    all_lat, all_prop, all_vox, all_ent, all_aim, all_move, all_disc, all_ext,
+                    all_tool, all_gate, all_val, all_w, all_gold, all_old_lp, all_adv
+                )
+                loader = DataLoader(ds, batch_size=batch_size, shuffle=True)
+                optimizer = torch.optim.AdamW(model.parameters(), lr=lr, weight_decay=1e-4)
+
+                g_aim_sum, g_aim_cnt = 0.0, 0
+                o_aim_sum, o_aim_cnt = 0.0, 0
+                clip_sum, b_cnt = 0.0, 0
+
+                for _ep in range(ppo_epochs):
+                    model.eval()
+                    for (
+                        b_lat, b_prop, b_vox, b_ent, b_aim, b_move, b_disc, b_ext,
+                        b_tool, b_gate, b_val, b_w, b_gold, b_old_lp, b_adv
+                    ) in loader:
+                        optimizer.zero_grad()
+                        out = model(b_lat.to(dtype), b_prop.to(dtype), voxels=b_vox, entities=b_ent.to(dtype))
+                        new_lp, ent, pred_val = model.evaluate_action_chunk(out, b_aim, b_move, b_disc, b_ext)
+                        fresh_m = b_gold < 0.5
+                        gold_m = b_gold >= 0.5
+
+                        loss_ppo = torch.tensor(0.0, device=device)
+                        loss_kl = torch.tensor(0.0, device=device)
+                        if fresh_m.any():
+                            ratio = torch.exp((new_lp - b_old_lp).clamp(-4.0, 4.0))
+                            s1 = ratio * b_adv
+                            s2 = torch.clamp(ratio, 0.8, 1.2) * b_adv
+                            loss_ppo = -torch.min(s1, s2)[fresh_m].mean()
+                            loss_kl = 0.05 * ((new_lp - b_old_lp)[fresh_m] ** 2).mean()
+                            clip_sum += float(((ratio[fresh_m] - 1.0).abs() > 0.2).float().mean().item())
+
+                        loss_anchor = torch.tensor(0.0, device=device)
+                        if gold_m.any():
+                            gw = b_w[gold_m].clamp(min=0.25)
+                            gw = gw / gw.mean().clamp(min=1e-4)
+                            l_aim = (F.mse_loss(out["trajectory_aim"][gold_m].float(), b_aim[gold_m].float(), reduction="none").mean(dim=(1, 2)) * gw).mean() * 0.015
+                            l_mov = (F.mse_loss(out["trajectory_movement"][gold_m].float(), b_move[gold_m].float(), reduction="none").mean(dim=(1, 2)) * gw).mean() * 1.5
+                            l_dsc = (F.binary_cross_entropy_with_logits(out["trajectory_discrete_logits"][gold_m].float(), b_disc[gold_m].float(), reduction="none").mean(dim=(1, 2)) * gw).mean() * 1.5
+                            loss_anchor = (l_aim + l_mov + l_dsc) * 0.35
+
+                        loss_val = F.smooth_l1_loss(pred_val.float(), b_val.float()) * 0.5
+                        loss_ent = -0.002 * ent.mean()
+                        total_loss = 0.50 * loss_ppo + loss_kl + loss_anchor + loss_val + loss_ent
+                        if not torch.isfinite(total_loss):
+                            continue
+                        total_loss.backward()
+                        torch.nn.utils.clip_grad_norm_(model.parameters(), 1.0)
+                        optimizer.step()
+                        with torch.no_grad():
+                            model.aim_log_std.data.clamp_(math.log(AIM_STD_MIN), math.log(AIM_STD_MAX))
+                            model.move_log_std.data.clamp_(math.log(MOVE_STD_MIN), math.log(MOVE_STD_MAX))
+                            if gold_m.any():
+                                g_aim_sum += float(torch.abs(out["trajectory_aim"][gold_m].float() - b_aim[gold_m].float()).mean().item())
+                                g_aim_cnt += 1
+                            if fresh_m.any():
+                                o_aim_sum += float(torch.abs(out["trajectory_aim"][fresh_m].float() - b_aim[fresh_m].float()).mean().item())
+                                o_aim_cnt += 1
+                        b_cnt += 1
+
+                ppo_updates += 1
+                last_gold_aim_deg = g_aim_sum / max(1, g_aim_cnt)
+                last_onpol_aim_deg = o_aim_sum / max(1, o_aim_cnt)
+                last_clip_frac = clip_sum / max(1, b_cnt)
+                del optimizer
+
+            aim_s, _ = model.get_action_stds()
+            print(
+                f"  [Lockstep {chunks_collected}/{total_chunks} chunks] "
+                f"Speed: {rollout_cps:.1f} chunks/s ({rollout_tps:.0f} TPS) | "
+                f"Eps: {episodes_passed}/{episodes_finished} passed | "
+                f"GoldAimErr: {last_gold_aim_deg:.2f}° (std={float(aim_s[0].detach().item()):.2f}°/{float(aim_s[1].detach().item()):.2f}°) | "
+                f"Clip: {last_clip_frac:.3f}"
+            )
+    finally:
+        env.close()
+
+    total_time = max(1e-4, time.perf_counter() - t_start)
+    if not bench_only:
+        torch.save(model.state_dict(), ckpt_path)
+        print(f"[Lockstep] Saved updated 211.4M ActionHead weights to {ckpt_path}")
+
+    peak_vram = torch.cuda.max_memory_allocated() / (1024 * 1024) if torch.cuda.is_available() else 0.0
+    final_aim_std, final_move_std = model.get_action_stds()
+    metrics = {
+        "status": "success",
+        "num_arenas": num_arenas,
+        "total_chunks": chunks_collected,
+        "total_ticks": chunks_collected * CHUNK_SIZE,
+        "elapsed_seconds": round(total_time, 2),
+        "chunks_per_second": round(chunks_collected / total_time, 2),
+        "effective_tps": round((chunks_collected * CHUNK_SIZE) / total_time, 1),
+        "episodes_finished": episodes_finished,
+        "episodes_passed": episodes_passed,
+        "gold_chunks_harvested": gold_candidates_written,
+        "ppo_updates": ppo_updates,
+        "gold_aim_error_deg": round(last_gold_aim_deg, 2),
+        "onpolicy_aim_error_deg": round(last_onpol_aim_deg, 2),
+        "clip_fraction": round(last_clip_frac, 4),
+        "aim_yaw_std_deg": round(float(final_aim_std[0].item()), 2),
+        "aim_pitch_std_deg": round(float(final_aim_std[1].item()), 2),
+        "move_std": round(float(final_move_std.mean().item()), 3),
+        "peak_vram_mb": round(peak_vram, 1),
+        "per_arena_stats": per_arena_stats,
+        "bench_only": bench_only,
+    }
+    with open(LOCKSTEP_METRICS_PATH, "w", encoding="utf-8") as mf:
+        json.dump(metrics, mf, indent=2)
+    print(json.dumps(metrics, indent=2))
+    return metrics
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description="NeuroCraft Headless Fabric 1.20.4 Lockstep Bulk Motor PPO Trainer")
+    parser.add_argument("--arenas", type=int, default=8, help="Parallel sharded arenas inside Fabric JVM")
+    parser.add_argument("--total-chunks", type=int, default=1024, help="Total 8-tick motor chunks to collect")
+    parser.add_argument("--rollout-chunks", type=int, default=256, help="Chunks per Clipped PPO update")
+    parser.add_argument("--ppo-epochs", type=int, default=3, help="PPO epochs per rollout")
+    parser.add_argument("--batch-size", type=int, default=32, help="Mini-batch size")
+    parser.add_argument("--lr", type=float, default=1.2e-5, help="Learning rate")
+    parser.add_argument("--port", type=int, default=25600, help="Localhost lockstep RPC port")
+    parser.add_argument("--bench-only", action="store_true", help="Benchmark throughput without saving weights")
+    args = parser.parse_args()
+    train_lockstep_bulk(
+        num_arenas=args.arenas,
+        total_chunks=args.total_chunks,
+        rollout_chunks=args.rollout_chunks,
+        ppo_epochs=args.ppo_epochs,
+        batch_size=args.batch_size,
+        lr=args.lr,
+        port=args.port,
+        bench_only=args.bench_only,
+    )
