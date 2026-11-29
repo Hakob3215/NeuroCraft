@@ -153,7 +153,24 @@ public class SurvivalManager {
             .orElse("minecraft:plains");
     }
 
+    private static boolean isDecorativeFoliage(String itemName) {
+        if (itemName.endsWith("_sapling") || itemName.endsWith("_seeds") || itemName.endsWith("_tulip") || itemName.endsWith("_leaves")) {
+            return true;
+        }
+        return itemName.equals("dandelion") || itemName.equals("poppy") || itemName.equals("blue_orchid")
+            || itemName.equals("allium") || itemName.equals("azure_bluet") || itemName.equals("oxeye_daisy")
+            || itemName.equals("cornflower") || itemName.equals("lily_of_the_valley") || itemName.equals("lilac")
+            || itemName.equals("rose_bush") || itemName.equals("peony") || itemName.equals("sunflower")
+            || itemName.equals("short_grass") || itemName.equals("tall_grass") || itemName.equals("grass")
+            || itemName.equals("fern") || itemName.equals("large_fern") || itemName.equals("dead_bush")
+            || itemName.equals("kelp") || itemName.equals("seagrass") || itemName.equals("vine")
+            || itemName.equals("lily_pad") || itemName.equals("pink_petals") || itemName.equals("moss_carpet");
+    }
+
     private static double itemDiscoveryReward(String itemName) {
+        if (isDecorativeFoliage(itemName)) {
+            return 0.0;
+        }
         if (itemName.contains("diamond") || itemName.contains("obsidian") || itemName.contains("blaze_rod")
             || itemName.contains("ender_pearl") || itemName.contains("ender_eye") || itemName.contains("sponge")
             || itemName.contains("netherite") || itemName.contains("iron_ingot") || itemName.contains("shield")
@@ -161,10 +178,13 @@ public class SurvivalManager {
             || itemName.contains("boots")) {
             return 2.0;
         }
-        if (itemName.contains("pickaxe") || itemName.contains("sword") || itemName.contains("axe")
+        if (itemName.endsWith("_log") || itemName.endsWith("_stem") || itemName.endsWith("_wood")
+            || itemName.endsWith("_planks") || itemName.equals("stick")
+            || itemName.contains("pickaxe") || itemName.contains("sword") || itemName.contains("axe")
             || itemName.contains("iron_ore") || itemName.contains("raw_iron") || itemName.contains("coal")
-            || itemName.contains("crafting_table") || itemName.contains("furnace") || itemName.contains("cooked_")
-            || itemName.contains("bread") || itemName.contains("beef") || itemName.contains("porkchop")) {
+            || itemName.contains("cobblestone") || itemName.contains("crafting_table") || itemName.contains("furnace")
+            || itemName.contains("cooked_") || itemName.contains("bread") || itemName.contains("beef")
+            || itemName.contains("porkchop")) {
             return 1.0;
         }
         return 0.5;
@@ -201,17 +221,18 @@ public class SurvivalManager {
         reward += s.bot.chunkDamageDealt * 0.25;
         reward -= s.bot.chunkDamageTaken * 0.15;
         reward += s.bot.chunkKills * 1.5;
-        if (s.bot.chunkKills > 0 || s.bot.chunkBlocksMined > 0) {
+        if (s.bot.chunkKills > 0 || s.bot.chunkHardBlocksMined > 0) {
             madeProgress = true;
         }
 
-        // 1. First-time item discoveries in real inventory
+        // 1. First-time item discoveries in real inventory (excluding 1-tick decorative foliage)
         for (int slot = 0; slot < s.bot.getInventory().getContainerSize(); slot++) {
             ItemStack st = s.bot.getInventory().getItem(slot);
             if (st.isEmpty()) continue;
             String itemName = BuiltInRegistries.ITEM.getKey(st.getItem()).getPath().toLowerCase(Locale.ROOT);
-            if (s.seenItems.add(itemName)) {
-                reward += itemDiscoveryReward(itemName);
+            double irew = itemDiscoveryReward(itemName);
+            if (irew > 0.0 && s.seenItems.add(itemName)) {
+                reward += irew;
                 s.lastDiscovery = "item:" + itemName;
                 madeProgress = true;
             }

@@ -66,10 +66,12 @@ public class LockstepBotActor extends ServerPlayer {
     public float chunkDamageTaken = 0.0f;
     public int chunkBlocksPlaced = 0;
     public int chunkBlocksMined = 0;
+    public int chunkHardBlocksMined = 0;
     public int chunkAttacks = 0;
     public int chunkKills = 0;
     public boolean diedThisEpisode = false;
 
+    private static final int MINING_GRACE_MAX = 3;
     private double baseMfYawRad = 0.0;
     private double baseMfPitchRad = 0.0;
     private int bowChargeTicks = 0;
@@ -78,6 +80,7 @@ public class LockstepBotActor extends ServerPlayer {
     private int survivalTickCounter = 0;
     private @Nullable BlockPos miningPos = null;
     private float miningProgress = 0.0f;
+    private int miningGraceTicks = 0;
     private final EnumMap<EquipmentSlot, ItemStack> lastSyncedEquipment = new EnumMap<>(EquipmentSlot.class);
 
     private static class DummyConnection extends Connection {
@@ -146,6 +149,7 @@ public class LockstepBotActor extends ServerPlayer {
         this.survivalTickCounter = 0;
         this.miningPos = null;
         this.miningProgress = 0.0f;
+        this.miningGraceTicks = 0;
         this.invulnerableTime = 0;
         this.attackStrengthTicker = 20;
         this.syncEquipmentAttributes();
@@ -176,6 +180,7 @@ public class LockstepBotActor extends ServerPlayer {
         this.chunkDamageTaken = 0.0f;
         this.chunkBlocksPlaced = 0;
         this.chunkBlocksMined = 0;
+        this.chunkHardBlocksMined = 0;
         this.chunkAttacks = 0;
         this.chunkKills = 0;
     }
@@ -340,9 +345,13 @@ public class LockstepBotActor extends ServerPlayer {
         // 6. Real block mining (dig_block) + drop_item + automatic nearby ItemEntity pickup
         if (digBlock) {
             tryMineTargetedBlock();
-        } else {
-            this.miningPos = null;
-            this.miningProgress = 0.0f;
+        } else if (this.miningPos != null) {
+            this.miningGraceTicks++;
+            if (this.miningGraceTicks > MINING_GRACE_MAX) {
+                this.miningPos = null;
+                this.miningProgress = 0.0f;
+                this.miningGraceTicks = 0;
+            }
         }
         if (dropItem && !this.getMainHandItem().isEmpty()) {
             ItemStack dropped = this.getInventory().removeItem(this.getInventory().selected, 1);
@@ -415,30 +424,70 @@ public class LockstepBotActor extends ServerPlayer {
         Vec3 end = eye.add(this.getLookAngle().scale(4.5));
         BlockHitResult hit = this.level().clip(new ClipContext(eye, end, ClipContext.Block.OUTLINE, ClipContext.Fluid.NONE, this));
         if (hit.getType() != HitResult.Type.BLOCK) {
-            this.miningPos = null;
-            this.miningProgress = 0.0f;
+            if (this.miningPos != null && ++this.miningGraceTicks > MINING_GRACE_MAX) {
+                this.miningPos = null;
+                this.miningProgress = 0.0f;
+                this.miningGraceTicks = 0;
+            }
             return;
         }
         BlockPos pos = hit.getBlockPos();
         BlockState state = this.level().getBlockState(pos);
-        if (state.isAir() || state.getDestroySpeed(this.level(), pos) < 0.0f) {
-            this.miningPos = null;
-            this.miningProgress = 0.0f;
+        float destroySpeed = state.getDestroySpeed(this.level(), pos);
+        if (state.isAir() || destroySpeed < 0.0f) {
+            if (this.miningPos != null && ++this.miningGraceTicks > MINING_GRACE_MAX) {
+                this.miningPos = null;
+                this.miningProgress = 0.0f;
+                this.miningGraceTicks = 0;
+            }
             return;
         }
-        if (this.miningPos == null || !this.miningPos.equals(pos)) {
+        if (this.miningPos == null) {
             this.miningPos = pos.immutable();
             this.miningProgress = 0.0f;
+            this.miningGraceTicks = 0;
+        } else if (!this.miningPos.equals(pos)) {
+            if (++this.miningGraceTicks <= MINING_GRACE_MAX) {
+                return;
+            }
+            this.miningPos = pos.immutable();
+            this.miningProgress = 0.0f;
+            this.miningGraceTicks = 0;
+        } else {
+            this.miningGraceTicks = 0;
         }
         float delta = state.getDestroyProgress(this, this.level(), pos);
         this.miningProgress += delta;
         if (this.miningProgress >= 1.0f) {
             if (this.level().destroyBlock(pos, true, this)) {
                 this.chunkBlocksMined++;
+                if (destroySpeed > 0.0f) {
+                    this.chunkHardBlocksMined++;
+                }
             }
             this.miningPos = null;
             this.miningProgress = 0.0f;
+            this.miningGraceTicks = 0;
         }
+    }
+
+    public float getMiningProgress01() {
+        return Math.max(0.0f, Math.min(1.0f, this.miningProgress));
+    }
+
+    public boolean isActivelyMining() {
+        return this.miningPos != null && this.miningProgress > 0.0f;
+    }
+
+    public int getCrosshairBlockSemanticId() {
+        Vec3 eye = this.getEyePosition();
+        Vec3 end = eye.add(this.getLookAngle().scale(4.5));
+        BlockHitResult hit = this.level().clip(new ClipContext(eye, end, ClipContext.Block.OUTLINE, ClipContext.Fluid.NONE, this));
+        if (hit.getType() != HitResult.Type.BLOCK) {
+            return 0;
+        }
+        BlockState state = this.level().getBlockState(hit.getBlockPos());
+        return state.isAir() ? 0 : StateEncoder.mapBlockToSemanticId(state.getBlock());
     }
 
     private void pickupNearbyItems() {

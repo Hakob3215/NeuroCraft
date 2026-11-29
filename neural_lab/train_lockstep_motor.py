@@ -306,8 +306,13 @@ def sample_motor_actions(
     vox_t: torch.Tensor,
     ent_t: torch.Tensor,
     dtype: torch.dtype,
+    correlated_explore: bool = True,
 ) -> Tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor, Dict[str, torch.Tensor]]:
-    """Runs batched ActionHead inference and exact on-policy Gaussian+Bernoulli action sampling."""
+    """
+    Runs batched ActionHead inference and on-policy action sampling.
+    Uses smooth AR(1) aim exploration and half-chunk coherent dig_block exploration
+    while preserving full 20Hz independent discrete actions (combat/jump/shield timing).
+    """
     with torch.no_grad():
         out = model(lat_t.to(dtype), prop_t.to(dtype), voxels=vox_t, entities=ent_t.to(dtype))
         aim_mu = torch.nan_to_num(out["trajectory_aim"].float(), nan=0.0)
@@ -316,12 +321,31 @@ def sample_motor_actions(
         ext_logits = torch.nan_to_num(out["trajectory_extended_logits"].float(), nan=0.0).clamp(-10.0, 10.0)
 
         aim_std, move_std = model.get_action_stds()
-        aim_act = aim_mu + torch.randn_like(aim_mu) * aim_std.view(1, 1, 2)
+        if correlated_explore and CHUNK_SIZE > 1:
+            eps = torch.empty_like(aim_mu)
+            eps[:, 0, :] = torch.randn_like(aim_mu[:, 0, :])
+            rho = 0.75
+            scale = math.sqrt(max(1e-6, 1.0 - rho * rho))
+            for t_k in range(1, CHUNK_SIZE):
+                eps[:, t_k, :] = rho * eps[:, t_k - 1, :] + scale * torch.randn_like(aim_mu[:, 0, :])
+        else:
+            eps = torch.randn_like(aim_mu)
+        aim_act = aim_mu + eps * aim_std.view(1, 1, 2)
         aim_act[:, :, 0] = aim_act[:, :, 0].clamp(-180.0, 180.0)
         aim_act[:, :, 1] = aim_act[:, :, 1].clamp(-90.0, 90.0)
         move_act = (move_mu + torch.randn_like(move_mu) * move_std.view(1, 1, 2)).clamp(-1.0, 1.0)
         disc_act = torch.distributions.Bernoulli(logits=disc_logits).sample()
-        ext_act = torch.distributions.Bernoulli(logits=ext_logits).sample()
+        if correlated_explore and CHUNK_SIZE > 1:
+            ext_probs = torch.sigmoid(ext_logits)
+            half = max(1, CHUNK_SIZE // 2)
+            u0 = torch.rand((ext_probs.shape[0], 1), device=ext_probs.device).expand(-1, half)
+            u1 = torch.rand((ext_probs.shape[0], 1), device=ext_probs.device).expand(-1, CHUNK_SIZE - half)
+            u_dig = torch.cat([u0, u1], dim=1)
+            dig_act = (u_dig < ext_probs[:, :, 0]).float()
+            drop_act = torch.distributions.Bernoulli(probs=ext_probs[:, :, 1]).sample()
+            ext_act = torch.stack([dig_act, drop_act], dim=-1)
+        else:
+            ext_act = torch.distributions.Bernoulli(logits=ext_logits).sample()
         old_logp, _, old_val = model.evaluate_action_chunk(out, aim_act, move_act, disc_act, ext_act)
     return aim_act, move_act, disc_act, ext_act, old_logp, old_val, out
 
@@ -352,6 +376,11 @@ def run_ppo_rollout_update(
     gold_ratio: float,
     bench_only: bool = False,
     per_slot_latents: Optional[List[torch.Tensor]] = None,
+    gamma: float = 0.95,
+    lam: float = 0.90,
+    adv_std_floor: float = 0.10,
+    kl_anchor_model: Optional[MinecraftActionHead] = None,
+    kl_anchor_weight: float = 0.0,
 ) -> Dict[str, float]:
     """Computes bootstrapped GAE returns/advantages and runs Clipped PPO updates."""
     T = len(buf_rew)
@@ -361,7 +390,6 @@ def run_ppo_rollout_update(
     val_t = torch.stack(buf_old_val, dim=0) # [T, N]
     adv_t = torch.zeros_like(rew_t)
     ret_t = torch.zeros_like(rew_t)
-    gamma, lam = 0.95, 0.90
     gae = torch.zeros(num_slots, dtype=torch.float32, device=device)
     with torch.no_grad():
         last_lat, last_prop, last_vox, last_ent, _ = obs_list_to_tensors(
@@ -411,7 +439,7 @@ def run_ppo_rollout_update(
     f_is_gold = torch.zeros_like(f_val_tgt)
     f_old_logp = torch.cat(buf_old_logp, dim=0)
     raw_adv = adv_t.reshape(-1)
-    f_adv = ((raw_adv - raw_adv.mean()) / raw_adv.std(unbiased=False).clamp(min=1e-4)).clamp(-2.0, 2.5)
+    f_adv = ((raw_adv - raw_adv.mean()) / raw_adv.std(unbiased=False).clamp(min=adv_std_floor)).clamp(-2.0, 2.5)
 
     if gold_tensors is not None and gold_ratio > 0.0:
         g_n = min(gold_tensors[0].shape[0], max(32, int(f_lat.shape[0] * gold_ratio)))
@@ -483,8 +511,20 @@ def run_ppo_rollout_update(
                 l_dsc = (F.binary_cross_entropy_with_logits(out["trajectory_discrete_logits"][gold_m].float(), b_disc[gold_m].float(), reduction="none").mean(dim=(1, 2)) * gw).mean() * 1.5
                 loss_anchor = (l_aim + l_mov + l_dsc) * 0.02
 
+            loss_policy_kl = torch.tensor(0.0, device=device)
+            if kl_anchor_model is not None and kl_anchor_weight > 0.0:
+                with torch.no_grad():
+                    anc_out = kl_anchor_model(b_lat.to(dtype), b_prop.to(dtype), voxels=b_vox, entities=b_ent.to(dtype))
+                kl_aim = F.mse_loss(out["trajectory_aim"].float(), anc_out["trajectory_aim"].float()) * 0.005
+                kl_mov = F.mse_loss(out["trajectory_movement"].float(), anc_out["trajectory_movement"].float())
+                kl_dsc = F.binary_cross_entropy_with_logits(
+                    out["trajectory_discrete_logits"].float().clamp(-10.0, 10.0),
+                    torch.sigmoid(anc_out["trajectory_discrete_logits"].float().clamp(-10.0, 10.0)),
+                )
+                loss_policy_kl = kl_anchor_weight * (kl_aim + kl_mov + kl_dsc)
+
             loss_ent = -0.0001 * ent.mean()
-            total_loss = 1.0 * loss_ppo + loss_kl + loss_anchor + loss_val + loss_ent
+            total_loss = 1.0 * loss_ppo + loss_kl + loss_anchor + loss_policy_kl + loss_val + loss_ent
             if not torch.isfinite(total_loss):
                 continue
             total_loss.backward()

@@ -6216,6 +6216,36 @@ test('91. Headless Fabric 1.20.4 Lockstep mod parity, anti-explosion pass guard,
   }
 });
 
+test('92. Mining hold grace, symmetric proprio24[18..23] parity, weed filter, and Survival KL/horizon PPO fixes', async () => {
+  const rootDir = path.resolve(__dirname, '..', '..');
+  const modDir = path.join(rootDir, 'lockstep_sim', 'fabric_mod', 'src', 'main', 'java', 'com', 'neurocraft', 'lockstep');
+
+  const actorSrc = fs.readFileSync(path.join(modDir, 'LockstepBotActor.java'), 'utf8');
+  assert.ok(actorSrc.includes('MINING_GRACE_MAX') && actorSrc.includes('chunkHardBlocksMined'), 'LockstepBotActor must track hard-block breaks and mining slip grace');
+
+  const encoderSrc = fs.readFileSync(path.join(modDir, 'StateEncoder.java'), 'utf8');
+  assert.ok(encoderSrc.includes('v[18]') && encoderSrc.includes('v[23]') && encoderSrc.includes('getCrosshairBlockSemanticId'), 'StateEncoder must populate proprio24[18..23] crosshair & mining features');
+
+  const vlaSrc = fs.readFileSync(path.join(rootDir, 'src', 'system2', 'vlaClient.ts'), 'utf8');
+  assert.ok(vlaSrc.includes('v[18]') && vlaSrc.includes('v[23]') && vlaSrc.includes('_vlaDigStartedAt'), 'vlaClient must match proprio24[18..23] parity symmetrically');
+
+  const { VLACompanionClient } = require('../system2/vlaClient');
+  const vla = new VLACompanionClient('http://127.0.0.1:8765');
+  const p24 = vla.extractProprioception({ health: 20, food: 20, entity: { position: new (require('vec3').Vec3)(0, 64, 0), velocity: new (require('vec3').Vec3)(0, 0, 0), yaw: 0, pitch: 0, onGround: true }, heldItem: { name: 'wooden_axe' }, inventory: { items: () => new Array(9).fill({ name: 'oak_log' }) }, entities: {} } as any);
+  assert.equal(p24.length, 24);
+  assert.equal(p24[22], 1.0, 'wooden_axe should set proprio24[22]');
+  assert.equal(p24[23], 0.25, '9/36 occupied slots should set proprio24[23]=0.25');
+
+  const survJavaSrc = fs.readFileSync(path.join(modDir, 'SurvivalManager.java'), 'utf8');
+  assert.ok(survJavaSrc.includes('isDecorativeFoliage') && survJavaSrc.includes('chunkHardBlocksMined > 0'), 'SurvivalManager must ignore 1-tick weeds for progress and item discovery');
+
+  const motorPy = fs.readFileSync(path.join(rootDir, 'neural_lab', 'train_lockstep_motor.py'), 'utf8');
+  assert.ok(motorPy.includes('correlated_explore') && motorPy.includes('adv_std_floor') && motorPy.includes('kl_anchor_weight'), 'train_lockstep_motor must support correlated exploration, floored adv std, and KL anchor');
+
+  const survPy = fs.readFileSync(path.join(rootDir, 'neural_lab', 'train_lockstep_survival.py'), 'utf8');
+  assert.ok(survPy.includes('_compute_survival_affordances') && survPy.includes('gamma: float = 0.99') && survPy.includes('gold_ratio: float = 0.30'), 'train_lockstep_survival must ground affordances and use survival gamma/replay/KL');
+});
+
 
 
 

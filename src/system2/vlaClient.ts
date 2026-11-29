@@ -319,6 +319,41 @@ export class VLACompanionClient {
     v[16] = mainHand && mainHand.name.includes('bow') ? 1.0 : 0.0;
     // 17: Equipped item is pickaxe
     v[17] = mainHand && mainHand.name.includes('pickaxe') ? 1.0 : 0.0;
+    // 18: Crosshair targeted block semantic class [0..31] / 31
+    let targetSemantic = 0;
+    try {
+      const targetBlk = raycastCursorBlock(bot, 4.5);
+      if (targetBlk && targetBlk.name && targetBlk.name !== 'air') {
+        targetSemantic = mapBlockNameToSemanticId(targetBlk.name);
+      }
+    } catch {}
+    v[18] = Math.max(0, Math.min(1, targetSemantic / 31.0));
+    // 19-20: Active block-break progress [0..1] & digging active flag
+    const isDigging = Boolean((bot as any).targetDigBlock);
+    const digStart = Number((bot as any)._vlaDigStartedAt || 0);
+    v[19] = isDigging && digStart > 0 ? Math.max(0, Math.min(1, (Date.now() - digStart) / 1500)) : 0.0;
+    v[20] = isDigging ? 1.0 : 0.0;
+    // 21: Attack cooldown ready flag (matches executeMotorActionChunk weapon cooldowns)
+    const heldLower = String(mainHand?.name || '').toLowerCase();
+    const atkCooldownMs = heldLower.includes('_axe')
+      ? 1020
+      : heldLower.includes('_sword')
+        ? 630
+        : 480;
+    const lastAtkAt = Number((bot as any)._lastAttackAt || 0);
+    v[21] = lastAtkAt === 0 || Date.now() - lastAtkAt >= atkCooldownMs ? 1.0 : 0.0;
+    // 22: Equipped mainhand is axe (non-pickaxe)
+    v[22] = mainHand && mainHand.name.includes('_axe') && !mainHand.name.includes('pickaxe') ? 1.0 : 0.0;
+    // 23: Inventory fill ratio [0..1] across 36 main slots
+    let occupiedSlots = 0;
+    try {
+      if (typeof bot.inventory?.items === 'function') {
+        occupiedSlots = bot.inventory.items().length;
+      } else if (Array.isArray((bot.inventory as any)?.slots)) {
+        occupiedSlots = (bot.inventory as any).slots.slice(9, 45).filter(Boolean).length;
+      }
+    } catch {}
+    v[23] = Math.max(0, Math.min(1, occupiedSlots / 36.0));
 
     return v;
   }
@@ -785,6 +820,7 @@ export class VLACompanionClient {
               !(bot as any).targetDigBlock &&
               typeof bot.dig === 'function'
             ) {
+              (bot as any)._vlaDigStartedAt = Date.now();
               void bot.dig(targetBlk, 'ignore').catch(() => {});
             }
           } catch {}

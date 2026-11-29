@@ -228,6 +228,18 @@ public final class StateEncoder {
         v[15] = offName.contains("shield") ? 1.0f : 0.0f;
         v[16] = mainName.contains("bow") ? 1.0f : 0.0f;
         v[17] = mainName.contains("pickaxe") ? 1.0f : 0.0f;
+        v[18] = clamp(bot.getCrosshairBlockSemanticId() / 31.0, 0.0, 1.0);
+        v[19] = bot.getMiningProgress01();
+        v[20] = bot.isActivelyMining() ? 1.0f : 0.0f;
+        v[21] = bot.getAttackStrengthScale(0.5f) >= 0.7f ? 1.0f : 0.0f;
+        v[22] = (mainName.contains("_axe") && !mainName.contains("pickaxe")) ? 1.0f : 0.0f;
+        int occupiedSlots = 0;
+        for (int slot = 0; slot < 36; slot++) {
+            if (!bot.getInventory().getItem(slot).isEmpty()) {
+                occupiedSlots++;
+            }
+        }
+        v[23] = clamp(occupiedSlots / 36.0, 0.0, 1.0);
         return v;
     }
 

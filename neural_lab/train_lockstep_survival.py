@@ -64,6 +64,105 @@ SURVIVAL_MACRO_GOALS: List[str] = [
 ]
 
 
+def _log_to_planks_name(log_item: str) -> str:
+    if log_item.startswith("stripped_"):
+        log_item = log_item[len("stripped_"):]
+    for suffix in ("_log", "_stem", "_wood"):
+        if log_item.endswith(suffix):
+            return log_item[:-len(suffix)] + "_planks"
+    if log_item == "bamboo_block":
+        return "bamboo_planks"
+    return "oak_planks"
+
+
+def _compute_survival_affordances(
+    summary: Dict[str, Any],
+    voxels: Optional[List[int]] = None,
+    last_tool_res: str = "",
+) -> Dict[str, Any]:
+    """Computes grounded local workstation/resource presence and strictly craftable items (allowAutoPrereqs=false)."""
+    inv = summary.get("inventory", {}) or {}
+    log_plank_targets: List[str] = []
+    for k, v in inv.items():
+        if int(v) >= 1 and (k.endswith(("_log", "_stem", "_wood")) or k in ("bamboo_block", "stripped_bamboo_block")):
+            p_name = _log_to_planks_name(k)
+            if p_name not in log_plank_targets:
+                log_plank_targets.append(p_name)
+    logs = sum(int(v) for k, v in inv.items() if k.endswith(("_log", "_stem", "_wood")) or k in ("bamboo_block", "stripped_bamboo_block"))
+    planks = sum(int(v) for k, v in inv.items() if k.endswith("_planks"))
+    sticks = int(inv.get("stick", 0))
+    cobble = int(inv.get("cobblestone", 0))
+    iron_ingot = int(inv.get("iron_ingot", 0))
+    raw_iron = int(inv.get("raw_iron", 0))
+    coal = int(inv.get("coal", 0)) + int(inv.get("charcoal", 0))
+
+    has_table = False
+    has_furnace = False
+    near_names: List[str] = []
+    if voxels and len(voxels) == 3375:
+        vset = set(voxels)
+        if 7 in vset:
+            near_names.append("wood_log")
+        if 12 in vset:
+            near_names.append("coal_ore")
+        if 13 in vset:
+            near_names.append("iron_ore")
+        if 15 in vset:
+            near_names.append("diamond_ore")
+        # Workstations must be within LockstepBotActor.isNearbyBlock reach (dx,dz in [-4,4], dy in [-2,2])
+        for dx in range(-4, 5):
+            base_x = (dx + 7) * 225
+            for dy in range(-2, 3):
+                base_xy = base_x + (dy + 3) * 15
+                for dz in range(-4, 5):
+                    vid = voxels[base_xy + (dz + 7)]
+                    if vid == 17:
+                        has_table = True
+                    elif vid == 18:
+                        has_furnace = True
+                if has_table and has_furnace:
+                    break
+            if has_table and has_furnace:
+                break
+        if has_table:
+            near_names.append("crafting_table")
+        if has_furnace:
+            near_names.append("furnace")
+
+    craftable: List[str] = list(log_plank_targets)
+    if planks >= 2:
+        craftable.append("stick")
+    if planks >= 4:
+        craftable.append("crafting_table")
+    if has_table:
+        if planks >= 3 and sticks >= 2:
+            craftable.extend(["wooden_pickaxe", "wooden_axe"])
+        if planks >= 2 and sticks >= 1:
+            craftable.append("wooden_sword")
+        if cobble >= 3 and sticks >= 2:
+            craftable.extend(["stone_pickaxe", "stone_axe"])
+        if cobble >= 2 and sticks >= 1:
+            craftable.append("stone_sword")
+        if cobble >= 8:
+            craftable.append("furnace")
+        if iron_ingot >= 3 and sticks >= 2:
+            craftable.append("iron_pickaxe")
+        if iron_ingot >= 1 and planks >= 6:
+            craftable.append("shield")
+    if coal >= 1 and sticks >= 1:
+        craftable.append("torch")
+    smeltable: List[str] = []
+    if has_furnace and raw_iron >= 1 and (coal >= 1 or logs >= 1 or planks >= 1):
+        smeltable.append("iron_ingot")
+
+    return {
+        "nearby": near_names,
+        "craftable_now": craftable,
+        "smeltable_now": smeltable,
+        "last_tool_res": last_tool_res,
+    }
+
+
 class LiveSurvivalSLM:
     """Optional BF16 Qwen2.5-Coder-1.5B director with dynamic CPU offload during PPO backprop."""
 
@@ -100,15 +199,21 @@ class LiveSurvivalSLM:
 
     def _build_chat_prompt(self, summary: Dict[str, Any]) -> str:
         inv = summary.get("inventory", {})
-        inv_str = ", ".join(f"{k}:{v}" for k, v in list(inv.items())[:12]) or "empty"
+        inv_str = ", ".join(f"{k}:{v}" for k, v in inv.items()) or "empty"
+        aff = summary.get("_affordances", {})
+        near_str = ", ".join(aff.get("nearby", [])) or "none"
+        craft_str = ", ".join(aff.get("craftable_now", [])) or "none"
+        smelt_str = ", ".join(aff.get("smeltable_now", [])) or "none"
+        last_res = aff.get("last_tool_res", "") or "none"
         prompt = (
             f"MacroGoal: {summary.get('macro_goal')}\n"
             f"Biome: {summary.get('biome')} | HP: {summary.get('hp')}/20 | Food: {summary.get('food')}/20 | Time: {summary.get('time_of_day')}\n"
             f"Inventory: {inv_str}\n"
+            f"NearbyBlocks: {near_str} | CraftableNow: {craft_str} | SmeltableNow: {smelt_str} | LastToolResult: {last_res}\n"
             f"Reply ONLY JSON: {{\"subgoal\":\"short motor directive\",\"gui_tool\":\"none|craft_item|smelt_item|equip_best\",\"target_item\":\"\"}}"
         )
         msgs = [
-            {"role": "system", "content": "You are NeuroCraft System 2 survival planner. Rules: allowAutoPrereqs=false; only issue craft_item/smelt_item when raw ingredients exist in inventory."},
+            {"role": "system", "content": "You are NeuroCraft System 2 survival planner. Rules: allowAutoPrereqs=false; issue craft_item only from CraftableNow and smelt_item only from SmeltableNow."},
             {"role": "user", "content": prompt},
         ]
         return self.tok.apply_chat_template(msgs, tokenize=False, add_generation_prompt=True)
@@ -137,11 +242,16 @@ class LiveSurvivalSLM:
             self.tok.decode(gen[i, prompt_width:], skip_special_tokens=True)
             for i in range(len(summaries))
         ]
-        # Single batched forward pass on prompt + reply to extract exact last-token 1,536-dim latents
+        # Extract last-token 1,536-dim latent via base transformer without allocating 151k-vocab logits
         full_texts = [t + r[:120] for t, r in zip(texts, replies)]
         out_enc = self.tok(full_texts, padding=True, return_tensors="pt").to(self.model.device)
-        h_out = self.model(**out_enc, output_hidden_states=True, use_cache=False)
-        hs = h_out.hidden_states[-1][:, -1, :].float()
+        base_model = getattr(self.model, "model", None)
+        if base_model is not None:
+            h_out = base_model(**out_enc, use_cache=False)
+            hs = h_out.last_hidden_state[:, -1, :].float()
+        else:
+            h_out = self.model(**out_enc, output_hidden_states=True, use_cache=False)
+            hs = h_out.hidden_states[-1][:, -1, :].float()
 
         results: List[Tuple[torch.Tensor, Optional[Tuple[str, str]]]] = []
         for i, reply in enumerate(replies):
@@ -170,8 +280,10 @@ def train_lockstep_survival(
     rollout_chunks: int = 1024,
     ppo_epochs: int = 2,
     batch_size: int = 64,
-    gold_ratio: float = 0.1,
+    gold_ratio: float = 0.30,
     lr: float = 2e-5,
+    gamma: float = 0.99,
+    kl_anchor_weight: float = 0.05,
     slm_interval: int = 64,
     stall_chunks: int = 4000,
     port: int = 25601,
@@ -208,6 +320,20 @@ def train_lockstep_survival(
     )
     gold_tensors = gold_pack[0] if gold_pack is not None else None
     print(f"[Survival] Loaded {gold_tensors[0].shape[0] if gold_tensors is not None else 0} Gold Bank anchor chunks.")
+
+    kl_anchor_model: Optional[MinecraftActionHead] = None
+    best_ckpt_path = CHECKPOINT_DIR / "action_head_best.pt"
+    if kl_anchor_weight > 0.0 and best_ckpt_path.exists():
+        try:
+            kl_anchor_model = MinecraftActionHead().to(device="cpu", dtype=dtype)
+            kl_anchor_model.load_state_dict(torch.load(best_ckpt_path, map_location="cpu", weights_only=True), strict=False)
+            kl_anchor_model.eval()
+            for p in kl_anchor_model.parameters():
+                p.requires_grad_(False)
+            print(f"[Survival] Loaded CPU-parked KL anchor from {best_ckpt_path} (weight={kl_anchor_weight:.3f})")
+        except Exception as e:
+            print(f"[Survival] Warning loading KL anchor ({e}); continuing without KL anchor.")
+            kl_anchor_model = None
 
     heap_gb = 4 if num_bots >= 8 else 3
     env = FabricLockstepEnv(port=port, heap_gb=heap_gb, startup_timeout_s=180.0, server_dir=SURVIVAL_SERVER_DIR)
@@ -246,6 +372,9 @@ def train_lockstep_survival(
     last_onpol_err = 0.0
 
     optimizer = torch.optim.AdamW(model.parameters(), lr=lr, weight_decay=1e-4)
+    last_tool_results: List[str] = [""] * num_bots
+    last_slm_step = -999
+    need_slm_refresh = False
 
     try:
         while True:
@@ -264,22 +393,35 @@ def train_lockstep_survival(
             model.eval()
 
             for step_i in range(steps_this_rollout):
+                # Grounded batched System 2 refresh BEFORE sampling actions so fresh latents/GUI gear apply immediately
+                global_step = chunks_collected // max(1, num_bots)
+                periodic_due = (step_i % max(1, slm_interval)) == 0
+                event_due = need_slm_refresh and ((global_step - last_slm_step) >= 16)
+                if live_planner is not None and (periodic_due or event_due):
+                    summaries: List[Dict[str, Any]] = []
+                    for bi, o in enumerate(obs):
+                        s_copy = dict(o.get("survival", {}) or {})
+                        s_copy["_affordances"] = _compute_survival_affordances(
+                            s_copy, voxels=o.get("voxels"), last_tool_res=last_tool_results[bi]
+                        )
+                        summaries.append(s_copy)
+                    plans = live_planner.plan_bots_batch(summaries)
+                    last_slm_step = global_step
+                    need_slm_refresh = False
+                    for bi, (h_new, tool_call) in enumerate(plans):
+                        per_bot_latents[bi] = h_new.to(device)
+                        if tool_call is not None:
+                            res = env.tool_survival(bi, tool_call[0], tool_call[1])
+                            last_tool_results[bi] = res
+                            if res.startswith(("CRAFTED:", "SMELTED:", "EQUIPPED")):
+                                gui_ops_succeeded += 1
+
                 lat_t, prop_t, vox_t, ent_t, tool_t = obs_list_to_tensors(
                     obs, latents_map, device, per_slot_latents=per_bot_latents
                 )
                 aim_act, move_act, disc_act, ext_act, old_logp, old_val, _out = sample_motor_actions(
                     model, lat_t, prop_t, vox_t, ent_t, dtype
                 )
-
-                # Batched System 2 refresh every slm_interval chunks when --live-slm is active
-                if live_planner is not None and ((step_i % max(1, slm_interval)) == 0):
-                    plans = live_planner.plan_bots_batch([o.get("survival", {}) for o in obs])
-                    for bi, (h_new, tool_call) in enumerate(plans):
-                        per_bot_latents[bi] = h_new.to(device)
-                        if tool_call is not None:
-                            res = env.tool_survival(bi, tool_call[0], tool_call[1])
-                            if res.startswith(("CRAFTED:", "SMELTED:", "EQUIPPED")):
-                                gui_ops_succeeded += 1
 
                 # Pack [N][8][12] payload including dig_block and drop_item
                 aim_cpu = aim_act.cpu().tolist()
@@ -339,6 +481,8 @@ def train_lockstep_survival(
                     disc = str(surv.get("last_discovery", ""))
                     if disc.startswith("advancement:"):
                         advancements_unlocked += 1
+                    if disc.startswith("item:"):
+                        need_slm_refresh = True
                     if disc and float(o["reward"]) > 0.2:
                         # Hindsight-relabeled Gold Bank harvest from genuine survival discovery
                         gold_rec = {
@@ -369,6 +513,7 @@ def train_lockstep_survival(
                         goal_cursor += 1
                         bot_goals[i] = next_goal
                         per_bot_latents[i] = latents_map[next_goal]
+                        last_tool_results[i] = ""
                         reset_ids.append(i)
                         reset_goals.append(next_goal)
 
@@ -384,6 +529,8 @@ def train_lockstep_survival(
 
             if live_planner is not None:
                 live_planner.offload()
+            if kl_anchor_model is not None and device.startswith("cuda"):
+                kl_anchor_model.to(device=device, dtype=dtype)
 
             ppo_stats = run_ppo_rollout_update(
                 model=model,
@@ -411,7 +558,14 @@ def train_lockstep_survival(
                 gold_ratio=gold_ratio,
                 bench_only=False,
                 per_slot_latents=per_bot_latents,
+                gamma=gamma,
+                adv_std_floor=0.10,
+                kl_anchor_model=kl_anchor_model,
+                kl_anchor_weight=kl_anchor_weight,
             )
+            if kl_anchor_model is not None and device.startswith("cuda"):
+                kl_anchor_model.to("cpu")
+                torch.cuda.empty_cache()
             if live_planner is not None:
                 live_planner.reload()
             ppo_updates += 1
@@ -503,8 +657,10 @@ if __name__ == "__main__":
     parser.add_argument("--rollout-chunks", type=int, default=1024, help="Chunks per PPO update")
     parser.add_argument("--ppo-epochs", type=int, default=2, help="PPO epochs per rollout")
     parser.add_argument("--batch-size", type=int, default=64, help="Mini-batch size")
-    parser.add_argument("--gold-ratio", type=float, default=0.1, help="Gold Bank anchor ratio")
+    parser.add_argument("--gold-ratio", type=float, default=0.30, help="Gold Bank anchor ratio")
     parser.add_argument("--lr", type=float, default=2e-5, help="Learning rate")
+    parser.add_argument("--gamma", type=float, default=0.99, help="GAE discount factor for survival horizon")
+    parser.add_argument("--kl-anchor-weight", type=float, default=0.05, help="Policy KL anchor weight toward action_head_best.pt")
     parser.add_argument("--slm-interval", type=int, default=64, help="Chunks between batched System 2 SLM queries (with --live-slm)")
     parser.add_argument("--stall-chunks", type=int, default=4000, help="Stall guard horizon in chunks")
     parser.add_argument("--port", type=int, default=25601, help="Lockstep survival RPC port")
@@ -518,6 +674,8 @@ if __name__ == "__main__":
         batch_size=args.batch_size,
         gold_ratio=args.gold_ratio,
         lr=args.lr,
+        gamma=args.gamma,
+        kl_anchor_weight=args.kl_anchor_weight,
         slm_interval=args.slm_interval,
         stall_chunks=args.stall_chunks,
         port=args.port,
