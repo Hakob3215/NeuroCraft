@@ -81,23 +81,53 @@ def render_lockstep_curves(history_path: Path = HISTORY_PATH, out_path: Path = O
 
     def plot_box(top: int, bh: int):
         pl = pad + 62 * S
-        pr = W - pad - 24 * S
+        pr = W - pad - 64 * S
         pt = top + 54 * S
         pb = top + bh - 28 * S
         draw.rectangle([pl, pt, pr, pb], fill="#f4f2ec", outline=INK, width=1 * S)
         return pl, pt, pr, pb
 
-    # Band 1: Pass rate % (0..100) + scaled mean chunk reward
+    # Band 1: Auto-zoomed Pass Rate % (left axis) + Mean Chunk Reward (right axis)
     pl, pt, pr, pb = plot_box(bands[0][0], bands[0][1])
-    draw.text((pl, bands[0][0] + 35 * S), "GREEN: PASS % (0-100)   |   BLUE: MEAN CHUNK REWARD (SHIFTED +50)", fill=MUTED, font=f_axis)
-    for v in [0, 25, 50, 75, 100]:
-        yy = pb - (v / 100.0) * (pb - pt)
+    passes = [float(r.get("pass_rate_pct", 0.0)) for r in rows]
+    rews = [float(r.get("mean_chunk_reward", 0.0)) for r in rows]
+    raw_max_pass = max(passes) if passes else 0.0
+    if raw_max_pass <= 4.0:
+        max_pass = 5.0
+    elif raw_max_pass <= 8.0:
+        max_pass = 10.0
+    elif raw_max_pass <= 20.0:
+        max_pass = 25.0
+    elif raw_max_pass <= 40.0:
+        max_pass = 50.0
+    else:
+        max_pass = 100.0
+    min_rew = min(rews) if rews else -0.2
+    max_rew = max(rews) if rews else 0.1
+    pad_rew = max(0.02, (max_rew - min_rew) * 0.15)
+    rew_lo = min_rew - pad_rew
+    rew_hi = max_rew + pad_rew
+    rew_span = max(1e-4, rew_hi - rew_lo)
+
+    draw.text(
+        (pl, bands[0][0] + 35 * S),
+        f"GREEN: PASS % (0-{max_pass:.0f}%)   |   BLUE: MEAN CHUNK REWARD ({rew_lo:+.2f}..{rew_hi:+.2f})   |   LATEST REW: {rews[-1]:+.4f}",
+        fill=MUTED,
+        font=f_axis,
+    )
+    for frac in [0.0, 0.25, 0.5, 0.75, 1.0]:
+        yy = pb - frac * (pb - pt)
         draw.line([(pl, yy), (pr, yy)], fill=GRID, width=1 * S)
-        draw.text((pl - 38 * S, yy - 6 * S), f"{v:3d}", fill=MUTED, font=f_axis)
+        draw.text((pl - 48 * S, yy - 6 * S), f"{max_pass * frac:4.1f}%", fill="#15803d", font=f_axis)
+        rv = rew_lo + frac * rew_span
+        draw.text((pr + 6 * S, yy - 6 * S), f"{rv:+.3f}", fill="#2563eb", font=f_axis)
+    if rew_lo < 0.0 < rew_hi:
+        y_zero = pb - ((0.0 - rew_lo) / rew_span) * (pb - pt)
+        draw.line([(pl, y_zero), (pr, y_zero)], fill="#93c5fd", width=1 * S)
     map_x = lambda x: pl + ((x - min_x) / span_x) * (pr - pl)
-    pts_pass = [(map_x(x), pb - (max(0.0, min(100.0, float(r.get("pass_rate_pct", 0.0)))) / 100.0) * (pb - pt)) for x, r in zip(xs, rows)]
-    pts_rew = [(map_x(x), pb - (max(0.0, min(100.0, 50.0 + float(r.get("mean_chunk_reward", 0.0)) * 20.0)) / 100.0) * (pb - pt)) for x, r in zip(xs, rows)]
-    draw_polyline(draw, pts_rew, "#2563eb", 2 * S)
+    pts_pass = [(map_x(x), pb - (max(0.0, min(max_pass, float(r.get("pass_rate_pct", 0.0)))) / max_pass) * (pb - pt)) for x, r in zip(xs, rows)]
+    pts_rew = [(map_x(x), pb - (max(0.0, min(1.0, (float(r.get("mean_chunk_reward", 0.0)) - rew_lo) / rew_span))) * (pb - pt)) for x, r in zip(xs, rows)]
+    draw_polyline(draw, pts_rew, "#2563eb", 3 * S)
     draw_polyline(draw, pts_pass, "#15803d", 3 * S)
 
     # Band 2: Aim Error & Yaw Std (0..16 deg)

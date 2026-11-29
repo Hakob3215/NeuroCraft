@@ -78,6 +78,7 @@ class LiveSurvivalSLM:
         self.tok = AutoTokenizer.from_pretrained(model_id)
         if self.tok.pad_token_id is None:
             self.tok.pad_token = self.tok.eos_token
+        self.tok.padding_side = "left"
         self.model = AutoModelForCausalLM.from_pretrained(
             model_id,
             dtype=torch.bfloat16 if device.startswith("cuda") else torch.float32,
@@ -97,8 +98,7 @@ class LiveSurvivalSLM:
         if self.device.startswith("cuda"):
             self.model.to(self.device)
 
-    @torch.no_grad()
-    def plan_bot(self, summary: Dict[str, Any]) -> Tuple[torch.Tensor, Optional[Tuple[str, str]]]:
+    def _build_chat_prompt(self, summary: Dict[str, Any]) -> str:
         inv = summary.get("inventory", {})
         inv_str = ", ".join(f"{k}:{v}" for k, v in list(inv.items())[:12]) or "empty"
         prompt = (
@@ -111,35 +111,57 @@ class LiveSurvivalSLM:
             {"role": "system", "content": "You are NeuroCraft System 2 survival planner. Rules: allowAutoPrereqs=false; only issue craft_item/smelt_item when raw ingredients exist in inventory."},
             {"role": "user", "content": prompt},
         ]
-        text = self.tok.apply_chat_template(msgs, tokenize=False, add_generation_prompt=True)
-        enc = self.tok(text, return_tensors="pt").to(self.model.device)
+        return self.tok.apply_chat_template(msgs, tokenize=False, add_generation_prompt=True)
+
+    @torch.no_grad()
+    def plan_bots_batch(
+        self, summaries: List[Dict[str, Any]]
+    ) -> List[Tuple[torch.Tensor, Optional[Tuple[str, str]]]]:
+        """Plans sub-goals, GUI tool calls, and 1,536-dim latent intents for all bots in one GPU batch."""
+        if not summaries:
+            return []
+        self.tok.padding_side = "left"
+        texts = [self._build_chat_prompt(s) for s in summaries]
+        enc = self.tok(texts, padding=True, return_tensors="pt").to(self.model.device)
+        prompt_width = enc["input_ids"].shape[1]
         gen = self.model.generate(
             **enc,
-            max_new_tokens=48,
+            max_new_tokens=40,
             do_sample=True,
             temperature=0.7,
             top_p=0.9,
             pad_token_id=self.tok.pad_token_id,
             output_hidden_states=False,
         )
-        reply = self.tok.decode(gen[0][enc["input_ids"].shape[1]:], skip_special_tokens=True)
-        # Re-encode prompt + subgoal once cleanly for fresh 1,536-dim latent h
-        out_enc = self.tok(text + reply[:120], return_tensors="pt").to(self.model.device)
+        replies = [
+            self.tok.decode(gen[i, prompt_width:], skip_special_tokens=True)
+            for i in range(len(summaries))
+        ]
+        # Single batched forward pass on prompt + reply to extract exact last-token 1,536-dim latents
+        full_texts = [t + r[:120] for t, r in zip(texts, replies)]
+        out_enc = self.tok(full_texts, padding=True, return_tensors="pt").to(self.model.device)
         h_out = self.model(**out_enc, output_hidden_states=True, use_cache=False)
-        h = h_out.hidden_states[-1][0, -1, :].float()
+        hs = h_out.hidden_states[-1][:, -1, :].float()
 
-        tool_call: Optional[Tuple[str, str]] = None
-        m = re.search(r"\{.*?\}", reply, re.S)
-        if m:
-            try:
-                obj = json.loads(m.group(0))
-                tname = str(obj.get("gui_tool", "none")).strip()
-                titem = str(obj.get("target_item", "")).strip()
-                if tname in ("craft_item", "smelt_item", "equip_best"):
-                    tool_call = (tname, titem)
-            except Exception:
-                pass
-        return h, tool_call
+        results: List[Tuple[torch.Tensor, Optional[Tuple[str, str]]]] = []
+        for i, reply in enumerate(replies):
+            tool_call: Optional[Tuple[str, str]] = None
+            m = re.search(r"\{.*?\}", reply, re.S)
+            if m:
+                try:
+                    obj = json.loads(m.group(0))
+                    tname = str(obj.get("gui_tool", "none")).strip()
+                    titem = str(obj.get("target_item", "")).strip()
+                    if tname in ("craft_item", "smelt_item", "equip_best"):
+                        tool_call = (tname, titem)
+                except Exception:
+                    pass
+            results.append((hs[i], tool_call))
+        return results
+
+    @torch.no_grad()
+    def plan_bot(self, summary: Dict[str, Any]) -> Tuple[torch.Tensor, Optional[Tuple[str, str]]]:
+        return self.plan_bots_batch([summary])[0]
 
 
 def train_lockstep_survival(
@@ -150,7 +172,7 @@ def train_lockstep_survival(
     batch_size: int = 64,
     gold_ratio: float = 0.1,
     lr: float = 2e-5,
-    slm_interval: int = 25,
+    slm_interval: int = 64,
     stall_chunks: int = 4000,
     port: int = 25601,
     max_minutes: Optional[float] = None,
@@ -249,10 +271,10 @@ def train_lockstep_survival(
                     model, lat_t, prop_t, vox_t, ent_t, dtype
                 )
 
-                # Periodic System 2 refresh (or equip_best check) every slm_interval chunks when --live-slm is active
+                # Batched System 2 refresh every slm_interval chunks when --live-slm is active
                 if live_planner is not None and ((step_i % max(1, slm_interval)) == 0):
-                    for bi, o in enumerate(obs):
-                        h_new, tool_call = live_planner.plan_bot(o.get("survival", {}))
+                    plans = live_planner.plan_bots_batch([o.get("survival", {}) for o in obs])
+                    for bi, (h_new, tool_call) in enumerate(plans):
                         per_bot_latents[bi] = h_new.to(device)
                         if tool_call is not None:
                             res = env.tool_survival(bi, tool_call[0], tool_call[1])
@@ -483,10 +505,10 @@ if __name__ == "__main__":
     parser.add_argument("--batch-size", type=int, default=64, help="Mini-batch size")
     parser.add_argument("--gold-ratio", type=float, default=0.1, help="Gold Bank anchor ratio")
     parser.add_argument("--lr", type=float, default=2e-5, help="Learning rate")
-    parser.add_argument("--slm-interval", type=int, default=25, help="Chunks between System 2 SLM queries (with --live-slm)")
+    parser.add_argument("--slm-interval", type=int, default=64, help="Chunks between batched System 2 SLM queries (with --live-slm)")
     parser.add_argument("--stall-chunks", type=int, default=4000, help="Stall guard horizon in chunks")
     parser.add_argument("--port", type=int, default=25601, help="Lockstep survival RPC port")
-    parser.add_argument("--live-slm", action="store_true", help="Enable periodic 4-bit System 2 SLM planning & GUI tool execution")
+    parser.add_argument("--live-slm", action="store_true", help="Enable periodic batched BF16 System 2 SLM planning & GUI tool execution")
     args = parser.parse_args()
     train_lockstep_survival(
         num_bots=args.bots,
