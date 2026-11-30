@@ -540,7 +540,12 @@ def run_ppo_rollout_update(
             tool_sup_m = gold_m | (fresh_m & ((b_adv > 0.0) | (b_gate > 0.5)))
             if tool_sup_m.any():
                 l_t = F.cross_entropy(out["tool_logits"][tool_sup_m].float(), b_tool[tool_sup_m]) * 0.20
-                l_g = F.binary_cross_entropy_with_logits(out["tool_gate_logit"][tool_sup_m].float(), b_gate[tool_sup_m].float()) * 0.15
+                gate_sup_m = tool_sup_m & (b_gate >= 0.0)
+                l_g = (
+                    F.binary_cross_entropy_with_logits(out["tool_gate_logit"][gate_sup_m].float(), b_gate[gate_sup_m].float()) * 0.15
+                    if gate_sup_m.any()
+                    else torch.tensor(0.0, device=device)
+                )
                 loss_tool = l_t + l_g
 
             loss_ent = -0.0001 * ent.mean()

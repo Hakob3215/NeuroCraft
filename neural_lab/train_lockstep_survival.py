@@ -513,7 +513,7 @@ def train_lockstep_survival(
                 global_step = chunks_collected // max(1, num_bots)
                 periodic_due = (step_i % max(1, slm_interval)) == 0
                 event_due = need_slm_refresh and ((global_step - last_slm_step) >= 16)
-                gui_fired_mask = torch.zeros(num_bots, dtype=torch.float32, device=device)
+                gui_fired_mask = torch.full((num_bots,), -1.0, dtype=torch.float32, device=device)
                 active_plan_tools = [obs[bi].get("tool_name", "gather_resource") for bi in range(num_bots)]
                 if live_planner is not None and (periodic_due or event_due):
                     summaries: List[Dict[str, Any]] = []
@@ -555,11 +555,19 @@ def train_lockstep_survival(
                 aim_act, move_act, disc_act, ext_act, old_logp, old_val, _out = sample_motor_actions(
                     model, lat_t, prop_t, vox_t, ent_t, dtype
                 )
-                # Allow System 1's tool_gate_head to signal neural replanning when predicting a GUI transition
-                if live_planner is not None and float(_out["tool_gate_prob"].max().item()) >= 0.65:
-                    top_idx = int(torch.argmax(_out["tool_logits"], dim=-1)[0].item())
-                    if top_idx in (TOOL_TO_IDX.get("craft_item"), TOOL_TO_IDX.get("smelt_item"), TOOL_TO_IDX.get("equip_armor_or_item")):
-                        need_slm_refresh = True
+                # Allow System 1's tool_gate_head to signal neural replanning for whichever bot predicts a GUI op
+                if live_planner is not None:
+                    gui_tool_indices = {
+                        TOOL_TO_IDX.get("craft_item"),
+                        TOOL_TO_IDX.get("smelt_item"),
+                        TOOL_TO_IDX.get("equip_armor_or_item"),
+                    }
+                    gate_probs = _out["tool_gate_prob"]
+                    top_indices = torch.argmax(_out["tool_logits"], dim=-1)
+                    for bi in range(num_bots):
+                        if float(gate_probs[bi].item()) >= 0.65 and int(top_indices[bi].item()) in gui_tool_indices:
+                            need_slm_refresh = True
+                            break
 
                 # Pack [N][8][12] payload including dig_block and drop_item
                 aim_cpu = aim_act.cpu().tolist()

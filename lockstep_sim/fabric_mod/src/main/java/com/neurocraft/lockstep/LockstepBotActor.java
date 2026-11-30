@@ -663,7 +663,7 @@ public class LockstepBotActor extends ServerPlayer {
             ItemStack out = recipe.getResultItem(this.level().registryAccess());
             if (out.isEmpty()) continue;
             String outName = BuiltInRegistries.ITEM.getKey(out.getItem()).getPath().toLowerCase(Locale.ROOT);
-            if (!targetItem.isEmpty() && !outName.equals(targetItem)) continue;
+            boolean matchesOut = targetItem.isEmpty() || outName.equals(targetItem);
 
             NonNullList<Ingredient> ings = recipe.getIngredients();
             if (ings.isEmpty()) continue;
@@ -672,7 +672,9 @@ public class LockstepBotActor extends ServerPlayer {
             for (int slot = 0; slot < this.getInventory().getContainerSize(); slot++) {
                 if (slot == fuelSlot && this.getInventory().getItem(slot).getCount() <= 1) continue;
                 ItemStack st = this.getInventory().getItem(slot);
-                if (!st.isEmpty() && ing.test(st)) {
+                if (st.isEmpty() || !ing.test(st)) continue;
+                String inName = BuiltInRegistries.ITEM.getKey(st.getItem()).getPath().toLowerCase(Locale.ROOT);
+                if (matchesOut || inName.equals(targetItem)) {
                     inSlot = slot;
                     break;
                 }
