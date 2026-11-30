@@ -91,21 +91,24 @@ def generate_temporal_action_dataset(
         proprios[i, 15] = 1.0  # shield equipped
 
         if mode == 0:
-            # Mode 0: Creeper Tactical Kiting (Backpedal + Shield on Fuse)
+            # Mode 0: Creeper Tactical Kiting (Strike + Knockback + Sprint-Backpedal on Fuse)
             latents[i, 0:32] += 1.5
-            proprios[i, 12] = 3.5 / 32.0
+            proprios[i, 12] = 2.8 / 32.0
             proprios[i, 13] = 1.0
-            entities[i, 0] = torch.tensor([0.0, 0.0, 3.5 / 32.0, 3.5 / 32.0, 0.0, 0.0, -0.05, 1.0, 1.0, 0.0, 0.0, 1.0], device=device)
+            entities[i, 0] = torch.tensor([0.0, 0.0, 2.8 / 32.0, 2.8 / 32.0, 0.0, 0.0, -0.05, 1.0, 1.0, 0.0, 0.0, 1.0], device=device)
             target_tools[i] = TOOL_TO_IDX["engage_combat"]
             target_tool_gate[i] = 1.0
 
             for t in range(chunk_size):
-                target_move[i, t, 0] = 0.3 * math.sin(t * 0.5)
-                target_move[i, t, 1] = -0.9
+                target_move[i, t, 0] = 0.25 * math.sin(t * 0.5)
+                target_move[i, t, 1] = 0.6 if t <= 1 else -0.9
                 target_aim[i, t, 0] = 0.0
-                target_aim[i, t, 1] = -5.0
-                target_discrete[i, t, 1] = 1.0  # sprint
-                target_discrete[i, t, 4] = 1.0  # use_item (shield)
+                target_aim[i, t, 1] = -2.0
+                target_discrete[i, t, 1] = 1.0  # sprint backpedal
+                if t == 1:
+                    target_discrete[i, t, 3] = 1.0  # knockback sword strike
+                elif t >= 3:
+                    target_discrete[i, t, 4] = 1.0  # shield raise while spacing
             target_values[i] = 0.85
 
         elif mode == 1:

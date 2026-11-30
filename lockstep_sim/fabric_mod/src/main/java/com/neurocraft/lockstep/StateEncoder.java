@@ -230,7 +230,7 @@ public final class StateEncoder {
         v[17] = mainName.contains("pickaxe") ? 1.0f : 0.0f;
         v[18] = clamp(bot.getCrosshairBlockSemanticId() / 31.0, 0.0, 1.0);
         v[19] = bot.getMiningProgress01();
-        v[20] = bot.isActivelyMining() ? 1.0f : 0.0f;
+        v[20] = bot.getHeldBlockItemType01();
         v[21] = bot.getAttackStrengthScale(0.5f) >= 0.7f ? 1.0f : 0.0f;
         v[22] = (mainName.contains("_axe") && !mainName.contains("pickaxe")) ? 1.0f : 0.0f;
         int occupiedSlots = 0;

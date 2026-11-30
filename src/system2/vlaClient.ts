@@ -328,13 +328,26 @@ export class VLACompanionClient {
       }
     } catch {}
     v[18] = Math.max(0, Math.min(1, targetSemantic / 31.0));
-    // 19-20: Active block-break progress [0..1] & digging active flag
+    // 19-20: Active block-break progress [0..1] & held BlockItem class (1.0=workstation, 0.5=block, 0.0=other)
     const isDigging = Boolean((bot as any).targetDigBlock);
     const digStart = Number((bot as any)._vlaDigStartedAt || 0);
     v[19] = isDigging && digStart > 0 ? Math.max(0, Math.min(1, (Date.now() - digStart) / 1500)) : 0.0;
-    v[20] = isDigging ? 1.0 : 0.0;
-    // 21: Attack cooldown ready flag (matches executeMotorActionChunk weapon cooldowns)
     const heldLower = String(mainHand?.name || '').toLowerCase();
+    const isWorkstationHeld =
+      heldLower === 'crafting_table' ||
+      heldLower === 'furnace' ||
+      heldLower === 'smoker' ||
+      heldLower === 'blast_furnace';
+    const isBlockItemHeld =
+      Boolean(heldLower) &&
+      (isWorkstationHeld ||
+        Boolean((bot as any).registry?.blocksByName?.[heldLower]) ||
+        (SEMANTIC_BLOCK_VOCAB[heldLower] !== undefined && SEMANTIC_BLOCK_VOCAB[heldLower] > 0) ||
+        /_(log|stem|wood|planks|bricks|stone|stairs|slab|wall|fence|door|ore|leaves|wool|glass|terracotta)$|^(cobblestone|stone|dirt|sand|gravel|netherrack|obsidian|torch|lantern|chest|barrel|bed)$/.test(
+          heldLower
+        ));
+    v[20] = isWorkstationHeld ? 1.0 : isBlockItemHeld ? 0.5 : 0.0;
+    // 21: Attack cooldown ready flag (matches executeMotorActionChunk weapon cooldowns)
     const atkCooldownMs = heldLower.includes('_axe')
       ? 1020
       : heldLower.includes('_sword')

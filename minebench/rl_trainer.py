@@ -128,7 +128,7 @@ def is_valid_tool_for_task(task_id: str, prompt: str, tool_name: str) -> bool:
     if t == "equip_armor_or_item":
         if tid.startswith("omni_food_") or tid.startswith("omni_mob_") or tid.startswith("omni_craft_"):
             return False
-        if not (tid.startswith("omni_equip_") or "equip" in p or "armor" in p or "shield" in p or "wear" in p):
+        if not (tid.startswith(("omni_equip_", "lockstep_surv_")) or "equip" in p or "armor" in p or "shield" in p or "wear" in p):
             return False
 
     # Prevent explore_or_dig_for_ores pollution onto food, mob, shears, lead, or path tasks

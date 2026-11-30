@@ -320,6 +320,12 @@ public class LockstepBotActor extends ServerPlayer {
                     main.finishUsingItem(this.level(), this);
                     this.eatTicks = 0;
                 }
+            } else if (main.getItem() instanceof BlockItem blockItem && this.placeCooldown == 0 && getCrosshairBlockSemanticId() > 0) {
+                if (this.isUsingItem()) {
+                    this.stopUsingItem();
+                }
+                tryPlaceBlock(blockItem, main);
+                this.eatTicks = 0;
             } else if (off.getItem() instanceof ShieldItem) {
                 if (!this.isUsingItem()) {
                     this.startUsingItem(InteractionHand.OFF_HAND);
@@ -479,6 +485,24 @@ public class LockstepBotActor extends ServerPlayer {
         return this.miningPos != null && this.miningProgress > 0.0f;
     }
 
+    public float getHeldBlockItemType01() {
+        ItemStack main = this.getMainHandItem();
+        if (main.isEmpty() || !(main.getItem() instanceof BlockItem)) {
+            return 0.0f;
+        }
+        String n = BuiltInRegistries.ITEM.getKey(main.getItem()).getPath().toLowerCase(Locale.ROOT);
+        if ("crafting_table".equals(n) || "furnace".equals(n) || "smoker".equals(n) || "blast_furnace".equals(n)) {
+            return 1.0f;
+        }
+        return 0.5f;
+    }
+
+    public String getHeldItemName() {
+        ItemStack main = this.getMainHandItem();
+        if (main.isEmpty()) return "none";
+        return BuiltInRegistries.ITEM.getKey(main.getItem()).getPath().toLowerCase(Locale.ROOT);
+    }
+
     public int getCrosshairBlockSemanticId() {
         Vec3 eye = this.getEyePosition();
         Vec3 end = eye.add(this.getLookAngle().scale(4.5));
@@ -522,6 +546,12 @@ public class LockstepBotActor extends ServerPlayer {
         if ("equip_best".equals(toolName)) {
             return equipBestGear();
         }
+        if ("equip_armor_or_item".equals(toolName)) {
+            if (!target.isEmpty() && !"best".equals(target) && !"armor".equals(target) && !"gear".equals(target)) {
+                return equipSpecificItemToHand(target);
+            }
+            return equipBestGear();
+        }
         if ("craft_item".equals(toolName)) {
             return craftExactItem(target);
         }
@@ -529,6 +559,34 @@ public class LockstepBotActor extends ServerPlayer {
             return smeltExactItem(target);
         }
         return "UNKNOWN_TOOL:" + toolName;
+    }
+
+    private String equipSpecificItemToHand(String targetItem) {
+        for (int slot = 0; slot < 36; slot++) {
+            ItemStack st = this.getInventory().getItem(slot);
+            if (st.isEmpty()) continue;
+            String itemName = BuiltInRegistries.ITEM.getKey(st.getItem()).getPath().toLowerCase(Locale.ROOT);
+            if (itemName.equals(targetItem)) {
+                if (st.getItem() instanceof ArmorItem arm) {
+                    EquipmentSlot es = arm.getEquipmentSlot();
+                    ItemStack prevArmor = this.getItemBySlot(es);
+                    ItemStack newArmor = this.getInventory().removeItem(slot, 1);
+                    if (!prevArmor.isEmpty()) this.getInventory().add(prevArmor.copy());
+                    this.setItemSlot(es, newArmor);
+                    syncEquipmentAttributes();
+                    return "EQUIPPED:" + itemName;
+                }
+                if (slot != 0) {
+                    ItemStack prev0 = this.getInventory().getItem(0).copy();
+                    this.getInventory().setItem(0, st.copy());
+                    this.getInventory().setItem(slot, prev0);
+                }
+                this.getInventory().selected = 0;
+                syncEquipmentAttributes();
+                return "EQUIPPED:" + itemName;
+            }
+        }
+        return "MISSING_ITEM:" + targetItem;
     }
 
     private String craftExactItem(String targetItem) {
@@ -666,18 +724,22 @@ public class LockstepBotActor extends ServerPlayer {
             }
         }
 
+        boolean equippedAny = false;
         int chosenMain = bestWeaponSlot >= 0 ? bestWeaponSlot : bestPickSlot;
         if (chosenMain >= 0 && chosenMain != 0) {
             ItemStack prev0 = this.getInventory().getItem(0).copy();
             this.getInventory().setItem(0, this.getInventory().getItem(chosenMain).copy());
             this.getInventory().setItem(chosenMain, prev0);
             this.getInventory().selected = 0;
-        } else if (chosenMain == 0) {
+            equippedAny = true;
+        } else if (chosenMain == 0 && this.getInventory().selected != 0) {
             this.getInventory().selected = 0;
+            equippedAny = true;
         }
         if (shieldSlot >= 0 && this.getOffhandItem().isEmpty()) {
             ItemStack sh = this.getInventory().removeItem(shieldSlot, 1);
             this.setItemSlot(EquipmentSlot.OFFHAND, sh);
+            equippedAny = true;
         }
         for (var entry : bestArmorSlot.entrySet()) {
             EquipmentSlot es = entry.getKey();
@@ -688,9 +750,10 @@ public class LockstepBotActor extends ServerPlayer {
                 ItemStack newArmor = this.getInventory().removeItem(src, 1);
                 if (!curArmor.isEmpty()) this.getInventory().add(curArmor.copy());
                 this.setItemSlot(es, newArmor);
+                equippedAny = true;
             }
         }
         syncEquipmentAttributes();
-        return "EQUIPPED";
+        return equippedAny ? "EQUIPPED" : "NOTHING_TO_EQUIP";
     }
 }

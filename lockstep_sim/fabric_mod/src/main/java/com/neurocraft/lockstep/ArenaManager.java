@@ -43,6 +43,7 @@ public class ArenaManager {
         public int chunksElapsed = 0;
         public int maxChunks = 35;
         public double prevGoalDist = 0.0;
+        public int prevBridgeCount = 0;
         public double totalMobHpStart = 0.0;
         public double episodeDamageDealt = 0.0;
         public double episodeDamageTaken = 0.0;
@@ -138,6 +139,7 @@ public class ArenaManager {
         s.done = false;
         s.passed = false;
         s.goalPos = null;
+        s.prevBridgeCount = 0;
         s.totalMobHpStart = 0.0;
         s.episodeDamageDealt = 0.0;
         s.episodeDamageTaken = 0.0;
@@ -328,6 +330,21 @@ public class ArenaManager {
         s.goalPos = new Vec3(ox + 0.5, oy + 4.0, oz + 9.5);
     }
 
+    private int countGapBridgeBlocks(ArenaSlot s) {
+        int ox = s.originX, oy = s.originY, oz = s.originZ;
+        BlockPos.MutableBlockPos mp = new BlockPos.MutableBlockPos();
+        int count = 0;
+        for (int z = oz + 2; z <= oz + 7; z++) {
+            for (int x = ox - 2; x <= ox + 2; x++) {
+                mp.set(x, oy + 3, z);
+                if (!level.getBlockState(mp).isAir()) {
+                    count++;
+                }
+            }
+        }
+        return count;
+    }
+
     /**
      * Computes dense chunk-level physics reward + terminal state after an 8-tick chunk.
      */
@@ -352,7 +369,12 @@ public class ArenaManager {
                 double progress = s.prevGoalDist - dist;
                 s.prevGoalDist = dist;
                 reward += Math.max(-0.5, Math.min(1.5, progress * 0.45));
-                reward += s.bot.chunkBlocksPlaced * 0.35;
+                if ("agility_ravine_bridge".equals(s.arenaType)) {
+                    int bCnt = countGapBridgeBlocks(s);
+                    int bDelta = Math.max(0, bCnt - s.prevBridgeCount);
+                    s.prevBridgeCount = bCnt;
+                    reward += bDelta * 0.45;
+                }
                 if (dist <= 2.2) {
                     s.done = true;
                     s.passed = true;

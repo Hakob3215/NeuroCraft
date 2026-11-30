@@ -6246,6 +6246,40 @@ test('92. Mining hold grace, symmetric proprio24[18..23] parity, weed filter, an
   assert.ok(survPy.includes('_compute_survival_affordances') && survPy.includes('gamma: float = 0.99') && survPy.includes('gold_ratio: float = 0.30'), 'train_lockstep_survival must ground affordances and use survival gamma/replay/KL');
 });
 
+test('93. BlockItem shield priority parity, bridge deck reward, native CognitiveDecision LiveSurvivalSLM & loss_tool gating', async () => {
+  const rootDir = path.resolve(__dirname, '..', '..');
+  const modDir = path.join(rootDir, 'lockstep_sim', 'fabric_mod', 'src', 'main', 'java', 'com', 'neurocraft', 'lockstep');
+
+  const actorSrc = fs.readFileSync(path.join(modDir, 'LockstepBotActor.java'), 'utf8');
+  const shieldIdx = actorSrc.indexOf('off.getItem() instanceof ShieldItem');
+  const placeFirstIdx = actorSrc.indexOf('main.getItem() instanceof BlockItem blockItem && this.placeCooldown == 0 && getCrosshairBlockSemanticId() > 0');
+  assert.ok(placeFirstIdx > 0 && placeFirstIdx < shieldIdx, 'LockstepBotActor must allow BlockItem placement when targeting a block face before raising offhand Shield');
+  assert.ok(actorSrc.includes('equip_armor_or_item') && actorSrc.includes('equipSpecificItemToHand'), 'LockstepBotActor must support equip_armor_or_item hotbar selection');
+
+  const arenaSrc = fs.readFileSync(path.join(modDir, 'ArenaManager.java'), 'utf8');
+  assert.ok(arenaSrc.includes('countGapBridgeBlocks') && !arenaSrc.includes('chunkBlocksPlaced * 0.35'), 'ArenaManager must reward bridge gap extension instead of start-ledge block stacking');
+
+  const { VLACompanionClient } = require('../system2/vlaClient');
+  const vla = new VLACompanionClient('http://127.0.0.1:8765');
+  const mkBot = (heldName: string) => ({
+    health: 20, food: 20,
+    entity: { position: new (require('vec3').Vec3)(0, 64, 0), velocity: new (require('vec3').Vec3)(0, 0, 0), yaw: 0, pitch: 0, onGround: true },
+    heldItem: { name: heldName }, inventory: { items: () => [] }, entities: {}
+  } as any);
+  assert.equal(vla.extractProprioception(mkBot('crafting_table'))[20], 1.0, 'crafting_table should set proprio24[20]=1.0');
+  assert.equal(vla.extractProprioception(mkBot('cobblestone'))[20], 0.5, 'cobblestone BlockItem should set proprio24[20]=0.5');
+  assert.equal(vla.extractProprioception(mkBot('iron_sword'))[20], 0.0, 'iron_sword should set proprio24[20]=0.0');
+
+  const motorPy = fs.readFileSync(path.join(rootDir, 'neural_lab', 'train_lockstep_motor.py'), 'utf8');
+  assert.ok(motorPy.includes('_half_chunk_bernoulli') && motorPy.includes('loss_tool') && motorPy.includes('buf_gate'), 'train_lockstep_motor must keep half-chunk coherent sneak/use_item and tool head loss');
+
+  const survPy = fs.readFileSync(path.join(rootDir, 'neural_lab', 'train_lockstep_survival.py'), 'utf8');
+  assert.ok(survPy.includes('_append_verified_slm_trajectory') && survPy.includes('GRPO_DATASET_PATH') && survPy.includes('"toolCall"'), 'train_lockstep_survival must emit native toolCall schema and log GRPO successes');
+
+  const rlPy = fs.readFileSync(path.join(rootDir, 'minebench', 'rl_trainer.py'), 'utf8');
+  assert.ok(rlPy.includes('lockstep_surv_'), 'rl_trainer must preserve lockstep_survival equip_armor_or_item records');
+});
+
 
 
 

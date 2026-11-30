@@ -299,7 +299,18 @@ public class SurvivalManager {
         summary.addProperty("chunks_elapsed", s.chunksElapsed);
         summary.addProperty("chunks_since_progress", s.chunksSinceProgress);
         summary.addProperty("blocks_mined", s.episodeBlocksMined);
+        summary.addProperty("last_blocks_placed", s.bot.chunkBlocksPlaced);
+        summary.addProperty("held_item", s.bot.getHeldItemName());
         summary.addProperty("last_discovery", s.lastDiscovery);
+
+        JsonArray hotbarArr = new JsonArray(9);
+        for (int slot = 0; slot < 9; slot++) {
+            ItemStack hst = s.bot.getInventory().getItem(slot);
+            if (!hst.isEmpty()) {
+                hotbarArr.add(BuiltInRegistries.ITEM.getKey(hst.getItem()).getPath().toLowerCase(Locale.ROOT) + ":" + hst.getCount());
+            }
+        }
+        summary.add("hotbar", hotbarArr);
 
         Map<String, Integer> invCounts = new LinkedHashMap<>();
         for (int slot = 0; slot < s.bot.getInventory().getContainerSize(); slot++) {

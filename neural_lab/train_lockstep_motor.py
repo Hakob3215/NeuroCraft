@@ -334,17 +334,25 @@ def sample_motor_actions(
         aim_act[:, :, 0] = aim_act[:, :, 0].clamp(-180.0, 180.0)
         aim_act[:, :, 1] = aim_act[:, :, 1].clamp(-90.0, 90.0)
         move_act = (move_mu + torch.randn_like(move_mu) * move_std.view(1, 1, 2)).clamp(-1.0, 1.0)
-        disc_act = torch.distributions.Bernoulli(logits=disc_logits).sample()
+        disc_probs = torch.sigmoid(disc_logits)
         if correlated_explore and CHUNK_SIZE > 1:
-            ext_probs = torch.sigmoid(ext_logits)
             half = max(1, CHUNK_SIZE // 2)
-            u0 = torch.rand((ext_probs.shape[0], 1), device=ext_probs.device).expand(-1, half)
-            u1 = torch.rand((ext_probs.shape[0], 1), device=ext_probs.device).expand(-1, CHUNK_SIZE - half)
-            u_dig = torch.cat([u0, u1], dim=1)
-            dig_act = (u_dig < ext_probs[:, :, 0]).float()
+            # Half-chunk coherent copula holds for sustained skills: sneak (2) and shield/place use_item (4)
+            def _half_chunk_bernoulli(probs_2d: torch.Tensor) -> torch.Tensor:
+                u0 = torch.rand((probs_2d.shape[0], 1), device=probs_2d.device).expand(-1, half)
+                u1 = torch.rand((probs_2d.shape[0], 1), device=probs_2d.device).expand(-1, CHUNK_SIZE - half)
+                return (torch.cat([u0, u1], dim=1) < probs_2d).float()
+
+            disc_act = torch.distributions.Bernoulli(probs=disc_probs).sample()
+            disc_act[:, :, 2] = _half_chunk_bernoulli(disc_probs[:, :, 2])  # sneak (bridge edge-clamp)
+            disc_act[:, :, 4] = _half_chunk_bernoulli(disc_probs[:, :, 4])  # use_item (5+ tick shield & place)
+
+            ext_probs = torch.sigmoid(ext_logits)
+            dig_act = _half_chunk_bernoulli(ext_probs[:, :, 0])
             drop_act = torch.distributions.Bernoulli(probs=ext_probs[:, :, 1]).sample()
             ext_act = torch.stack([dig_act, drop_act], dim=-1)
         else:
+            disc_act = torch.distributions.Bernoulli(probs=disc_probs).sample()
             ext_act = torch.distributions.Bernoulli(logits=ext_logits).sample()
         old_logp, _, old_val = model.evaluate_action_chunk(out, aim_act, move_act, disc_act, ext_act)
     return aim_act, move_act, disc_act, ext_act, old_logp, old_val, out
@@ -381,6 +389,7 @@ def run_ppo_rollout_update(
     adv_std_floor: float = 0.10,
     kl_anchor_model: Optional[MinecraftActionHead] = None,
     kl_anchor_weight: float = 0.0,
+    buf_gate: Optional[List[torch.Tensor]] = None,
 ) -> Dict[str, float]:
     """Computes bootstrapped GAE returns/advantages and runs Clipped PPO updates."""
     T = len(buf_rew)
@@ -433,7 +442,11 @@ def run_ppo_rollout_update(
     f_disc = torch.cat(buf_disc, dim=0)
     f_ext = torch.cat(buf_ext, dim=0)
     f_tool = torch.cat(buf_tool, dim=0)
-    f_gate = torch.zeros_like(f_tool, dtype=torch.float32)
+    if buf_gate is not None:
+        f_gate = torch.cat(buf_gate, dim=0).float()
+    else:
+        none_idx = TOOL_TO_IDX.get("none", -1)
+        f_gate = (f_tool != none_idx).float()
     f_val_tgt = ret_flat
     f_w = torch.ones_like(f_val_tgt)
     f_is_gold = torch.zeros_like(f_val_tgt)
@@ -523,8 +536,15 @@ def run_ppo_rollout_update(
                 )
                 loss_policy_kl = kl_anchor_weight * (kl_aim + kl_mov + kl_dsc)
 
+            loss_tool = torch.tensor(0.0, device=device)
+            tool_sup_m = gold_m | (fresh_m & ((b_adv > 0.0) | (b_gate > 0.5)))
+            if tool_sup_m.any():
+                l_t = F.cross_entropy(out["tool_logits"][tool_sup_m].float(), b_tool[tool_sup_m]) * 0.20
+                l_g = F.binary_cross_entropy_with_logits(out["tool_gate_logit"][tool_sup_m].float(), b_gate[tool_sup_m].float()) * 0.15
+                loss_tool = l_t + l_g
+
             loss_ent = -0.0001 * ent.mean()
-            total_loss = 1.0 * loss_ppo + loss_kl + loss_anchor + loss_policy_kl + loss_val + loss_ent
+            total_loss = 1.0 * loss_ppo + loss_kl + loss_anchor + loss_policy_kl + loss_tool + loss_val + loss_ent
             if not torch.isfinite(total_loss):
                 continue
             total_loss.backward()
