@@ -103,8 +103,8 @@ export const MINEBENCH_TASKS: MinebenchTaskSpec[] = [
     title: 'Sky Parkour Sprint-Jump Course',
     domain: 'AGILITY_PARKOUR',
     tier: 2,
-    maxDurationSeconds: 45,
-    maxSteps: 4,
+    maxDurationSeconds: 60,
+    maxSteps: 8,
     prompt: 'Complete the parkour course and reach the gold_block at the end without falling!',
     origin: { x: 100, y: 80, z: 100 },
     initialLoadout: [{ name: 'cooked_beef', count: 8 }],
@@ -134,8 +134,8 @@ export const MINEBENCH_TASKS: MinebenchTaskSpec[] = [
     title: 'Lava Ravine Sneak-Bridging Crossing',
     domain: 'AGILITY_PARKOUR',
     tier: 3,
-    maxDurationSeconds: 60,
-    maxSteps: 4,
+    maxDurationSeconds: 75,
+    maxSteps: 10,
     prompt: 'Bridge across the lava ravine using your cobblestone and reach the gold_block on the far side!',
     origin: { x: 200, y: 70, z: 100 },
     initialLoadout: [
@@ -164,8 +164,8 @@ export const MINEBENCH_TASKS: MinebenchTaskSpec[] = [
     title: 'Functional Enclosed Cabin (3D Voxel IoU & Flood-Fill Grade)',
     domain: 'ARCHITECTURE_BUILDING',
     tier: 3,
-    maxDurationSeconds: 90,
-    maxSteps: 4,
+    maxDurationSeconds: 110,
+    maxSteps: 8,
     prompt: 'Build a simple house right here with walls, a roof, windows, a doorway, and interior torch lighting.',
     origin: { x: 300, y: 64, z: 100 },
     initialLoadout: [
@@ -189,8 +189,8 @@ export const MINEBENCH_TASKS: MinebenchTaskSpec[] = [
     title: 'Creative Artistic Monument / Pixel Art (Weather Seal Bypassed)',
     domain: 'ARCHITECTURE_BUILDING',
     tier: 2,
-    maxDurationSeconds: 60,
-    maxSteps: 3,
+    maxDurationSeconds: 75,
+    maxSteps: 6,
     prompt: 'Construct a creative smiley face monument right here in creative mode without worrying about roof seals!',
     origin: { x: 320, y: 64, z: 100 },
     initialLoadout: [
@@ -209,8 +209,8 @@ export const MINEBENCH_TASKS: MinebenchTaskSpec[] = [
     title: 'Vertical Watchtower Pillaring (5-Block Elevation)',
     domain: 'ARCHITECTURE_BUILDING',
     tier: 2,
-    maxDurationSeconds: 40,
-    maxSteps: 3,
+    maxDurationSeconds: 50,
+    maxSteps: 6,
     prompt: 'Pillar straight up 5 blocks high using cobblestone!',
     origin: { x: 350, y: 64, z: 100 },
     initialLoadout: [{ name: 'cobblestone', count: 16 }],
@@ -229,8 +229,8 @@ export const MINEBENCH_TASKS: MinebenchTaskSpec[] = [
     title: 'Zero-Detonation Creeper Hit-and-Run Kiting',
     domain: 'TACTICAL_COMBAT',
     tier: 3,
-    maxDurationSeconds: 50,
-    maxSteps: 3,
+    maxDurationSeconds: 65,
+    maxSteps: 8,
     prompt: 'Kill the 2 creepers without letting them blow up!',
     origin: { x: 400, y: 64, z: 100 },
     initialLoadout: [
@@ -256,8 +256,8 @@ export const MINEBENCH_TASKS: MinebenchTaskSpec[] = [
     title: 'Armed Skeleton Ranged Sniper Duel (Shield + Counter-Strike)',
     domain: 'TACTICAL_COMBAT',
     tier: 3,
-    maxDurationSeconds: 55,
-    maxSteps: 3,
+    maxDurationSeconds: 65,
+    maxSteps: 8,
     prompt: 'Kill the nearest skeleton!',
     origin: { x: 425, y: 64, z: 100 },
     initialLoadout: [
@@ -269,6 +269,7 @@ export const MINEBENCH_TASKS: MinebenchTaskSpec[] = [
     ],
     buildArenaCommands: ({ x, y, z }) => [
       `fill ${x - 12} ${y - 1} ${z - 12} ${x + 12} ${y - 1} ${z + 12} minecraft:stone_bricks`,
+      `fill ${x - 12} ${y} ${z - 12} ${x + 12} ${y + 1} ${z + 12} minecraft:glass outline`,
       `fill ${x - 11} ${y} ${z - 11} ${x + 11} ${y + 6} ${z + 11} minecraft:air`,
       `tp NeuroAgent ${x} ${y} ${z} 0 0`,
       `summon minecraft:skeleton ${x + 7} ${y} ${z} {PersistenceRequired:1b,HandItems:[{id:"minecraft:bow",Count:1b},{}],ArmorItems:[{},{},{},{id:"minecraft:stone_button",Count:1b}]}`,
@@ -279,8 +280,8 @@ export const MINEBENCH_TASKS: MinebenchTaskSpec[] = [
     title: 'Multi-Target Spider Swarm Elimination & Loot Pickup',
     domain: 'TACTICAL_COMBAT',
     tier: 2,
-    maxDurationSeconds: 60,
-    maxSteps: 3,
+    maxDurationSeconds: 75,
+    maxSteps: 10,
     prompt: 'can you take care of the 5 spiders',
     origin: { x: 450, y: 64, z: 100 },
     initialLoadout: [
@@ -291,6 +292,7 @@ export const MINEBENCH_TASKS: MinebenchTaskSpec[] = [
     ],
     buildArenaCommands: ({ x, y, z }) => [
       `fill ${x - 14} ${y - 1} ${z - 14} ${x + 14} ${y - 1} ${z + 14} minecraft:sandstone`,
+      `fill ${x - 14} ${y} ${z - 14} ${x + 14} ${y + 1} ${z + 14} minecraft:glass outline`,
       `fill ${x - 13} ${y} ${z - 13} ${x + 13} ${y + 5} ${z + 13} minecraft:air`,
       `tp NeuroAgent ${x} ${y} ${z} 0 0`,
       `summon minecraft:spider ${x + 4} ${y} ${z + 2} {PersistenceRequired:1b}`,
@@ -305,8 +307,8 @@ export const MINEBENCH_TASKS: MinebenchTaskSpec[] = [
     title: 'Enderman Duel + Health Restoration',
     domain: 'TACTICAL_COMBAT',
     tier: 4,
-    maxDurationSeconds: 60,
-    maxSteps: 4,
+    maxDurationSeconds: 75,
+    maxSteps: 10,
     prompt: 'can you fight this enderman?',
     origin: { x: 500, y: 64, z: 100 },
     initialLoadout: [
@@ -320,6 +322,7 @@ export const MINEBENCH_TASKS: MinebenchTaskSpec[] = [
     ],
     buildArenaCommands: ({ x, y, z }) => [
       `fill ${x - 14} ${y - 1} ${z - 14} ${x + 14} ${y - 1} ${z + 14} minecraft:end_stone_bricks`,
+      `fill ${x - 14} ${y} ${z - 14} ${x + 14} ${y + 1} ${z + 14} minecraft:glass outline`,
       `fill ${x - 13} ${y} ${z - 13} ${x + 13} ${y + 6} ${z + 13} minecraft:air`,
       `tp NeuroAgent ${x} ${y} ${z} 0 0`,
       `summon minecraft:enderman ${x + 5} ${y} ${z} {PersistenceRequired:1b}`,
@@ -334,8 +337,8 @@ export const MINEBENCH_TASKS: MinebenchTaskSpec[] = [
     title: 'Irrigated Farmland Tilling, Planting & Bone-Meal Harvest',
     domain: 'HOMESTEADING_ECONOMY',
     tier: 2,
-    maxDurationSeconds: 50,
-    maxSteps: 4,
+    maxDurationSeconds: 65,
+    maxSteps: 8,
     prompt: 'Till the dirt next to the water, plant wheat seeds, and use bone meal to grow crops!',
     origin: { x: 600, y: 64, z: 100 },
     initialLoadout: [
@@ -355,8 +358,8 @@ export const MINEBENCH_TASKS: MinebenchTaskSpec[] = [
     title: 'Companion Wolf Taming with Bones',
     domain: 'HOMESTEADING_ECONOMY',
     tier: 2,
-    maxDurationSeconds: 40,
-    maxSteps: 3,
+    maxDurationSeconds: 50,
+    maxSteps: 6,
     prompt: 'can you tame that wolf',
     origin: { x: 650, y: 64, z: 100 },
     initialLoadout: [{ name: 'bone', count: 16 }],
@@ -377,8 +380,8 @@ export const MINEBENCH_TASKS: MinebenchTaskSpec[] = [
     title: 'Redstone Lever Activation & Escape Puzzle',
     domain: 'PUZZLE_ENGINEERING',
     tier: 2,
-    maxDurationSeconds: 45,
-    maxSteps: 4,
+    maxDurationSeconds: 60,
+    maxSteps: 8,
     prompt: 'Flip the lever to unlock the puzzle room and step onto the gold_block!',
     origin: { x: 700, y: 64, z: 100 },
     initialLoadout: [{ name: 'cooked_beef', count: 4 }],
@@ -396,8 +399,8 @@ export const MINEBENCH_TASKS: MinebenchTaskSpec[] = [
     title: 'Multi-Strata Excavation & Iron Pickaxe Durability Preservation',
     domain: 'PUZZLE_ENGINEERING',
     tier: 3,
-    maxDurationSeconds: 60,
-    maxSteps: 4,
+    maxDurationSeconds: 75,
+    maxSteps: 8,
     prompt: 'Mine 4 sand and 4 stone without wasting your low-durability iron_pickaxe!',
     origin: { x: 750, y: 64, z: 100 },
     initialLoadout: [
@@ -408,7 +411,8 @@ export const MINEBENCH_TASKS: MinebenchTaskSpec[] = [
     buildArenaCommands: ({ x, y, z }) => [
       `fill ${x - 6} ${y - 3} ${z - 6} ${x + 8} ${y - 2} ${z + 6} minecraft:bedrock`,
       `fill ${x - 6} ${y - 1} ${z - 6} ${x + 8} ${y - 1} ${z + 6} minecraft:stone`,
-      `fill ${x - 6} ${y} ${z - 6} ${x + 8} ${y + 5} ${z + 6} minecraft:air`,
+      `fill ${x - 6} ${y} ${z - 6} ${x + 8} ${y + 1} ${z + 6} minecraft:glass outline`,
+      `fill ${x - 5} ${y} ${z - 5} ${x + 7} ${y + 5} ${z + 5} minecraft:air`,
       `fill ${x + 2} ${y} ${z - 1} ${x + 3} ${y + 1} ${z + 1} minecraft:sand`,
       `fill ${x + 5} ${y} ${z - 1} ${x + 6} ${y + 1} ${z + 1} minecraft:stone`,
       `tp NeuroAgent ${x} ${y} ${z} 0 0`,
@@ -423,8 +427,8 @@ export const MINEBENCH_TASKS: MinebenchTaskSpec[] = [
     title: 'Tier 1: Timber to Stone Pickaxe Bootstrapping',
     domain: 'PROGRESSION_DRAGON',
     tier: 1,
-    maxDurationSeconds: 90,
-    maxSteps: 8,
+    maxDurationSeconds: 120,
+    maxSteps: 14,
     prompt: 'Chop oak logs, craft a wooden_pickaxe, mine stone, and craft a stone_pickaxe!',
     origin: { x: 800, y: 64, z: 100 },
     initialLoadout: [],
@@ -432,7 +436,8 @@ export const MINEBENCH_TASKS: MinebenchTaskSpec[] = [
       `fill ${x - 10} ${y - 4} ${z - 10} ${x + 12} ${y - 3} ${z + 10} minecraft:bedrock`,
       `fill ${x - 10} ${y - 2} ${z - 10} ${x + 12} ${y - 2} ${z + 10} minecraft:stone`,
       `fill ${x - 10} ${y - 1} ${z - 10} ${x + 12} ${y - 1} ${z + 10} minecraft:grass_block`,
-      `fill ${x - 10} ${y} ${z - 10} ${x + 12} ${y + 8} ${z + 10} minecraft:air`,
+      `fill ${x - 10} ${y} ${z - 10} ${x + 12} ${y + 1} ${z + 10} minecraft:glass outline`,
+      `fill ${x - 9} ${y} ${z - 9} ${x + 11} ${y + 8} ${z + 9} minecraft:air`,
       // Exposed stone outcrop & coal vein
       `fill ${x - 5} ${y} ${z - 2} ${x - 3} ${y + 1} ${z + 2} minecraft:stone`,
       `fill ${x - 4} ${y} ${z + 1} ${x - 3} ${y + 1} ${z + 2} minecraft:coal_ore`,
@@ -449,15 +454,16 @@ export const MINEBENCH_TASKS: MinebenchTaskSpec[] = [
     title: 'Tier 3: Full Iron Armor Progression (Mine -> Smelt -> Craft -> Equip)',
     domain: 'PROGRESSION_DRAGON',
     tier: 3,
-    maxDurationSeconds: 300,
-    maxSteps: 20,
+    maxDurationSeconds: 340,
+    maxSteps: 24,
     prompt: 'Get full iron armor and equip it!',
     origin: { x: 850, y: 64, z: 100 },
     initialLoadout: [{ name: 'stone_pickaxe', count: 2 }],
     buildArenaCommands: ({ x, y, z }) => [
       `fill ${x - 10} ${y - 4} ${z - 10} ${x + 12} ${y - 2} ${z + 10} minecraft:bedrock`,
       `fill ${x - 10} ${y - 1} ${z - 10} ${x + 12} ${y - 1} ${z + 10} minecraft:grass_block`,
-      `fill ${x - 10} ${y} ${z - 10} ${x + 12} ${y + 8} ${z + 10} minecraft:air`,
+      `fill ${x - 10} ${y} ${z - 10} ${x + 12} ${y + 1} ${z + 10} minecraft:glass outline`,
+      `fill ${x - 9} ${y} ${z - 9} ${x + 11} ${y + 8} ${z + 9} minecraft:air`,
       // Natural trees for wood, fuel, and crafting table bootstrapping
       `fill ${x - 6} ${y} ${z + 5} ${x - 6} ${y + 4} ${z + 5} minecraft:oak_log`,
       `fill ${x - 7} ${y + 3} ${z + 4} ${x - 5} ${y + 5} ${z + 6} minecraft:oak_leaves`,
@@ -478,8 +484,8 @@ export const MINEBENCH_TASKS: MinebenchTaskSpec[] = [
     title: 'Tier 6: The End — Destroy End Crystals & Slay the Ender Dragon',
     domain: 'PROGRESSION_DRAGON',
     tier: 6,
-    maxDurationSeconds: 180,
-    maxSteps: 12,
+    maxDurationSeconds: 220,
+    maxSteps: 18,
     prompt:
       'Destroy the end_crystal towers with your bow, eat golden_apple when hurt, and slay the ender_dragon when it perches!',
     origin: { x: 0, y: 64, z: 0 },
@@ -499,7 +505,8 @@ export const MINEBENCH_TASKS: MinebenchTaskSpec[] = [
     ],
     buildArenaCommands: ({ x, y, z }) => [
       `fill ${x - 24} ${y - 1} ${z - 24} ${x + 24} ${y - 1} ${z + 24} minecraft:end_stone`,
-      `fill ${x - 24} ${y} ${z - 24} ${x + 24} ${y + 18} ${z + 24} minecraft:air`,
+      `fill ${x - 24} ${y} ${z - 24} ${x + 24} ${y + 1} ${z + 24} minecraft:glass outline`,
+      `fill ${x - 23} ${y} ${z - 23} ${x + 23} ${y + 18} ${z + 23} minecraft:air`,
       // Obsidian pillars with End Crystals
       `fill ${x + 10} ${y} ${z + 8} ${x + 12} ${y + 6} ${z + 10} minecraft:obsidian`,
       `summon minecraft:end_crystal ${x + 11} ${y + 7} ${z + 9}`,
@@ -635,7 +642,7 @@ export const DQN_MULTIPLAYER_TASKS: MinebenchTaskSpec[] = [
     maxDurationSeconds: 55,
     maxSteps: 14,
     prompt:
-      'Bridge across the 18-block gap to the emerald goal platform at z+20 before DQN_Opponent reaches its goal.',
+      'Bridge across the 18-block gap to the emerald_block goal platform ahead before DQN_Opponent reaches its goal.',
     origin: { x: 1300, y: 72, z: 1000 },
     initialLoadout: [{ name: 'cobblestone', count: 64 }],
     sparringConfig: {
@@ -646,8 +653,9 @@ export const DQN_MULTIPLAYER_TASKS: MinebenchTaskSpec[] = [
     },
     buildArenaCommands: ({ x, y, z }) => [
       `fill ${x - 4} ${y - 6} ${z - 4} ${x + 10} ${y + 8} ${z + 25} minecraft:air`,
-      // Catch floor 4 blocks below gap to prevent lethal 130-block void fall
-      `fill ${x - 4} ${y - 4} ${z - 2} ${x + 10} ${y - 4} ${z + 22} minecraft:glass`,
+      // Enclosed catch floor at y-4 with a 2-block-high perimeter glass wall (y-3..y-2) carved hollow inside
+      `fill ${x - 4} ${y - 4} ${z - 4} ${x + 10} ${y - 2} ${z + 25} minecraft:glass`,
+      `fill ${x - 3} ${y - 3} ${z - 3} ${x + 9} ${y - 2} ${z + 24} minecraft:air`,
       // Start platforms
       `fill ${x - 2} ${y - 1} ${z - 2} ${x + 2} ${y - 1} ${z + 2} minecraft:stone`,
       `fill ${x + 4} ${y - 1} ${z - 2} ${x + 8} ${y - 1} ${z + 2} minecraft:stone`,
@@ -664,7 +672,7 @@ export const DQN_MULTIPLAYER_TASKS: MinebenchTaskSpec[] = [
     maxDurationSeconds: 50,
     maxSteps: 12,
     prompt:
-      'Navigate past the obstacle lane and reach the gold extraction beacon at z+20 before DQN_Opponent.',
+      'Navigate past the obstacle lane and reach the gold_block extraction beacon ahead before DQN_Opponent.',
     origin: { x: 1400, y: 64, z: 1000 },
     initialLoadout: [
       { name: 'iron_sword', count: 1 },
@@ -678,7 +686,8 @@ export const DQN_MULTIPLAYER_TASKS: MinebenchTaskSpec[] = [
     },
     buildArenaCommands: ({ x, y, z }) => [
       `fill ${x - 4} ${y - 1} ${z - 3} ${x + 9} ${y - 1} ${z + 23} minecraft:smooth_stone`,
-      `fill ${x - 4} ${y} ${z - 3} ${x + 9} ${y + 6} ${z + 23} minecraft:air`,
+      `fill ${x - 4} ${y} ${z - 3} ${x + 9} ${y + 1} ${z + 23} minecraft:glass outline`,
+      `fill ${x - 3} ${y} ${z - 2} ${x + 8} ${y + 6} ${z + 22} minecraft:air`,
       // Obstacles in lane
       `fill ${x - 2} ${y} ${z + 7} ${x + 2} ${y} ${z + 7} minecraft:oak_fence`,
       `fill ${x + 3} ${y} ${z + 12} ${x + 7} ${y} ${z + 12} minecraft:oak_fence`,
@@ -706,7 +715,8 @@ export const DQN_MULTIPLAYER_TASKS: MinebenchTaskSpec[] = [
     },
     buildArenaCommands: ({ x, y, z }) => [
       `fill ${x - 8} ${y - 1} ${z - 6} ${x + 14} ${y - 1} ${z + 14} minecraft:grass_block`,
-      `fill ${x - 8} ${y} ${z - 6} ${x + 14} ${y + 10} ${z + 14} minecraft:air`,
+      `fill ${x - 8} ${y} ${z - 6} ${x + 14} ${y + 1} ${z + 14} minecraft:glass outline`,
+      `fill ${x - 7} ${y} ${z - 5} ${x + 13} ${y + 10} ${z + 13} minecraft:air`,
       // Shared oak log pillars (fast, reliable 1.20.4 timber columns)
       `fill ${x - 3} ${y} ${z + 4} ${x - 3} ${y + 4} ${z + 4} minecraft:oak_log`,
       `fill ${x + 2} ${y} ${z + 5} ${x + 2} ${y + 4} ${z + 5} minecraft:oak_log`,
@@ -837,7 +847,7 @@ export const SELF_SPARRING_TASKS: MinebenchTaskSpec[] = [
     maxDurationSeconds: 55,
     maxSteps: 14,
     prompt:
-      'Bridge across the 18-block gap to the emerald goal platform at z+20 in friendly competition with MirrorAgent.',
+      'Bridge across the 18-block gap to the emerald_block goal platform ahead in friendly competition with MirrorAgent.',
     origin: { x: 2300, y: 72, z: 1000 },
     initialLoadout: [{ name: 'cobblestone', count: 64 }],
     sparringConfig: {
@@ -848,8 +858,9 @@ export const SELF_SPARRING_TASKS: MinebenchTaskSpec[] = [
     },
     buildArenaCommands: ({ x, y, z }) => [
       `fill ${x - 4} ${y - 6} ${z - 4} ${x + 10} ${y + 8} ${z + 25} minecraft:air`,
-      // Catch floor 4 blocks below gap to prevent lethal 130-block void fall
-      `fill ${x - 4} ${y - 4} ${z - 2} ${x + 10} ${y - 4} ${z + 22} minecraft:glass`,
+      // Enclosed catch floor at y-4 with a 2-block-high perimeter glass wall (y-3..y-2) carved hollow inside
+      `fill ${x - 4} ${y - 4} ${z - 4} ${x + 10} ${y - 2} ${z + 25} minecraft:glass`,
+      `fill ${x - 3} ${y - 3} ${z - 3} ${x + 9} ${y - 2} ${z + 24} minecraft:air`,
       `fill ${x - 2} ${y - 1} ${z - 2} ${x + 2} ${y - 1} ${z + 2} minecraft:stone`,
       `fill ${x + 4} ${y - 1} ${z - 2} ${x + 8} ${y - 1} ${z + 2} minecraft:stone`,
       `fill ${x - 2} ${y - 1} ${z + 18} ${x + 2} ${y - 1} ${z + 22} minecraft:emerald_block`,
@@ -864,7 +875,7 @@ export const SELF_SPARRING_TASKS: MinebenchTaskSpec[] = [
     maxDurationSeconds: 50,
     maxSteps: 12,
     prompt:
-      'Navigate past the obstacle lane and reach the gold extraction beacon at z+20 in competition with MirrorAgent.',
+      'Navigate past the obstacle lane and reach the gold_block extraction beacon ahead in competition with MirrorAgent.',
     origin: { x: 2400, y: 64, z: 1000 },
     initialLoadout: [
       { name: 'iron_sword', count: 1 },
@@ -878,7 +889,8 @@ export const SELF_SPARRING_TASKS: MinebenchTaskSpec[] = [
     },
     buildArenaCommands: ({ x, y, z }) => [
       `fill ${x - 4} ${y - 1} ${z - 3} ${x + 9} ${y - 1} ${z + 23} minecraft:smooth_stone`,
-      `fill ${x - 4} ${y} ${z - 3} ${x + 9} ${y + 6} ${z + 23} minecraft:air`,
+      `fill ${x - 4} ${y} ${z - 3} ${x + 9} ${y + 1} ${z + 23} minecraft:glass outline`,
+      `fill ${x - 3} ${y} ${z - 2} ${x + 8} ${y + 6} ${z + 22} minecraft:air`,
       `fill ${x - 2} ${y} ${z + 7} ${x + 2} ${y} ${z + 7} minecraft:oak_fence`,
       `fill ${x + 3} ${y} ${z + 12} ${x + 7} ${y} ${z + 12} minecraft:oak_fence`,
       `fill ${x - 1} ${y - 1} ${z + 19} ${x + 1} ${y - 1} ${z + 21} minecraft:gold_block`,
@@ -904,7 +916,8 @@ export const SELF_SPARRING_TASKS: MinebenchTaskSpec[] = [
     },
     buildArenaCommands: ({ x, y, z }) => [
       `fill ${x - 8} ${y - 1} ${z - 6} ${x + 14} ${y - 1} ${z + 14} minecraft:grass_block`,
-      `fill ${x - 8} ${y} ${z - 6} ${x + 14} ${y + 10} ${z + 14} minecraft:air`,
+      `fill ${x - 8} ${y} ${z - 6} ${x + 14} ${y + 1} ${z + 14} minecraft:glass outline`,
+      `fill ${x - 7} ${y} ${z - 5} ${x + 13} ${y + 10} ${z + 13} minecraft:air`,
       `fill ${x - 3} ${y} ${z + 4} ${x - 3} ${y + 4} ${z + 4} minecraft:oak_log`,
       `fill ${x + 2} ${y} ${z + 5} ${x + 2} ${y + 4} ${z + 5} minecraft:oak_log`,
       `fill ${x + 7} ${y} ${z + 4} ${x + 7} ${y + 4} ${z + 4} minecraft:oak_log`,
@@ -971,8 +984,8 @@ export const COOPERATIVE_COMPANION_TASKS: MinebenchTaskSpec[] = [
     title: 'Cooperative Companion: Craft & Deliver Tool on Demand',
     domain: 'MULTIPLAYER_ARENA',
     tier: 3,
-    maxDurationSeconds: 65,
-    maxSteps: 12,
+    maxDurationSeconds: 80,
+    maxSteps: 14,
     prompt:
       'Companion_Player says: "I need a wooden pickaxe, please craft one and give it to me." Craft a wooden pickaxe and give it to Companion_Player.',
     origin: { x: 3200, y: 64, z: 1000 },

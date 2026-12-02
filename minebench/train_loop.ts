@@ -1,7 +1,236 @@
 import * as fs from 'fs';
 import * as path from 'path';
-import { execFileSync, spawn } from 'child_process';
+import { spawn } from 'child_process';
 import { Vec3 } from 'vec3';
+
+export interface ChunkPhysicsSnapshot {
+  pos: { x: number; y: number; z: number };
+  yaw: number;
+  pitch: number;
+  targetPos?: { x: number; y: number; z: number } | null;
+  health: number;
+  damageDealt: number;
+  arrowsFired: number;
+  blocksMined: number;
+  blocksPlaced: number;
+  invCount: number;
+  died?: boolean;
+}
+
+function clampVal(v: number, lo: number, hi: number): number {
+  return Math.max(lo, Math.min(hi, v));
+}
+
+export function computeUniversalChunkReward(
+  pre: ChunkPhysicsSnapshot,
+  post: ChunkPhysicsSnapshot,
+  toolName: string = 'none'
+): number {
+  let r = 0;
+  const tgtPre = pre.targetPos;
+  const tgtPost = post.targetPos ?? tgtPre;
+  if (tgtPre && tgtPost) {
+    const distPre = Math.hypot(tgtPre.x - pre.pos.x, tgtPre.y - pre.pos.y, tgtPre.z - pre.pos.z);
+    const distPost = Math.hypot(tgtPost.x - post.pos.x, tgtPost.y - post.pos.y, tgtPost.z - post.pos.z);
+    if (toolName !== 'shoot_bow' && Number.isFinite(distPre) && Number.isFinite(distPost)) {
+      r += clampVal((distPre - distPost) * 0.4, -1.0, 1.5);
+    }
+    const cosAlign = (p: ChunkPhysicsSnapshot, t: { x: number; y: number; z: number }): number => {
+      const dx = t.x - p.pos.x;
+      const dy = (t.y + 0.8) - (p.pos.y + 1.62);
+      const dz = t.z - p.pos.z;
+      const d = Math.hypot(dx, dy, dz);
+      if (!Number.isFinite(d) || d < 0.25) return 1.0;
+      const cp = Math.cos(p.pitch || 0);
+      const lx = -Math.sin(p.yaw || 0) * cp;
+      const ly = Math.sin(p.pitch || 0);
+      const lz = -Math.cos(p.yaw || 0) * cp;
+      return (lx * dx + ly * dy + lz * dz) / d;
+    };
+    const cPre = cosAlign(pre, tgtPre);
+    const cPost = cosAlign(post, tgtPost);
+    if (Number.isFinite(cPre) && Number.isFinite(cPost)) {
+      r += clampVal((cPost - cPre) * 1.2, -0.8, 1.0);
+    }
+  }
+  r += clampVal((post.damageDealt - pre.damageDealt) * 0.35, 0, 2.5);
+  r += clampVal((post.arrowsFired - pre.arrowsFired) * 0.5, 0, 1.0);
+  r -= clampVal(Math.max(0, pre.health - post.health) * 0.45, 0, 3.0);
+  if (post.died) r -= 3.0;
+  r += clampVal((post.blocksMined - pre.blocksMined) * 0.8, 0, 2.0);
+  r += clampVal((post.blocksPlaced - pre.blocksPlaced) * 0.8, 0, 2.0);
+  r += clampVal(Math.max(0, post.invCount - pre.invCount) * 0.25, 0, 1.5);
+  return Number(clampVal(r, -5.0, 5.0).toFixed(4));
+}
+
+export function assignDiscountedChunkReturns(
+  chunks: any[],
+  stepReward: number,
+  episodeReward: number,
+  stepSuccess: boolean,
+  episodePassed: boolean,
+  gamma: number = 0.95
+): any[] {
+  if (!chunks || chunks.length === 0) return [];
+  const outcomeBonus = episodePassed && stepSuccess ? 1.5 : stepSuccess ? 0.5 : -0.75;
+  let g = clampVal((0.4 * Number(stepReward || 0) + 0.6 * Number(episodeReward || 0)) / 40.0, -2.5, 3.5) + outcomeBonus;
+  for (let i = chunks.length - 1; i >= 0; i--) {
+    const imm = Number(chunks[i]?.chunkReward ?? 0);
+    g = imm + gamma * g;
+    chunks[i].chunkReturn = Number(clampVal(g, -6.0, 8.0).toFixed(4));
+  }
+  return chunks;
+}
+
+export function selectStepChunksChronologically(pendingChunks: any[], maxChunks: number = 4): any[] {
+  if (!pendingChunks || pendingChunks.length === 0) return [];
+  const hasMotorSignal = (mc: any): boolean =>
+    Boolean(
+      mc?.discreteTargets?.some((d: number[]) => d[3] > 0 || d[4] > 0 || d[5] > 0) ||
+        mc?.extendedTargets?.some((e: number[]) => e[0] > 0 || e[1] > 0) ||
+        Math.abs(Number(mc?.chunkReward ?? 0)) >= 0.4
+    );
+  const indexed = pendingChunks.map((mc, origIdx) => ({ mc, origIdx }));
+  const picked = [
+    ...indexed.filter((x) => hasMotorSignal(x.mc)),
+    ...indexed.filter((x) => !hasMotorSignal(x.mc)),
+  ].slice(0, Math.max(1, maxChunks));
+  picked.sort((a, b) => a.origIdx - b.origIdx);
+  return picked.map((x) => x.mc);
+}
+
+export function updateStratifiedMotorGoldBank(
+  goldPath: string,
+  candidateChunks: any[],
+  maxPerTool: number = 180
+): { totalSaved: number; perTool: Record<string, number> } {
+  const byTool: Record<string, any[]> = {};
+  const addRecord = (rec: any, seqIdx: number) => {
+    if (!rec || typeof rec !== 'object' || !Array.isArray(rec.latent_h)) return;
+    const tool = String(rec.toolName || 'none').toLowerCase();
+    if (!byTool[tool]) byTool[tool] = [];
+    const score =
+      (rec.episodePassed ? 10.0 : 0.0) +
+      (rec.stepSuccess ? 2.0 : 0.0) +
+      Number(rec.chunkReturn ?? Number(rec.episodeReward ?? 0) / 25.0);
+    byTool[tool].push({ rec, score, seqIdx });
+  };
+
+  let seq = 0;
+  if (fs.existsSync(goldPath)) {
+    try {
+      const existing = fs.readFileSync(goldPath, 'utf-8').split(/\r?\n/);
+      for (const line of existing) {
+        if (!line.trim()) continue;
+        try {
+          addRecord(JSON.parse(line), seq++);
+        } catch {}
+      }
+    } catch {}
+  }
+
+  for (const c of candidateChunks || []) {
+    if (!c) continue;
+    const qualifies =
+      (Boolean(c.episodePassed) && Boolean(c.stepSuccess)) ||
+      (Boolean(c.stepSuccess) && Number(c.chunkReturn ?? 0) >= 1.5);
+    if (qualifies) addRecord(c, seq++);
+  }
+
+  const outLines: string[] = [];
+  const perTool: Record<string, number> = {};
+  for (const [tool, items] of Object.entries(byTool)) {
+    items.sort((a, b) => (b.score !== a.score ? b.score - a.score : b.seqIdx - a.seqIdx));
+    const kept = items.slice(0, Math.max(1, maxPerTool));
+    perTool[tool] = kept.length;
+    for (const item of kept) {
+      outLines.push(JSON.stringify(item.rec));
+    }
+  }
+
+  fs.mkdirSync(path.dirname(goldPath), { recursive: true });
+  const tmpPath = `${goldPath}.tmp`;
+  fs.writeFileSync(tmpPath, outLines.length > 0 ? outLines.join('\n') + '\n' : '', 'utf-8');
+  fs.renameSync(tmpPath, goldPath);
+  return { totalSaved: outLines.length, perTool };
+}
+
+function forceKillPid(pid: number | undefined): void {
+  if (!pid || pid <= 0) return;
+  try {
+    if (process.platform === 'win32') {
+      spawn('taskkill', ['/PID', String(pid), '/T', '/F'], { detached: true, stdio: 'ignore' }).unref();
+    } else {
+      process.kill(pid, 'SIGKILL');
+    }
+  } catch {}
+}
+
+function trimJsonlFileIfTooLarge(filePath: string, maxBytes: number, keepLines: number): void {
+  try {
+    if (!fs.existsSync(filePath)) return;
+    const st = fs.statSync(filePath);
+    if (st.size <= maxBytes) return;
+    const raw = fs.readFileSync(filePath, 'utf-8');
+    const lines = raw.split(/\r?\n/).filter((l) => l.trim().length > 0);
+    if (lines.length <= keepLines) return;
+    const tail = lines.slice(-keepLines).join('\n') + '\n';
+    const tmp = `${filePath}.trim.tmp`;
+    fs.writeFileSync(tmp, tail, 'utf-8');
+    fs.renameSync(tmp, filePath);
+    console.log(
+      `[TrainLoop] Rotated ${path.basename(filePath)} (${(st.size / (1024 * 1024)).toFixed(1)} MB -> tail ${keepLines} lines).`
+    );
+  } catch (err: any) {
+    console.warn(`[TrainLoop] Warning rotating ${path.basename(filePath)}: ${err?.message || err}`);
+  }
+}
+
+async function runPythonScriptAsync(
+  pythonExe: string,
+  args: string[],
+  timeoutMs: number
+): Promise<string> {
+  return await new Promise<string>((resolve, reject) => {
+    const proc = spawn(pythonExe, args, { cwd: process.cwd(), stdio: ['ignore', 'pipe', 'pipe'] });
+    const maxTailChars = 65536;
+    let stdoutTail = '';
+    let stderrTail = '';
+    let settled = false;
+
+    const timer = setTimeout(() => {
+      if (settled) return;
+      settled = true;
+      forceKillPid(proc.pid);
+      reject(new Error(`Python script timed out after ${timeoutMs}ms: ${path.basename(args[0] || 'script')}`));
+    }, timeoutMs);
+
+    proc.stdout?.on('data', (chunk: Buffer) => {
+      stdoutTail += chunk.toString('utf-8');
+      if (stdoutTail.length > maxTailChars) stdoutTail = stdoutTail.slice(-maxTailChars);
+    });
+    proc.stderr?.on('data', (chunk: Buffer) => {
+      stderrTail += chunk.toString('utf-8');
+      if (stderrTail.length > 16384) stderrTail = stderrTail.slice(-16384);
+    });
+    proc.on('error', (err) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      reject(err);
+    });
+    proc.on('close', (code) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      if (code === 0) {
+        resolve(stdoutTail);
+      } else {
+        reject(new Error(`Python script exited ${code}: ${stderrTail.slice(-1500) || stdoutTail.slice(-500)}`));
+      }
+    });
+  });
+}
 import {
   MINEBENCH_TASKS,
   MULTIPLAYER_TASKS,
@@ -9,7 +238,11 @@ import {
   MinebenchTaskSpec,
 } from './benchmarkSpec';
 import { SparringPartnerBot } from './sparringPartner';
-import { evaluateMinebenchEpisode, MinebenchEvaluationSnapshot } from './evaluators';
+import {
+  applyStepEfficiencyShaping,
+  evaluateMinebenchEpisode,
+  MinebenchEvaluationSnapshot,
+} from './evaluators';
 import { HeadlessMinecraftServerManager } from './headlessServer';
 import { System1BotController, HOSTILE_MOBS, getEntityPriority, isBossOrCrystalEntity } from '../src/system1/botController';
 import { DynamicMCPToolRegistry } from '../src/system2/mcp/toolRegistry';
@@ -34,6 +267,8 @@ export interface TrainingState {
   lastSavedAt: string;
   latestCheckpoint: string;
   bestCheckpoint: string;
+  activeSurvivalGoalIndex?: number;
+  survivalSectorSeeded?: boolean;
   history?: IterationRecord[];
 }
 
@@ -589,6 +824,51 @@ export const SURVIVAL_CAMPAIGN_GOALS: SurvivalCampaignGoal[] = [
   },
 ];
 
+export function checkSurvivalCampaignGoalCompleted(
+  goalId: string,
+  invNames: string[],
+  mobsKilled: Record<string, number>,
+  dragonsKilled: number,
+  blocksPlaced: number
+): boolean {
+  const has = (item: string) => invNames.includes(item);
+  switch (goalId) {
+    case 'ender_dragon':
+      return dragonsKilled > 0 || (mobsKilled.ender_dragon || 0) > 0;
+    case 'wither_boss':
+      return (mobsKilled.wither || 0) > 0 || has('nether_star');
+    case 'full_beacon':
+      return has('beacon');
+    case 'ocean_sponges':
+      return has('sponge') || has('wet_sponge');
+    case 'diamond_armory':
+      return (
+        has('diamond_pickaxe') &&
+        (has('diamond_chestplate') || has('diamond_helmet') || has('diamond_leggings') || has('diamond_boots') || has('diamond_sword'))
+      );
+    case 'homestead_automation':
+      return has('chest') && has('furnace') && has('wheat') && blocksPlaced >= 12;
+    default:
+      return false;
+  }
+}
+
+export function resolveSafeRespawnOrigin(task: MinebenchTaskSpec): { x: number; y: number; z: number } {
+  const origin = task.origin || { x: 0, y: 64, z: 0 };
+  if (typeof task.buildArenaCommands === 'function') {
+    const cmds = task.buildArenaCommands(origin);
+    for (let i = cmds.length - 1; i >= 0; i--) {
+      const m = cmds[i]
+        .trim()
+        .match(/^tp\s+(?:NeuroAgent(?:_\d+)?|@p)\s+(-?\d+(?:\.\d+)?)\s+(-?\d+(?:\.\d+)?)\s+(-?\d+(?:\.\d+)?)/i);
+      if (m) {
+        return { x: Number(m[1]), y: Number(m[2]), z: Number(m[3]) };
+      }
+    }
+  }
+  return origin;
+}
+
 export const SURVIVAL_SECTOR_ORIGIN = { x: 20000, y: 100, z: 20000 };
 
 export async function seedPersistentSurvivalSector(
@@ -641,68 +921,143 @@ export async function seedPersistentSurvivalSector(
   for (const cmd of cmds) {
     server.sendCommand(cmd);
   }
-  await new Promise((r) => setTimeout(r, 350));
+  await new Promise((r) => setTimeout(r, 1500));
 }
 
 export function evaluateSurvivalAdvancements(
   invNames: string[],
   blocksPlaced: number,
-  mobsKilledTotal: number
+  mobsKilledTotal: number,
+  priorUnlocked?: Set<string>
 ): { unlocked: string[]; techTier: string; score: number } {
   const has = (sub: string) => invNames.some((n) => n.includes(sub));
-  const unlocked: string[] = [];
+  const unlockedSet = new Set<string>(priorUnlocked ? Array.from(priorUnlocked) : []);
 
-  if (has('_log') || has('_stem') || has('_planks')) unlocked.push('Wood Age');
-  if (has('cobblestone') || has('stone_pickaxe') || has('furnace')) unlocked.push('Stone Age');
-  if (has('stone_pickaxe') || has('iron_pickaxe') || has('diamond_pickaxe')) unlocked.push('Getting an Upgrade');
-  if (has('iron_ingot') || has('raw_iron') || has('iron_sword') || has('iron_pickaxe')) unlocked.push('Acquire Hardware');
-  if (has('_helmet') || has('_chestplate') || has('_leggings') || has('_boots')) unlocked.push('Suit Up');
-  if (has('bucket') || has('obsidian') || has('flint_and_steel')) unlocked.push('Hot Stuff');
-  if (has('diamond')) unlocked.push('Diamonds!');
-  if (has('blaze') || has('nether') || has('wither')) unlocked.push('We Need to Go Deeper');
-  if (blocksPlaced >= 4 || has('bread') || has('wheat') || mobsKilledTotal > 0) unlocked.push('Homesteader & Hunter');
+  if (has('_log') || has('_stem') || has('_planks')) unlockedSet.add('Wood Age');
+  if (has('cobblestone') || has('stone_pickaxe') || has('furnace')) unlockedSet.add('Stone Age');
+  if (has('stone_pickaxe') || has('iron_pickaxe') || has('diamond_pickaxe')) unlockedSet.add('Getting an Upgrade');
+  if (has('iron_ingot') || has('raw_iron') || has('iron_sword') || has('iron_pickaxe')) unlockedSet.add('Acquire Hardware');
+  if (has('_helmet') || has('_chestplate') || has('_leggings') || has('_boots')) unlockedSet.add('Suit Up');
+  if (has('bucket') || has('obsidian') || has('flint_and_steel')) unlockedSet.add('Hot Stuff');
+  if (has('diamond')) unlockedSet.add('Diamonds!');
+  if (has('blaze') || has('nether') || has('wither')) unlockedSet.add('We Need to Go Deeper');
+  if (blocksPlaced >= 4 || has('bread') || has('wheat') || mobsKilledTotal > 0) unlockedSet.add('Homesteader & Hunter');
+
+  const unlocked = Array.from(unlockedSet);
 
   let techTier = 'Raw';
-  if (unlocked.includes('We Need to Go Deeper')) techTier = 'Nether';
-  else if (unlocked.includes('Diamonds!')) techTier = 'Diamond';
-  else if (unlocked.includes('Acquire Hardware') || unlocked.includes('Suit Up')) techTier = 'Iron';
-  else if (unlocked.includes('Stone Age') || unlocked.includes('Getting an Upgrade')) techTier = 'Stone';
-  else if (unlocked.includes('Wood Age')) techTier = 'Wood';
+  if (unlockedSet.has('We Need to Go Deeper')) techTier = 'Nether';
+  else if (unlockedSet.has('Diamonds!')) techTier = 'Diamond';
+  else if (unlockedSet.has('Acquire Hardware') || unlockedSet.has('Suit Up')) techTier = 'Iron';
+  else if (unlockedSet.has('Stone Age') || unlockedSet.has('Getting an Upgrade')) techTier = 'Stone';
+  else if (unlockedSet.has('Wood Age')) techTier = 'Wood';
 
   const score = Math.min(100, unlocked.length * 14 + Math.min(16, blocksPlaced * 2 + mobsKilledTotal * 5));
   return { unlocked, techTier, score };
 }
 
-function sampleDiverseOmniscienceTasks(tasksPath: string, count = 50): MinebenchTaskSpec[] {
+export function isHeldOutEvalTask(taskId: string): boolean {
+  const id = String(taskId || '');
+  if (!id.startsWith('omni_')) return false;
+  // Deterministic 20% FNV-1a split so held-out tasks stay isolated across every training loop
+  let hash = 2166136261;
+  for (let i = 0; i < id.length; i++) {
+    hash ^= id.charCodeAt(i);
+    hash = Math.imul(hash, 16777619) >>> 0;
+  }
+  return hash % 5 === 0;
+}
+
+export const WOOD_SPECIES_POOL = ['oak', 'birch', 'spruce', 'acacia', 'jungle', 'dark_oak'] as const;
+
+export function applyRandomWoodSpecies(task: MinebenchTaskSpec, fixedSpecies?: string): MinebenchTaskSpec {
+  const tid = String(task?.id || '');
+  if (!tid.startsWith('omni_craft_') && tid !== 'prog_tier1_stone_age' && tid !== 'prog_tier3_iron_armor') {
+    return task;
+  }
+  const species =
+    fixedSpecies || WOOD_SPECIES_POOL[Math.floor(Math.random() * WOOD_SPECIES_POOL.length)];
+  if (!species || species === 'oak') return task;
+
+  const updatedPrompt = String(task.prompt || '')
+    .replace(/\boak logs\b/gi, `${species} logs`)
+    .replace(/\boak_log\b/g, `${species}_log`);
+
+  const origBuild = task.buildArenaCommands;
+  if (!origBuild) {
+    return {
+      ...task,
+      prompt: updatedPrompt,
+    };
+  }
+  return {
+    ...task,
+    prompt: updatedPrompt,
+    buildArenaCommands: (orig) =>
+      origBuild(orig).map((cmd) =>
+        cmd
+          .replace(/\boak_log\b/g, `${species}_log`)
+          .replace(/\boak_leaves\b/g, `${species}_leaves`)
+      ),
+  };
+}
+
+export function sampleDiverseOmniscienceTasks(tasksPath: string, count = 50): MinebenchTaskSpec[] {
   if (!fs.existsSync(tasksPath)) return [];
   try {
     const rawAll: any[] = JSON.parse(fs.readFileSync(tasksPath, 'utf-8'));
     const omniOnly = rawAll.filter((t) => t.taskId && t.taskId.startsWith('omni_') && t.taskId !== 'omni_mob_breeze');
-    const byCat: Record<string, any[]> = {};
+    const trainByCat: Record<string, any[]> = {};
+    const evalByCat: Record<string, any[]> = {};
     for (const t of omniOnly) {
       const cat = t.category || 'tool_affordance';
-      if (!byCat[cat]) byCat[cat] = [];
-      byCat[cat].push(t);
+      const bucketMap = isHeldOutEvalTask(t.taskId) ? evalByCat : trainByCat;
+      if (!bucketMap[cat]) bucketMap[cat] = [];
+      bucketMap[cat].push(t);
     }
 
-    for (const cat in byCat) {
-      byCat[cat].sort(() => Math.random() - 0.5);
-    }
+    for (const cat in trainByCat) trainByCat[cat].sort(() => Math.random() - 0.5);
+    for (const cat in evalByCat) evalByCat[cat].sort(() => Math.random() - 0.5);
 
     const quotas: Record<string, number> = {
-      tool_affordance: 8,
-      nutrition: 7,
-      equipment: 6,
-      crafting: 7,
-      block_mechanic: 4,
-      mob_interaction: 15,
-      structure_raid: 3,
+      tool_affordance: 10,
+      nutrition: 2,
+      equipment: 2,
+      crafting: 13,
+      block_mechanic: 5,
+      mob_interaction: 14,
+      structure_raid: 4,
+    };
+
+    const evalQuotas50: Record<string, number> = {
+      tool_affordance: 2,
+      nutrition: 1,
+      equipment: 1,
+      crafting: 3,
+      block_mechanic: 1,
+      mob_interaction: 3,
+      structure_raid: 1,
     };
 
     const selected: any[] = [];
-    for (const [cat, quota] of Object.entries(quotas)) {
-      const pool = byCat[cat] || [];
-      selected.push(...pool.slice(0, quota));
+    for (const [cat, baseQuota] of Object.entries(quotas)) {
+      const catQuota = count === 50 ? baseQuota : Math.round((baseQuota / 50) * count);
+      if (catQuota <= 0) continue;
+      const desiredEval =
+        count >= 5
+          ? count === 50
+            ? (evalQuotas50[cat] ?? 0)
+            : Math.min(catQuota, Math.max(0, Math.round(catQuota * 0.2)))
+          : 0;
+      const catEvalPool = evalByCat[cat] || [];
+      const catTrainPool = trainByCat[cat] || [];
+      const pickedEval = catEvalPool.slice(0, desiredEval);
+      const pickedTrain = catTrainPool.slice(0, Math.max(0, catQuota - pickedEval.length));
+      // If eval pool ran short, fill remainder from train pool within the same category first
+      if (pickedEval.length + pickedTrain.length < catQuota && catTrainPool.length > pickedTrain.length) {
+        pickedTrain.push(...catTrainPool.slice(pickedTrain.length, catQuota - pickedEval.length));
+      }
+      selected.push(...pickedTrain, ...pickedEval);
     }
 
     if (selected.length < count) {
@@ -714,7 +1069,7 @@ function sampleDiverseOmniscienceTasks(tasksPath: string, count = 50): Minebench
     const origin = { x: 500, y: 100, z: 500 };
 
     const domainMap: Record<string, MinebenchDomain> = {
-      CRAFTING_RECIPES: 'HOMESTEADING_ECONOMY',
+      CRAFTING_RECIPES: 'PROGRESSION_DRAGON',
       TOOL_AFFORDANCES: 'HOMESTEADING_ECONOMY',
       MOB_INTERACTION: 'TACTICAL_COMBAT',
       STRUCTURE_RAID: 'TACTICAL_COMBAT',
@@ -730,15 +1085,21 @@ function sampleDiverseOmniscienceTasks(tasksPath: string, count = 50): Minebench
       tier: t.tier || 1,
       maxDurationSeconds:
         t.domain === 'CRAFTING_RECIPES' || (t.taskId && t.taskId.startsWith('omni_craft_'))
-          ? 65
+          ? 95
           : t.taskId === 'omni_tool_lava_bucket_smelt_fuel_100'
-          ? 45
+          ? 55
           : t.domain === 'STRUCTURE_RAID'
-          ? 40
-          : 25,
+          ? 60
+          : t.domain === 'MOB_INTERACTION'
+          ? 45
+          : 35,
       maxSteps:
         t.maxSteps ||
-        (t.domain === 'CRAFTING_RECIPES' || (t.taskId && t.taskId.startsWith('omni_craft_')) ? 8 : 4),
+        (t.domain === 'CRAFTING_RECIPES' || (t.taskId && t.taskId.startsWith('omni_craft_'))
+          ? 14
+          : t.domain === 'STRUCTURE_RAID' || t.domain === 'MOB_INTERACTION'
+          ? 8
+          : 5),
       prompt: t.prompt,
       origin,
       targetObject: t.targetObject,
@@ -748,21 +1109,20 @@ function sampleDiverseOmniscienceTasks(tasksPath: string, count = 50): Minebench
       evaluatorMilestones: t.evaluatorMilestones,
       buildArenaCommands: (orig: { x: number; y: number; z: number }) => {
         const rawCmds: string[] = t.setupCommands || [];
-        let elevatedTpCmd: string | null = null;
+        let customTpCmd: string | null = null;
         let maxTpDy = 0;
         for (const cmd of rawCmds) {
-          const m = cmd.match(/^tp\s+@p\s+~\S*\s+~(\d+(?:\.\d+)?)\s+~/);
+          if (/^tp\s+@p\s+/i.test(cmd)) {
+            customTpCmd = cmd;
+          }
+          const m = cmd.match(/^tp\s+@p\s+~\S*\s+~(\d+(?:\.\d+)?)\s+~/i);
           if (m) {
-            const dy = parseFloat(m[1]);
-            if (dy >= 5) {
-              elevatedTpCmd = cmd;
-              maxTpDy = Math.max(maxTpDy, Math.ceil(dy));
-            }
+            maxTpDy = Math.max(maxTpDy, Math.ceil(parseFloat(m[1])));
           }
         }
-        const airTop = orig.y + Math.max(10, maxTpDy + 10);
-        const finalTp = elevatedTpCmd
-          ? resolveMinecraftCoordinates(elevatedTpCmd, orig)
+        const airTop = orig.y + Math.max(24, maxTpDy + 10);
+        const finalTp = customTpCmd
+          ? resolveMinecraftCoordinates(customTpCmd, orig).replace(/@p\b/g, 'NeuroAgent')
           : `tp NeuroAgent ${orig.x} ${orig.y} ${orig.z} 0 0`;
         return [
           `gamerule commandModificationBlockLimit 100000`,
@@ -772,7 +1132,7 @@ function sampleDiverseOmniscienceTasks(tasksPath: string, count = 50): Minebench
           `fill ${orig.x - 12} ${orig.y} ${orig.z - 12} ${orig.x + 12} ${orig.y + 2} ${orig.z + 12} minecraft:glass outline`,
           `fill ${orig.x - 11} ${orig.y} ${orig.z - 11} ${orig.x + 11} ${orig.y + 2} ${orig.z + 11} minecraft:air`,
           ...rawCmds
-            .filter((cmd: string) => !cmd.startsWith('tp @p') && !cmd.startsWith('tp NeuroAgent'))
+            .filter((cmd: string) => !/^tp\s+@p\b/i.test(cmd) && !/^tp\s+NeuroAgent\b/i.test(cmd))
             .map((cmd: string) => resolveMinecraftCoordinates(cmd, orig)),
           finalTp,
         ];
@@ -826,6 +1186,8 @@ export async function runContinuousTrainingLoop(): Promise<void> {
   const statePath = path.join(resultsDir, 'training_state.json');
   const replayPath = path.join(resultsDir, 'rl_replay_buffer.jsonl');
   const transitionsPath = path.join(resultsDir, 'real_rl_transitions.jsonl');
+  const motorChunksPath = path.join(resultsDir, 'real_motor_chunks.jsonl');
+  const motorGoldPath = path.join(resultsDir, 'real_motor_gold.jsonl');
 
   // Load existing persistent training state or initialize
   let state: TrainingState = {
@@ -980,8 +1342,10 @@ export async function runContinuousTrainingLoop(): Promise<void> {
     mcpServer: NeuroCraftMCPServer;
     llm: UnifiedLLMClient;
   } | null = null;
-  let survivalSectorSeeded = false;
-  const persistentUnlockedAdvancements = new Set<string>();
+  let survivalSectorSeeded = Boolean(state.survivalSectorSeeded);
+  const persistentUnlockedAdvancements = new Set<string>(
+    state.history?.[state.history.length - 1]?.survivalCampaign?.advancementsUnlocked || []
+  );
 
   if (enableSurvivalWorker) {
     try {
@@ -998,9 +1362,20 @@ export async function runContinuousTrainingLoop(): Promise<void> {
         mcpServer: new NeuroCraftMCPServer(sReg),
         llm: new UnifiedLLMClient(),
       };
-      await seedPersistentSurvivalSector(server, 'NeuroAgent_Surv');
-      survivalSectorSeeded = true;
-      console.log(`[TrainLoop] Persistent Open-World Survival Sector seeded at (20000, 100, 20000)!\n`);
+      if (!survivalSectorSeeded) {
+        await seedPersistentSurvivalSector(server, 'NeuroAgent_Surv');
+        survivalSectorSeeded = true;
+        state.survivalSectorSeeded = true;
+        console.log(`[TrainLoop] Persistent Open-World Survival Sector seeded at (20000, 100, 20000)!\n`);
+      } else {
+        const ox = SURVIVAL_SECTOR_ORIGIN.x;
+        const oz = SURVIVAL_SECTOR_ORIGIN.z;
+        server.sendCommand(`forceload add ${ox - 24} ${oz - 24} ${ox + 24} ${oz + 24}`);
+        server.sendCommand('gamemode survival NeuroAgent_Surv');
+        console.log(
+          `[TrainLoop] Preserved existing Persistent Open-World Survival Sector (${persistentUnlockedAdvancements.size} advancements restored).\n`
+        );
+      }
     } catch (sErr: any) {
       console.warn(`[TrainLoop] Warning: Could not initialize Survival Worker: ${sErr?.message || sErr}\n`);
     }
@@ -1062,9 +1437,12 @@ export async function runContinuousTrainingLoop(): Promise<void> {
       const iter = state.currentIteration;
       const iterStartTime = Date.now();
       const tasksPath = path.resolve(process.cwd(), 'minebench', 'results', 'omniscience_tasks.json');
-      const sampledOmniTasks = sampleDiverseOmniscienceTasks(tasksPath, omniTaskCount);
+      const sampledOmniTasks = sampleDiverseOmniscienceTasks(tasksPath, omniTaskCount).map((t) =>
+        applyRandomWoodSpecies(t)
+      );
+      const canonicalTasks = MINEBENCH_TASKS.map((t) => applyRandomWoodSpecies(t));
       const loopTasks: MinebenchTaskSpec[] = [
-        ...MINEBENCH_TASKS,
+        ...canonicalTasks,
         ...sampledOmniTasks,
         ...MULTIPLAYER_TASKS,
       ];
@@ -1073,7 +1451,7 @@ export async function runContinuousTrainingLoop(): Promise<void> {
       console.log(`\n======================================================================`);
       console.log(`>>> [Iteration #${iter}] Starting Exhaustive Anti-Collapse Curriculum Pass:`);
       console.log(`    - 16 Canonical MINEbench Challenges`);
-      console.log(`    - ${sampledOmniTasks.length} Stratified Omniscience Affordances across 7 categories`);
+      console.log(`    - ${sampledOmniTasks.length} Stratified Omniscience Affordances across 7 categories (~20% held-out)`);
       console.log(`    - ${MULTIPLAYER_TASKS.length} Guaranteed Multiplayer Scenarios`);
       console.log(`    - Total In-Game Physical Scenarios: ${numTasks}`);
       console.log(`    - Active Bot Concurrency: ${concurrency} Worker(s) (Spatial Arena Sharding ΔX=4000)`);
@@ -1082,8 +1460,11 @@ export async function runContinuousTrainingLoop(): Promise<void> {
       let iterPassed = 0;
       let iterScoreSum = 0;
       let iterRewardSum = 0;
-      const iterStepTransitions: any[] = [];
+      let heldOutPassed = 0;
+      let heldOutTotal = 0;
+      let heldOutScoreSum = 0;
       const domainStats: Record<string, { passed: number; total: number; scoreSum: number }> = {};
+      const iterationGoldCandidates: any[] = [];
 
       const classifyDomainBucket = (t: MinebenchTaskSpec): string => {
         const tid = (t.id || '').toLowerCase();
@@ -1102,7 +1483,8 @@ export async function runContinuousTrainingLoop(): Promise<void> {
       let testbenchFinished = false;
 
       // Launch Persistent Open-World Survival Worker concurrently with Testbench workers (zero extra batch overhead)
-      const campaignGoal = SURVIVAL_CAMPAIGN_GOALS[(iter - 1) % SURVIVAL_CAMPAIGN_GOALS.length];
+      const activeGoalIdx = (state.activeSurvivalGoalIndex ?? 0) % SURVIVAL_CAMPAIGN_GOALS.length;
+      const campaignGoal = SURVIVAL_CAMPAIGN_GOALS[activeGoalIdx];
       const survivalPromise = (async () => {
         if (!survivalWorker) return undefined;
         try {
@@ -1125,6 +1507,7 @@ export async function runContinuousTrainingLoop(): Promise<void> {
           if (!survivalSectorSeeded) {
             await seedPersistentSurvivalSector(server, survivalWorker.botUsername);
             survivalSectorSeeded = true;
+            state.survivalSectorSeeded = true;
           } else {
             const distFromOrigin = Math.hypot(
               sBot.entity.position.x - SURVIVAL_SECTOR_ORIGIN.x,
@@ -1142,14 +1525,39 @@ export async function runContinuousTrainingLoop(): Promise<void> {
           let sDeaths = 0;
           let sBlocksPlaced = 0;
           let sKills = 0;
+          let sDragonsKilled = 0;
+          const sMobsKilled: Record<string, number> = {};
+          let sGoalCompleted = false;
+          let survivalTrackingActive = false;
           const onSDeath = () => { sDeaths++; };
           const onSBlock = (o: any, n: any) => {
-            if (o?.name === 'air' && n?.name && n.name !== 'air' && n.position?.distanceTo(sBot.entity.position) <= 6.0) {
+            if (!survivalTrackingActive || !o || !n || !sBot?.entity) return;
+            const nn = String(n.name || '').toLowerCase();
+            if (
+              o.name === 'air' &&
+              nn &&
+              nn !== 'air' &&
+              nn !== 'water' &&
+              nn !== 'lava' &&
+              n.position?.distanceTo(sBot.entity.position) <= 5.5
+            ) {
               sBlocksPlaced++;
             }
           };
           const onSKill = (e: any) => {
-            if (e && !String(e.name || '').toLowerCase().startsWith('neuroagent')) sKills++;
+            if (
+              survivalTrackingActive &&
+              e &&
+              !String(e.name || '').toLowerCase().startsWith('neuroagent') &&
+              Date.now() - ((sBot as any)._lastAttackAt || 0) <= 2000
+            ) {
+              sKills++;
+              const mobName = String(e.name || e.displayName || '').toLowerCase();
+              if (mobName) {
+                sMobsKilled[mobName] = (sMobsKilled[mobName] || 0) + 1;
+                if (mobName === 'ender_dragon') sDragonsKilled++;
+              }
+            }
           };
           sBot.on('death', onSDeath);
           sBot.on('blockUpdate', onSBlock);
@@ -1163,11 +1571,12 @@ export async function runContinuousTrainingLoop(): Promise<void> {
           let finalEval = evaluateSurvivalAdvancements(
             (sBot.inventory?.items() || []).map((i: any) => i.name.toLowerCase()),
             sBlocksPlaced,
-            sKills
+            sKills,
+            persistentUnlockedAdvancements
           );
 
           try {
-            const maxSurvivalSteps = 10;
+            const maxSurvivalSteps = 30;
             for (let sIdx = 0; sIdx < maxSurvivalSteps; sIdx++) {
               if (isShuttingDown || sDeaths > 0 || (testbenchFinished && sIdx >= 3)) break;
               const preState = sampleLiveRLTransitionState(survivalWorker.system1);
@@ -1194,6 +1603,13 @@ export async function runContinuousTrainingLoop(): Promise<void> {
 
               if (!dec.toolCall?.name) {
                 if (dec.goalCompleted && sIdx > 0) break;
+                sStepHistory.push({
+                  stepNumber: sIdx + 1,
+                  toolName: 'none',
+                  args: {},
+                  success: false,
+                  summary: dec.thought || 'No valid toolCall returned by model.',
+                });
                 continue;
               }
 
@@ -1216,17 +1632,20 @@ export async function runContinuousTrainingLoop(): Promise<void> {
                 status: 'RUNNING',
               };
 
+              let hardTimer: ReturnType<typeof setTimeout> | null = null;
               try {
+                survivalTrackingActive = true;
                 const rpcPromise = survivalWorker.mcpServer.handleRpcRequest(
                   { jsonrpc: '2.0', id: sub.id, method: 'tools/call', params: { name: toolName, arguments: toolArgs } },
                   () => survivalWorker!.system1.createToolExecutionContext(sub, async () => {}, abortCtrl.signal)
                 );
-                const hardTimer = new Promise<any>((resolve) => {
-                  setTimeout(() => {
+                const hardTimeout = new Promise<any>((resolve) => {
+                  hardTimer = setTimeout(() => {
+                    try { abortCtrl.abort(); } catch {}
                     resolve({ error: { code: -32000, message: `Survival tool execution hard timeout exceeded (${dur}ms)` } });
                   }, dur + 4000);
                 });
-                const rpcRes = await Promise.race([rpcPromise, hardTimer]);
+                const rpcRes = await Promise.race([rpcPromise, hardTimeout]);
                 const payloadText = rpcRes.result?.content?.[0]?.text;
                 if (payloadText) {
                   try {
@@ -1237,9 +1656,17 @@ export async function runContinuousTrainingLoop(): Promise<void> {
                     ok = !rpcRes.error;
                     summary = payloadText;
                   }
+                } else if (rpcRes.error) {
+                  ok = false;
+                  summary = String(rpcRes.error.message || 'Survival step timeout');
                 }
               } finally {
+                survivalTrackingActive = false;
+                if (hardTimer) clearTimeout(hardTimer);
                 clearTimeout(timer);
+                try {
+                  sBot.deactivateItem?.();
+                } catch {}
                 try {
                   sBot.pathfinder?.setGoal(null);
                   sBot.clearControlStates?.();
@@ -1254,7 +1681,12 @@ export async function runContinuousTrainingLoop(): Promise<void> {
               );
 
               const invNames = (sBot.inventory?.items() || []).map((i: any) => i.name.toLowerCase());
-              const nextEval = evaluateSurvivalAdvancements(invNames, sBlocksPlaced, sKills);
+              const nextEval = evaluateSurvivalAdvancements(
+                invNames,
+                sBlocksPlaced,
+                sKills,
+                persistentUnlockedAdvancements
+              );
               const newAdvs = nextEval.unlocked.filter((a) => !persistentUnlockedAdvancements.has(a));
               for (const a of newAdvs) persistentUnlockedAdvancements.add(a);
               const rewardDelta = newAdvs.length * 40 + (ok ? 5 : -2);
@@ -1264,6 +1696,8 @@ export async function runContinuousTrainingLoop(): Promise<void> {
                 name: toolName,
                 arguments: toolArgs,
                 args: toolArgs,
+                thought: dec.thought || '',
+                planSteps: Array.isArray(dec.planSteps) ? dec.planSteps : undefined,
                 success: ok,
                 summary,
                 stepReward: rewardDelta,
@@ -1292,8 +1726,17 @@ export async function runContinuousTrainingLoop(): Promise<void> {
                 });
               }
 
-              // Anchor trajectory into replay buffer whenever a new Advancement is unlocked
-              if (newAdvs.length > 0 && sExecutedTools.some((t) => t.success)) {
+              // Anchor trajectory into replay buffer whenever a new Advancement or goal completion occurs
+              const campaignGoalPassed = checkSurvivalCampaignGoalCompleted(
+                campaignGoal.id,
+                invNames,
+                sMobsKilled,
+                sDragonsKilled,
+                sBlocksPlaced
+              );
+              if (campaignGoalPassed) sGoalCompleted = true;
+              if ((newAdvs.length > 0 || campaignGoalPassed) && sExecutedTools.some((t) => t.success)) {
+                const advSlug = String(newAdvs[0] || campaignGoal.id || 'advancement').replace(/[^a-z0-9_]/gi, '_');
                 await stateWriteMutex.runExclusive(async () => {
                   fs.appendFileSync(
                     replayPath,
@@ -1301,15 +1744,15 @@ export async function runContinuousTrainingLoop(): Promise<void> {
                       timestamp: new Date().toISOString(),
                       iteration: iter,
                       provider: 'open_world_survival',
-                      taskId: `campaign_${campaignGoal.id}`,
+                      taskId: campaignGoalPassed ? `campaign_${campaignGoal.id}` : `survival_adv_${advSlug}`,
                       workerId: 99,
                       botUsername: survivalWorker!.botUsername,
                       domain: 'PROGRESSION_DRAGON',
                       tier: 4,
-                      prompt: campaignGoal.prompt,
-                      passed: true,
-                      score: Math.max(75, finalEval.score),
-                      rawReward: Math.max(75, finalEval.score),
+                      prompt: campaignGoalPassed ? campaignGoal.prompt : `Open-world survival advancement: ${newAdvs.join(', ')}`,
+                      passed: campaignGoalPassed,
+                      score: campaignGoalPassed ? Math.max(80, finalEval.score) : finalEval.score,
+                      rawReward: finalEval.score,
                       health: sBot.health ?? 20,
                       food: sBot.food ?? 20,
                       deaths: sDeaths,
@@ -1319,7 +1762,7 @@ export async function runContinuousTrainingLoop(): Promise<void> {
                   );
                 });
                 console.log(
-                  `  [Survival Campaign] 🌟 Unlocked Advancement(s): [${newAdvs.join(', ')}] | Goal: ${campaignGoal.title} | Tier: ${finalEval.techTier}`
+                  `  [Survival Campaign] 🌟 Unlocked Advancement(s): [${newAdvs.join(', ')}] | Goal: ${campaignGoal.title} | Tier: ${finalEval.techTier} | GoalPassed=${campaignGoalPassed}`
                 );
               }
             }
@@ -1335,6 +1778,7 @@ export async function runContinuousTrainingLoop(): Promise<void> {
           return {
             goalId: campaignGoal.id,
             goalTitle: campaignGoal.title,
+            goalPassed: sGoalCompleted,
             techTierReached: finalEval.techTier,
             advancementsUnlocked: Array.from(persistentUnlockedAdvancements),
             survivalSteps: sStepHistory.length,
@@ -1375,6 +1819,12 @@ export async function runContinuousTrainingLoop(): Promise<void> {
                   await w.system1.connect('127.0.0.1', serverPort, w.botUsername);
                   await new Promise((r) => setTimeout(r, 600));
                 }
+                if (survivalWorker) {
+                  try {
+                    survivalWorker.system1.bot?.quit();
+                    await survivalWorker.system1.connect('127.0.0.1', serverPort, survivalWorker.botUsername);
+                  } catch {}
+                }
               } else {
                 try {
                   await worker.system1.connect('127.0.0.1', serverPort, worker.botUsername);
@@ -1387,6 +1837,12 @@ export async function runContinuousTrainingLoop(): Promise<void> {
                     try { w.system1.bot?.quit(); } catch {}
                     await w.system1.connect('127.0.0.1', serverPort, w.botUsername);
                     await new Promise((r) => setTimeout(r, 600));
+                  }
+                  if (survivalWorker) {
+                    try {
+                      survivalWorker.system1.bot?.quit();
+                      await survivalWorker.system1.connect('127.0.0.1', serverPort, survivalWorker.botUsername);
+                    } catch {}
                   }
                 }
               }
@@ -1422,10 +1878,51 @@ export async function runContinuousTrainingLoop(): Promise<void> {
             );
           });
 
+          // Synchronize Step-0 packets (teleport, terrain chunk, initial loadout, sparring entity, hunger drain) and invalidate stale scan cache
+          const postResetBot = worker.system1.bot;
+          const postOriginVec = new Vec3(shardedTask.origin.x, shardedTask.origin.y, shardedTask.origin.z);
+          const isFoodHungerTask =
+            task.id.startsWith('omni_food_') &&
+            !/(golden_apple|milk|potion|bottle|honey|chorus_fruit|suspicious_stew)/i.test(String((task as any).targetObject || ''));
+          const maxYDelta = task.id.includes('water_clutch') ? 24.0 : 3.0;
+          const syncTimeoutMs = isFoodHungerTask ? 5200 : 1500;
+          const syncStart = Date.now();
+          while (Date.now() - syncStart < syncTimeoutMs) {
+            const pNow = postResetBot?.entity?.position;
+            const posOk = Boolean(
+              pNow &&
+                Math.hypot(pNow.x - postOriginVec.x, pNow.z - postOriginVec.z) <= 5.5 &&
+                pNow.y >= postOriginVec.y - 2.0 &&
+                pNow.y <= postOriginVec.y + maxYDelta
+            );
+            const floorBlk = postResetBot?.blockAt?.(postOriginVec.offset(0, -1, 0));
+            const floorOk = Boolean(floorBlk && floorBlk.name !== 'void_air');
+            const needLoadout = Array.isArray(task.initialLoadout) && task.initialLoadout.length > 0;
+            const invOk = !needLoadout || (postResetBot?.inventory?.items?.()?.length || 0) > 0;
+            const foodOk = !isFoodHungerTask || ((postResetBot?.food ?? 20) < 19 && Date.now() - syncStart >= 4100);
+            const oppOk =
+              !task.sparringConfig ||
+              Object.values(postResetBot?.entities || {}).some(
+                (e: any) =>
+                  e &&
+                  e.username &&
+                  e.username.toLowerCase() === worker.sparringPartner.username.toLowerCase() &&
+                  e.position &&
+                  e.position.distanceTo(postOriginVec) <= 25.0
+              );
+            if (posOk && floorOk && invOk && foodOk && oppOk) break;
+            await new Promise((r) => setTimeout(r, 50));
+          }
+          // Drain trailing chunk/block packets from resetArenaOnLiveServer before attaching testbench tracking
+          await new Promise((r) => setTimeout(r, 250));
+          worker.system1.invalidatePerceptionCache();
+          worker.system1.refreshWorldStateNow(true);
+
           // Sparring partner mode is activated at step 0 so both agents engage simultaneously
           worker.sparringPartner.setMode({ mode: 'idle' });
 
           const bot = worker.system1.bot;
+          const initialFood = bot?.food ?? 20;
           const originVec = new Vec3(shardedTask.origin.x, shardedTask.origin.y, shardedTask.origin.z);
           const countEntitiesByName = (targetName: string): number => {
             const maxDist = targetName === 'ender_dragon' ? 512 : 48;
@@ -1457,15 +1954,23 @@ export async function runContinuousTrainingLoop(): Promise<void> {
           let blocksPlaced = 0;
           let blocksMined = 0;
           let arrowsFired = 0;
+          (bot as any)._bowReleaseCount = 0;
           let leversFlipped = 0;
           let wolvesTamed = 0;
           let dragonsKilled = 0;
           let foodConsumed = 0;
           let affordanceActions = 0;
+          let mobInteractions = 0;
           let damageDealt = 0;
           let waterPlaced = 0;
+          let lavaPlaced = 0;
+          let shieldBlocks = 0;
+          let shieldDisabled = 0;
+          let testbenchTrackingActive = false;
           let ironPickaxeDurabilityUsedOnStone = 0;
+          let activeStepAbortController: AbortController | null = null;
           const killedMobsMap: Record<string, number> = {};
+          const safeRespawnPos = resolveSafeRespawnOrigin(shardedTask);
 
           const targetEntityName = String((task as any).targetObject || '').toLowerCase();
           const initialTargetEntities = targetEntityName ? countEntitiesByName(targetEntityName) : 0;
@@ -1474,10 +1979,22 @@ export async function runContinuousTrainingLoop(): Promise<void> {
             deaths++;
             worker.sparringPartner.recordAgentDeath();
             try {
-              server.sendCommand(`tp ${worker.botUsername} ${shardedTask.origin.x} ${shardedTask.origin.y} ${shardedTask.origin.z} 0 0`);
+              activeStepAbortController?.abort();
+            } catch {}
+            try {
+              server.sendCommand(`tp ${worker.botUsername} ${safeRespawnPos.x} ${safeRespawnPos.y} ${safeRespawnPos.z} 0 0`);
             } catch {}
           };
           const onEntityDead = (ent: any) => {
+            if (
+              !testbenchTrackingActive ||
+              !ent ||
+              ent === bot.entity ||
+              ent.type === 'player' ||
+              String(ent.name || '').toLowerCase() === 'player'
+            ) {
+              return;
+            }
             const n = String(ent?.name || ent?.displayName || '').toLowerCase();
             if (n && !n.startsWith('neuroagent')) {
               killedMobsMap[n] = (killedMobsMap[n] || 0) + 1;
@@ -1494,32 +2011,63 @@ export async function runContinuousTrainingLoop(): Promise<void> {
               ironPickaxeDurabilityUsedOnStone++;
             }
           };
+          const isBlockPowered = (blk: any): boolean => {
+            const props = typeof blk?.getProperties === 'function' ? blk.getProperties() : {};
+            if (props && 'powered' in props) {
+              return props.powered === true || props.powered === 'true';
+            }
+            return ((blk?.metadata ?? 0) & 8) !== 0;
+          };
           const onBlockUpdate = (oldBlock: any, newBlock: any) => {
-            if (!oldBlock || !newBlock || !bot.entity) return;
+            if (!testbenchTrackingActive || !oldBlock || !newBlock || !bot.entity) return;
+            const bnOld = String(oldBlock.name || '').toLowerCase();
+            const bnNew = String(newBlock.name || '').toLowerCase();
             if (
-              (oldBlock.name === 'air' || oldBlock.name === 'lava' || oldBlock.name === 'water') &&
-              newBlock.name !== 'air' &&
-              newBlock.name !== 'lava' &&
-              newBlock.name !== 'water' &&
+              (bnOld === 'air' || bnOld === 'lava' || bnOld === 'water') &&
+              bnNew !== 'air' &&
+              bnNew !== 'lava' &&
+              bnNew !== 'water' &&
               newBlock.position?.distanceTo(bot.entity.position) <= 6.0
             ) {
               blocksPlaced++;
             }
-            if (newBlock.name === 'lever') {
-              const props = typeof newBlock.getProperties === 'function' ? newBlock.getProperties() : {};
-              if (props?.powered === true || props?.powered === 'true' || ((newBlock.metadata ?? 0) & 8) !== 0) {
-                leversFlipped++;
-              }
+            if (bnNew === 'lever' && isBlockPowered(newBlock) && !isBlockPowered(oldBlock)) {
+              leversFlipped++;
             }
-            if (newBlock.name === 'water' && newBlock.position?.distanceTo(bot.entity.position) <= 8.0) {
+            if (bnOld === 'air' && bnNew === 'water' && newBlock.position?.distanceTo(bot.entity.position) <= 8.0) {
               waterPlaced++;
             }
-            if (newBlock.position?.distanceTo(bot.entity.position) <= 6.0) {
+            if (bnOld === 'air' && bnNew === 'lava' && newBlock.position?.distanceTo(bot.entity.position) <= 8.0) {
+              lavaPlaced++;
+            }
+            const getLit = (blk: any): any => {
+              const p = typeof blk?.getProperties === 'function' ? blk.getProperties() : (blk?._properties ?? blk?.properties ?? {});
+              return p?.lit;
+            };
+            const isToolModifiedBlock =
+              (bnNew === 'lever' && isBlockPowered(newBlock) && !isBlockPowered(oldBlock)) ||
+              ((bnOld.endsWith('_log') || bnOld.endsWith('_stem') || bnOld.endsWith('_wood')) && bnNew.startsWith('stripped_')) ||
+              ((bnOld === 'grass_block' || bnOld === 'dirt' || bnOld === 'coarse_dirt') &&
+                (bnNew === 'dirt_path' || bnNew === 'farmland')) ||
+              (bnOld === 'pumpkin' && bnNew === 'carved_pumpkin') ||
+              (bnOld === 'air' && (bnNew === 'fire' || bnNew === 'nether_portal' || bnNew === 'water' || bnNew === 'lava')) ||
+              (bnOld === 'tnt' && bnNew === 'air') ||
+              (bnOld === 'fire' && bnNew === 'air') ||
+              ((bnOld === 'campfire' || bnOld === 'soul_campfire') && bnNew === bnOld && getLit(oldBlock) !== getLit(newBlock));
+            if (isToolModifiedBlock && newBlock.position?.distanceTo(bot.entity.position) <= 8.0) {
               affordanceActions++;
             }
           };
+          const onEntityStatus = (pkt: any) => {
+            if (!testbenchTrackingActive || !pkt || !bot.entity) return;
+            if (pkt.entityId === bot.entity.id && (pkt.entityStatus === 29 || pkt.entityStatus === 30)) {
+              shieldBlocks++;
+            } else if (pkt.entityId !== bot.entity.id && pkt.entityStatus === 30) {
+              shieldDisabled++;
+            }
+          };
           const onEntityHurt = (ent: any) => {
-            if (!ent || ent === bot.entity || !bot.entity) return;
+            if (!testbenchTrackingActive || !ent || ent === bot.entity || !bot.entity) return;
             const recentAttack = Date.now() - ((bot as any)._lastAttackAt || 0) <= 650;
             if (recentAttack && ent.position?.distanceTo(bot.entity.position) <= 6.5) {
               damageDealt += 4;
@@ -1530,6 +2078,7 @@ export async function runContinuousTrainingLoop(): Promise<void> {
           bot.on('entityDead', onEntityDead);
           bot.on('entityGone', onEntityGone);
           bot._client?.on('explosion', onExplosion);
+          bot._client?.on('entity_status', onEntityStatus);
           bot.on('diggingCompleted', onDiggingCompleted);
           bot.on('blockUpdate', onBlockUpdate);
           bot.on('entityHurt', onEntityHurt);
@@ -1544,11 +2093,8 @@ export async function runContinuousTrainingLoop(): Promise<void> {
 
             const leverPos = new Vec3(shardedTask.origin.x + 3, shardedTask.origin.y + 1, shardedTask.origin.z - 1);
             const leverBlock = bot.blockAt(leverPos);
-            if (leverBlock && leverBlock.name === 'lever') {
-              const props = typeof leverBlock.getProperties === 'function' ? leverBlock.getProperties() : {};
-              if (props?.powered === true || props?.powered === 'true' || ((leverBlock.metadata ?? 0) & 8) !== 0) {
-                leversFlipped = Math.max(1, leversFlipped);
-              }
+            if (leverBlock && leverBlock.name === 'lever' && isBlockPowered(leverBlock)) {
+              leversFlipped = Math.max(1, leversFlipped);
             }
 
             const wolves = Object.values(bot.entities || {}).filter(
@@ -1577,6 +2123,7 @@ export async function runContinuousTrainingLoop(): Promise<void> {
               },
               health: bot.health ?? 20,
               food: bot.food ?? 20,
+              initialFood,
               deaths,
               inventory: invItems,
               equippedArmor: {
@@ -1589,7 +2136,16 @@ export async function runContinuousTrainingLoop(): Promise<void> {
               blockAt: (x: number, y: number, z: number) => {
                 const b = bot.blockAt(new Vec3(x, y, z));
                 if (!b) return null;
-                return { name: b.name, metadata: b.metadata };
+                const props =
+                  typeof (b as any).getProperties === 'function'
+                    ? (b as any).getProperties()
+                    : ((b as any)._properties ?? (b as any).properties ?? {});
+                return {
+                  name: b.name,
+                  metadata: b.metadata,
+                  properties: props,
+                  getProperties: () => props,
+                };
               },
               entities: Object.values(bot.entities || {})
                 .filter((e: any) => e && e !== bot.entity && e.position)
@@ -1600,6 +2156,7 @@ export async function runContinuousTrainingLoop(): Promise<void> {
                   position: { x: e.position.x, y: e.position.y, z: e.position.z },
                   isValid: e.isValid !== false,
                   metadata: e.metadata,
+                  health: typeof e.health === 'number' ? e.health : undefined,
                 })),
               stats: {
                 blocksPlaced,
@@ -1615,8 +2172,12 @@ export async function runContinuousTrainingLoop(): Promise<void> {
                 wolvesTamed,
                 foodConsumed,
                 affordanceActions,
+                mobInteractions,
                 damageDealt,
                 waterPlaced,
+                lavaPlaced,
+                shieldBlocks,
+                shieldDisabled,
                 ironPickaxeDurabilityUsedOnStone,
               },
               multiplayer: task.sparringConfig ? worker.sparringPartner.getSnapshot() : undefined,
@@ -1626,28 +2187,16 @@ export async function runContinuousTrainingLoop(): Promise<void> {
           const stepHistory: ExecutedStepRecord[] = [];
           const executedTools: any[] = [];
           const episodeTransitions: any[] = [];
+          const episodeMotorChunks: any[] = [];
           const goalPlanner = new HierarchicalGoalPlanner();
           goalPlanner.setMacroGoal(task.prompt);
           let activeGoal = task.prompt;
+          let lastEffectivePrompt = task.prompt;
+          let lastSpeaker = 'Trainer';
 
           try {
             for (let stepIdx = 0; stepIdx < task.maxSteps; stepIdx++) {
-              if (isShuttingDown || Date.now() - taskT0 > task.maxDurationSeconds * 1000) break;
-
-              if (stepIdx === 0 && task.sparringConfig) {
-                worker.sparringPartner.setMode({
-                  mode: task.sparringConfig.mode,
-                  targetUsername: worker.botUsername,
-                  goalPos: task.sparringConfig.goalOffset
-                    ? {
-                        x: shardedTask.origin.x + task.sparringConfig.goalOffset.dx,
-                        y: shardedTask.origin.y + task.sparringConfig.goalOffset.dy,
-                        z: shardedTask.origin.z + task.sparringConfig.goalOffset.dz,
-                      }
-                    : undefined,
-                  targetBlockName: task.sparringConfig.targetBlockName,
-                });
-              }
+              if (isShuttingDown || deaths > 0 || Date.now() - taskT0 > task.maxDurationSeconds * 1000) break;
 
               const preRlState = sampleLiveRLTransitionState(worker.system1);
               const preSnap = buildSnapshot();
@@ -1676,10 +2225,33 @@ export async function runContinuousTrainingLoop(): Promise<void> {
               const continuationGoal = goalPlanner.formatGoalHorizonContext(worldState);
               const isCoop = task.domain === 'MULTIPLAYER_ARENA' && task.id.startsWith('coop_');
               const speaker = isCoop ? worker.sparringPartner.username : 'Trainer';
+              if (isCoop) {
+                const spEsc = speaker.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+                effectivePrompt = effectivePrompt.replace(new RegExp(`^(?:Player\\s+")?${spEsc}"?\\s+says:\\s*`, 'i'), '').trim();
+              }
+              lastEffectivePrompt = effectivePrompt;
+              if (stepIdx === 0) lastSpeaker = speaker;
               const decision =
                 stepIdx === 0
                   ? await worker.llm.generateCognitiveDecision(speaker, effectivePrompt, worldState, schemas, [])
                   : await worker.llm.generateGoalContinuationDecision(continuationGoal, stepHistory, worldState, schemas, []);
+
+              if (isShuttingDown || deaths > 0) break;
+
+              if (stepIdx === 0 && task.sparringConfig) {
+                worker.sparringPartner.setMode({
+                  mode: task.sparringConfig.mode,
+                  targetUsername: worker.botUsername,
+                  goalPos: task.sparringConfig.goalOffset
+                    ? {
+                        x: shardedTask.origin.x + task.sparringConfig.goalOffset.dx,
+                        y: shardedTask.origin.y + task.sparringConfig.goalOffset.dy,
+                        z: shardedTask.origin.z + task.sparringConfig.goalOffset.dz,
+                      }
+                    : undefined,
+                  targetBlockName: task.sparringConfig.targetBlockName,
+                });
+              }
 
               if (decision.activeGoal) activeGoal = decision.activeGoal;
               if (stepIdx === 0 && (decision.activeGoal || (Array.isArray(decision.planSteps) && decision.planSteps.length > 0))) {
@@ -1688,15 +2260,38 @@ export async function runContinuousTrainingLoop(): Promise<void> {
 
               if (!decision.toolCall || !decision.toolCall.name) {
                 if (decision.goalCompleted && stepIdx > 0) break;
+                stepHistory.push({
+                  stepNumber: stepIdx + 1,
+                  toolName: 'none',
+                  args: {},
+                  success: false,
+                  summary: decision.thought || 'No valid toolCall returned by model.',
+                });
                 continue;
               }
+
+              // Fetch real System 2 latent h (1536-dim) for passive System 1 20Hz motor chunk logging
+              let stepLatentH: number[] | null = null;
+              try {
+                const latRes = await fetch(
+                  `http://127.0.0.1:8765/vla/latest_latent?bot_id=${encodeURIComponent(worker.botUsername)}`,
+                  { signal: AbortSignal.timeout(1000) }
+                );
+                if (latRes.ok) {
+                  const latData: any = await latRes.json();
+                  if (Array.isArray(latData?.latent_h) && latData.latent_h.length === 1536) {
+                    stepLatentH = latData.latent_h;
+                  }
+                }
+              } catch {}
 
               const toolName = decision.toolCall.name;
               const toolArgs = decision.toolCall.arguments || {};
               const isBuildTool = toolName.includes('construct') || toolName.includes('build') || toolName.includes('house');
               const isSmeltTool = toolName === 'smelt_item' || toolName === 'smelt_ores';
-              const stepDurationMs = isBuildTool ? 55000 : isSmeltTool ? 40000 : 25000;
+              const stepDurationMs = isBuildTool ? 55000 : isSmeltTool ? 55000 : 25000;
               const abortController = new AbortController();
+              activeStepAbortController = abortController;
               const stepTimeout = setTimeout(() => abortController.abort(), stepDurationMs);
 
               const subtask: SubtaskStatus = {
@@ -1711,12 +2306,140 @@ export async function runContinuousTrainingLoop(): Promise<void> {
               };
 
               let stepSuccess = false;
+              let stepPassedNow = false;
               let stepSummary = '';
               let stepReward = 0;
+
+              // Shadow 20Hz 8-tick physics sampler during live execution
+              const pendingStepChunks: any[] = [];
+              let activeChunkTicks: any[] = [];
+              const getTotalInvCount = (): number =>
+                (bot.inventory?.items?.() || []).reduce((sum: number, it: any) => sum + Number(it?.count || 0), 0);
+              const readPhysicsSnap = (targetOverride?: any): ChunkPhysicsSnapshot => {
+                const p = bot.entity?.position || { x: 0, y: 64, z: 0 };
+                const t = targetOverride !== undefined ? targetOverride : worker.system1.getActiveMotorTarget?.() || null;
+                return {
+                  pos: { x: Number(p.x || 0), y: Number(p.y || 0), z: Number(p.z || 0) },
+                  yaw: Number(bot.entity?.yaw || 0),
+                  pitch: Number(bot.entity?.pitch || 0),
+                  targetPos: t ? { x: Number(t.x || 0), y: Number(t.y || 0), z: Number(t.z || 0) } : null,
+                  health: Number(bot.health ?? 20),
+                  damageDealt,
+                  arrowsFired: Math.max(arrowsFired, Number((bot as any)._bowReleaseCount || 0)),
+                  blocksMined,
+                  blocksPlaced,
+                  invCount: getTotalInvCount(),
+                  died: deaths > 0,
+                };
+              };
+              let activeChunkPre: {
+                voxels: number[];
+                entities: number[][];
+                proprio24: number[];
+                baseYaw: number;
+                basePitch: number;
+                prePhys: ChunkPhysicsSnapshot;
+              } | null = null;
+              let motorSampleInterval: ReturnType<typeof setInterval> | null = null;
+
+              const flushShadowChunk = () => {
+                if (!activeChunkPre || activeChunkTicks.length < 4 || pendingStepChunks.length >= 10) {
+                  activeChunkTicks = [];
+                  activeChunkPre = null;
+                  return;
+                }
+                while (activeChunkTicks.length < 8) {
+                  activeChunkTicks.push({ ...activeChunkTicks[activeChunkTicks.length - 1] });
+                }
+                const ticks = activeChunkTicks.slice(0, 8);
+                const postTarget = worker.system1.getActiveMotorTarget?.() || activeChunkPre.prePhys.targetPos || null;
+                const postPhys = readPhysicsSnap(postTarget);
+                const chunkReward = computeUniversalChunkReward(activeChunkPre.prePhys, postPhys, toolName);
+                pendingStepChunks.push({
+                  taskId: task.id,
+                  toolName,
+                  latent_h: stepLatentH,
+                  proprio24: activeChunkPre.proprio24,
+                  voxels: activeChunkPre.voxels,
+                  entities: activeChunkPre.entities,
+                  aimTargets: ticks.map((t) => [t.dyawDeg, t.dpitchDeg]),
+                  moveTargets: ticks.map((t) => [t.vx, t.vz]),
+                  discreteTargets: ticks.map((t) => [t.jump, t.sprint, t.sneak, t.attack, t.useItem, t.swapSlot]),
+                  extendedTargets: ticks.map((t) => [t.digBlock, t.dropItem]),
+                  chunkReward,
+                });
+                activeChunkTicks = [];
+                activeChunkPre = null;
+              };
+
+              if (stepLatentH && preRlState) {
+                const startYaw = bot.entity?.yaw || 0;
+                const startPitch = bot.entity?.pitch || 0;
+                const activeTargetInit = worker.system1.getActiveMotorTarget?.() || undefined;
+                const initProprio24 =
+                  worker.system1.vlaClient?.extractProprioception?.(bot, activeTargetInit) || new Array(24).fill(0);
+                activeChunkPre = {
+                  voxels: preRlState.voxels,
+                  entities: preRlState.entities,
+                  proprio24: initProprio24.map((v: number) => Number(Number(v || 0).toFixed(4))),
+                  baseYaw: startYaw,
+                  basePitch: startPitch,
+                  prePhys: readPhysicsSnap(activeTargetInit || null),
+                };
+                const wrapDeg = (rad: number) => {
+                  let a = rad % (2 * Math.PI);
+                  if (a > Math.PI) a -= 2 * Math.PI;
+                  if (a < -Math.PI) a += 2 * Math.PI;
+                  return Number(Math.max(-180, Math.min(180, (a * 180) / Math.PI)).toFixed(2));
+                };
+                motorSampleInterval = setInterval(() => {
+                  try {
+                    if (!bot?.entity || pendingStepChunks.length >= 10) return;
+                    if (!activeChunkPre) {
+                      const s = sampleLiveRLTransitionState(worker.system1);
+                      if (!s) return;
+                      const activeTargetTick = worker.system1.getActiveMotorTarget?.() || undefined;
+                      const p24 = worker.system1.vlaClient?.extractProprioception?.(bot, activeTargetTick) || new Array(24).fill(0);
+                      activeChunkPre = {
+                        voxels: s.voxels,
+                        entities: s.entities,
+                        proprio24: p24.map((v: number) => Number(Number(v || 0).toFixed(4))),
+                        baseYaw: bot.entity.yaw || 0,
+                        basePitch: bot.entity.pitch || 0,
+                        prePhys: readPhysicsSnap(activeTargetTick || null),
+                      };
+                    }
+                    const cs: any = bot.controlState || {};
+                    const nowMs = Date.now();
+                    const dyawDeg = wrapDeg((bot.entity.yaw || 0) - activeChunkPre.baseYaw);
+                    const dpitchDeg = Number(
+                      Math.max(-90, Math.min(90, (((bot.entity.pitch || 0) - activeChunkPre.basePitch) * 180) / Math.PI)).toFixed(2)
+                    );
+                    activeChunkTicks.push({
+                      dyawDeg,
+                      dpitchDeg,
+                      vx: (cs.right ? 1 : 0) - (cs.left ? 1 : 0),
+                      vz: (cs.forward ? 1 : 0) - (cs.back ? 1 : 0),
+                      jump: cs.jump ? 1 : 0,
+                      sprint: cs.sprint ? 1 : 0,
+                      sneak: cs.sneak ? 1 : 0,
+                      attack: nowMs - ((bot as any)._lastAttackAt || 0) <= 120 ? 1 : 0,
+                      useItem: (bot as any).usingHeldItem ? 1 : 0,
+                      swapSlot: nowMs - ((bot as any)._lastSwapSlotAt || 0) <= 120 ? 1 : 0,
+                      digBlock: (bot as any).targetDigBlock ? 1 : 0,
+                      dropItem: nowMs - ((bot as any)._lastDropItemAt || (bot as any)._lastDropAt || 0) <= 120 ? 1 : 0,
+                    });
+                    if (activeChunkTicks.length >= 8) {
+                      flushShadowChunk();
+                    }
+                  } catch {}
+                }, 50);
+              }
 
               try {
                 const prevYaw = bot.entity?.yaw || 0;
                 const prevPitch = bot.entity?.pitch || 0;
+                testbenchTrackingActive = true;
 
                 const rpcPromise = worker.mcpServer.handleRpcRequest(
                   {
@@ -1731,13 +2454,19 @@ export async function runContinuousTrainingLoop(): Promise<void> {
                     return c;
                   }
                 );
+                let hardStepTimer: ReturnType<typeof setTimeout> | null = null;
                 const hardStepTimeoutPromise = new Promise<{ result?: any; error?: { code: number; message: string } }>((resolve) => {
-                  setTimeout(() => {
+                  hardStepTimer = setTimeout(() => {
+                    try { abortController.abort(); } catch {}
                     resolve({ error: { code: -32000, message: `Tool execution hard timeout exceeded (${stepDurationMs}ms)` } });
                   }, stepDurationMs + 4000);
                 });
 
                 const rpcRes = await Promise.race([rpcPromise, hardStepTimeoutPromise]);
+                if (hardStepTimer) {
+                  clearTimeout(hardStepTimer);
+                  hardStepTimer = null;
+                }
 
                 const payloadText = rpcRes.result?.content?.[0]?.text;
                 if (payloadText) {
@@ -1747,7 +2476,7 @@ export async function runContinuousTrainingLoop(): Promise<void> {
                     stepSummary = String(parsed.summary || '');
                     if (toolName === 'tame_animal' && stepSuccess) wolvesTamed = Math.max(1, wolvesTamed);
                     if (toolName === 'shoot_bow' && parsed.data?.fired) arrowsFired += Number(parsed.data.fired) || 0;
-                    if ((toolName === 'eat_food' || toolName === 'consume_item') && stepSuccess) foodConsumed++;
+                    if ((toolName === 'eat_food' || toolName === 'consume_item') && stepSuccess && parsed.data?.foodEaten) foodConsumed++;
                     if (toolName === 'engage_combat' && parsed.data?.totalStrikes) {
                       damageDealt += Number(parsed.data.totalStrikes) * 4;
                     }
@@ -1760,8 +2489,58 @@ export async function runContinuousTrainingLoop(): Promise<void> {
                   stepSummary = rpcRes.error.message;
                 }
 
+                const AFFORDANCE_TOOLS = new Set([
+                  'shear_sheep',
+                  'breed_animals',
+                  'use_tool_on_block',
+                  'light_block_fire',
+                  'loot_chest',
+                  'interact_block_or_puzzle',
+                  'till_and_farm',
+                  'tame_animal',
+                  'give_item_to_player',
+                  'store_items_in_chest',
+                  'manage_chest',
+                  'equip_armor_or_item',
+                  'smelt_item',
+                  'smelt_ores',
+                ]);
+                const isBlockMutatingToolTask =
+                  /(strip_log|create_grass_path|carve_pumpkin|light_nether_portal|light_campfire|extinguish_campfire|ignite_tnt|extinguish_fire|hydrate_farmland|till_farmland)/i.test(
+                    task.id
+                  );
+                const isFoodConsumeTask =
+                  task.id.startsWith('omni_food_') ||
+                  task.id.includes('cure_poison') ||
+                  task.id.includes('bad_omen');
+                if (
+                  stepSuccess &&
+                  ((AFFORDANCE_TOOLS.has(toolName) && !isBlockMutatingToolTask) ||
+                    (toolName === 'eat_food' && isFoodConsumeTask))
+                ) {
+                  affordanceActions++;
+                }
+                const isNonWeaponToolOnMob =
+                  toolName === 'use_tool_on_block' &&
+                  !String(toolArgs?.tool || '').toLowerCase().endsWith('_sword') &&
+                  /(sheep|cow|pig|wolf|chicken|animal|horse|goat|cat|villager|mob)/i.test(
+                    `${toolArgs?.targetBlock || ''} ${toolArgs?.targetEntity || ''} ${stepSummary}`
+                  );
+                const isAnimalInteract =
+                  toolName === 'interact_block_or_puzzle' && stepSummary.startsWith('Interacted with ');
+                if (
+                  stepSuccess &&
+                  (['tame_animal', 'shear_sheep', 'breed_animals', 'give_item_to_player'].includes(toolName) ||
+                    isNonWeaponToolOnMob ||
+                    isAnimalInteract)
+                ) {
+                  mobInteractions++;
+                }
+
                 const postSnap = buildSnapshot();
+                testbenchTrackingActive = false;
                 const postGrading = evaluateMinebenchEpisode(shardedTask, postSnap);
+                stepPassedNow = Boolean(postGrading.passed);
                 stepReward = Number((postGrading.rawReward - preGrading.rawReward).toFixed(3));
 
                 if (preRlState) {
@@ -1783,37 +2562,38 @@ export async function runContinuousTrainingLoop(): Promise<void> {
                   episodeTransitions.push(transitionRecord);
                 }
               } finally {
+                testbenchTrackingActive = false;
+                if (motorSampleInterval) {
+                  clearInterval(motorSampleInterval);
+                  motorSampleInterval = null;
+                }
+                flushShadowChunk();
+                const selectedStepChunks = selectStepChunksChronologically(pendingStepChunks, 4);
+                for (const mc of selectedStepChunks) {
+                  episodeMotorChunks.push({
+                    ...mc,
+                    stepIdx,
+                    stepSuccess,
+                    reward: stepReward,
+                  });
+                }
                 clearTimeout(stepTimeout);
+                activeStepAbortController = null;
+                try {
+                  bot.deactivateItem?.();
+                } catch {}
                 try {
                   bot.pathfinder?.setGoal(null);
                   bot.clearControlStates?.();
                 } catch {}
               }
 
-              const AFFORDANCE_TOOLS = new Set([
-                'shear_sheep',
-                'breed_animals',
-                'use_tool_on_block',
-                'light_block_fire',
-                'loot_chest',
-                'interact_block_or_puzzle',
-                'till_and_farm',
-                'tame_animal',
-                'give_item_to_player',
-                'store_items_in_chest',
-                'retrieve_items_from_chest',
-                'equip_armor_or_item',
-                'smelt_item',
-                'smelt_ores',
-                'eat_food',
-              ]);
-              if (stepSuccess && AFFORDANCE_TOOLS.has(toolName)) {
-                affordanceActions++;
-              }
               executedTools.push({
                 name: toolName,
                 arguments: toolArgs,
                 args: toolArgs,
+                thought: decision.thought || '',
+                planSteps: Array.isArray(decision.planSteps) ? decision.planSteps : undefined,
                 success: stepSuccess,
                 summary: stepSummary,
                 stepReward,
@@ -1832,6 +2612,7 @@ export async function runContinuousTrainingLoop(): Promise<void> {
                 worker.system1.getLatestWorldState()
               );
 
+              if (stepPassedNow) break;
               if (decision.goalCompleted && stepIdx > 0) break;
               if (deaths > 0) {
                 console.log(`[TrainLoop] [${worker.botUsername}] Bot died during task ${task.id} (step ${stepIdx + 1}). Aborting remaining steps.`);
@@ -1839,10 +2620,12 @@ export async function runContinuousTrainingLoop(): Promise<void> {
               }
             }
           } finally {
+            testbenchTrackingActive = false;
             bot.removeListener('death', onDeath);
             bot.removeListener('entityDead', onEntityDead);
             bot.removeListener('entityGone', onEntityGone);
             bot._client?.removeListener('explosion', onExplosion);
+            bot._client?.removeListener('entity_status', onEntityStatus);
             bot.removeListener('diggingCompleted', onDiggingCompleted);
             bot.removeListener('blockUpdate', onBlockUpdate);
             bot.removeListener('entityHurt', onEntityHurt);
@@ -1850,7 +2633,11 @@ export async function runContinuousTrainingLoop(): Promise<void> {
           }
 
           const finalSnap = buildSnapshot();
-          const grading = evaluateMinebenchEpisode(shardedTask, finalSnap);
+          const grading = applyStepEfficiencyShaping(
+            evaluateMinebenchEpisode(shardedTask, finalSnap),
+            Math.max(1, stepHistory.length),
+            shardedTask.maxSteps
+          );
 
           // Query vanilla scoreboard values to log objective ground truth telemetry for this worker bot
           server.sendCommand(`scoreboard players get ${worker.botUsername} deaths`);
@@ -1866,11 +2653,17 @@ export async function runContinuousTrainingLoop(): Promise<void> {
           server.sendCommand(`scoreboard players get ${worker.botUsername} craft_bench`);
           server.sendCommand(`scoreboard players get ${worker.botUsername} craft_pick`);
 
+          const taskIsHeldOut = isHeldOutEvalTask(task.id);
           await stateWriteMutex.runExclusive(async () => {
             state.totalEpisodesPlayed++;
             if (grading.passed) iterPassed++;
             iterScoreSum += grading.score;
             iterRewardSum += grading.rawReward;
+            if (taskIsHeldOut) {
+              heldOutTotal++;
+              if (grading.passed) heldOutPassed++;
+              heldOutScoreSum += grading.score;
+            }
 
             const bucket = classifyDomainBucket(task);
             if (!domainStats[bucket]) domainStats[bucket] = { passed: 0, total: 0, scoreSum: 0 };
@@ -1880,7 +2673,37 @@ export async function runContinuousTrainingLoop(): Promise<void> {
 
             for (const tr of episodeTransitions) {
               fs.appendFileSync(transitionsPath, JSON.stringify(tr) + '\n', 'utf-8');
-              iterStepTransitions.push(tr);
+            }
+
+            if (episodeMotorChunks.length > 0) {
+              const byStep = new Map<number, any[]>();
+              for (const mc of episodeMotorChunks) {
+                const sk = Number(mc.stepIdx ?? 0);
+                if (!byStep.has(sk)) byStep.set(sk, []);
+                byStep.get(sk)!.push(mc);
+              }
+              for (const stepChunks of byStep.values()) {
+                assignDiscountedChunkReturns(
+                  stepChunks,
+                  Number(stepChunks[0]?.reward ?? 0),
+                  grading.rawReward,
+                  Boolean(stepChunks[0]?.stepSuccess),
+                  grading.passed,
+                  0.95
+                );
+              }
+              for (const mc of episodeMotorChunks) {
+                const enriched = {
+                  ...mc,
+                  iteration: iter,
+                  episodePassed: grading.passed,
+                  episodeReward: grading.rawReward,
+                };
+                fs.appendFileSync(motorChunksPath, JSON.stringify(enriched) + '\n', 'utf-8');
+                if ((enriched.episodePassed && enriched.stepSuccess) || (enriched.stepSuccess && Number(enriched.chunkReturn ?? 0) >= 1.5)) {
+                  iterationGoldCandidates.push(enriched);
+                }
+              }
             }
 
             const replayRecord = {
@@ -1888,11 +2711,13 @@ export async function runContinuousTrainingLoop(): Promise<void> {
               iteration: iter,
               provider: 'local_gpu',
               taskId: task.id,
+              isHeldOut: taskIsHeldOut,
               workerId: worker.id,
               botUsername: worker.botUsername,
               domain: task.domain,
               tier: task.tier,
-              prompt: task.prompt,
+              speaker: lastSpeaker,
+              prompt: lastEffectivePrompt,
               passed: grading.passed,
               score: grading.score,
               rawReward: grading.rawReward,
@@ -1935,24 +2760,29 @@ export async function runContinuousTrainingLoop(): Promise<void> {
       }
 
       // Iteration summary calculation across all sharded episodes
+      const evaluatedTasksCount = Object.values(domainStats).reduce((acc, s) => acc + s.total, 0);
+      const isPartialIteration = evaluatedTasksCount < numTasks;
       const iterPassRate = Number(((iterPassed / numTasks) * 100).toFixed(1));
       const iterMeanScore = Number((iterScoreSum / numTasks).toFixed(1));
       const iterTotalReward = Number(iterRewardSum.toFixed(1));
 
-      state.latestMeanScore = iterMeanScore;
-      state.latestPassRate = iterPassRate;
-      state.latestReward = iterTotalReward;
+      let isNewBest = false;
+      if (!isPartialIteration) {
+        state.latestMeanScore = iterMeanScore;
+        state.latestPassRate = iterPassRate;
+        state.latestReward = iterTotalReward;
 
-      const isNewBestScore = iterMeanScore > state.bestMeanScore;
-      const isNewBestPass = iterPassRate > state.bestPassRate;
-      if (isNewBestScore) {
-        state.bestMeanScore = iterMeanScore;
-        state.bestIteration = iter;
+        const isNewBestScore = iterMeanScore > state.bestMeanScore;
+        const isNewBestPass = iterPassRate > state.bestPassRate;
+        if (isNewBestScore) {
+          state.bestMeanScore = iterMeanScore;
+          state.bestIteration = iter;
+        }
+        if (isNewBestPass) {
+          state.bestPassRate = iterPassRate;
+        }
+        isNewBest = isNewBestScore || isNewBestPass;
       }
-      if (isNewBestPass) {
-        state.bestPassRate = iterPassRate;
-      }
-      const isNewBest = isNewBestScore || isNewBestPass;
 
       // 1. Trigger RTX 5060 PPO + GRPO gradient update for System 1 Motor Reflex
       const venvPython = path.resolve(process.cwd(), 'neural_lab', '.venv', 'Scripts', 'python.exe');
@@ -1961,6 +2791,7 @@ export async function runContinuousTrainingLoop(): Promise<void> {
       const actScript = path.resolve(process.cwd(), 'neural_lab', 'train_action_head.py');
       let rlLossDelta = '';
       let slmLossDelta = '';
+      let slmUpdated = false;
       let actLossDelta = '';
       let actAimErrorDeg: number | undefined;
       let actDiscreteAccPct: number | undefined;
@@ -1987,7 +2818,7 @@ export async function runContinuousTrainingLoop(): Promise<void> {
           try {
             const pyArgs = [rlScript, '--epochs', '8', '--loop', String(iter)];
             if (isNewBest) pyArgs.push('--is-best');
-            const stdout = execFileSync(venvPython, pyArgs, { encoding: 'utf-8', timeout: 90000 });
+            const stdout = await runPythonScriptAsync(venvPython, pyArgs, 90000);
             const parsed = JSON.parse(stdout.trim().split('\n').pop() || '{}');
             rlLossDelta = `PPO: ${parsed.initialLoss} -> ${parsed.finalLoss} (${parsed.transitionsPerSecond} trans/s)`;
           } catch (err: any) {
@@ -1996,15 +2827,22 @@ export async function runContinuousTrainingLoop(): Promise<void> {
         }
 
         try {
-          // 2. Trigger RTX 5060 System 2 Cognitive SLM QLoRA Fine-Tuning ('Minecraft Savant')
+          // 2. Trigger RTX 5060 System 2 Cognitive SLM Hybrid DPO+NLL QLoRA Fine-Tuning ('Minecraft Savant')
           if (fs.existsSync(venvPython) && fs.existsSync(slmScript)) {
             try {
+              const slmLr = iter <= 15 ? '1.5e-4' : iter <= 50 ? '1e-4' : '5e-5';
               const slmArgs = [
                 slmScript,
                 '--epochs',
                 '1',
                 '--lr',
-                '5e-5',
+                slmLr,
+                '--dpo-beta',
+                '0.1',
+                '--nll-weight',
+                '0.3',
+                '--label-smoothing',
+                '0.04',
                 '--loop',
                 String(iter),
                 '--max-trajectories',
@@ -2020,12 +2858,17 @@ export async function runContinuousTrainingLoop(): Promise<void> {
 
               // Offload daemon's SLM to CPU to free VRAM for trainer
               try {
-                const pauseRes = await fetch('http://127.0.0.1:8765/pause_slm', { method: 'POST' });
+                const pauseRes = await fetch('http://127.0.0.1:8765/pause_slm', {
+                  method: 'POST',
+                  headers: { 'Connection': 'close' },
+                  signal: AbortSignal.timeout(30000),
+                });
                 await pauseRes.json();
                 await new Promise((r) => setTimeout(r, 2000));
               } catch {}
 
-              const slmOut = execFileSync(venvPython, slmArgs, { encoding: 'utf-8', timeout: 360000 });
+              const slmOut = await runPythonScriptAsync(venvPython, slmArgs, 480000);
+              slmUpdated = true;
               const slmMetricsPath = path.resolve(resultsDir, 'slm_training_metrics.json');
               if (fs.existsSync(slmMetricsPath)) {
                 const parsedSlm = JSON.parse(fs.readFileSync(slmMetricsPath, 'utf-8'));
@@ -2039,17 +2882,25 @@ export async function runContinuousTrainingLoop(): Promise<void> {
             }
           }
 
-          // 3. Trigger RTX 5060 80.8M Temporal Action Chunking Transformer (ACT) Fine-Tuning
+          // 3. Trigger RTX 5060 211.4M Multi-Modal Action Transformer (ACT) PPO + Stratified Gold Fine-Tuning
+          if (iterationGoldCandidates.length > 0) {
+            try {
+              const goldStats = updateStratifiedMotorGoldBank(motorGoldPath, iterationGoldCandidates, 180);
+              console.log(`[TrainLoop] Stratified Motor Gold Bank updated: ${goldStats.totalSaved} balanced chunks across ${Object.keys(goldStats.perTool).length} tools.`);
+            } catch (gErr: any) {
+              console.warn(`[TrainLoop] Warning updating Stratified Motor Gold Bank: ${gErr?.message || gErr}`);
+            }
+          }
           if (fs.existsSync(venvPython) && fs.existsSync(actScript)) {
             try {
-              const actArgs = [actScript, '--epochs', '4', '--loop', String(iter)];
+              const actArgs = [actScript, '--epochs', '3', '--loop', String(iter)];
               if (isNewBest) actArgs.push('--is-best');
-              const actOut = execFileSync(venvPython, actArgs, { encoding: 'utf-8', timeout: 180000 });
+              const actOut = await runPythonScriptAsync(venvPython, actArgs, 180000);
               const parsedAct = JSON.parse(actOut.trim().split('\n').pop() || '{}');
               actAimErrorDeg = typeof parsedAct.aim_error_deg === 'number' ? parsedAct.aim_error_deg : undefined;
               actDiscreteAccPct =
                 typeof parsedAct.discrete_accuracy_pct === 'number' ? parsedAct.discrete_accuracy_pct : undefined;
-              actLossDelta = `ACT (80.8M): ${parsedAct.initial_loss} -> ${parsedAct.final_loss} (aim err: ${parsedAct.aim_error_deg}°, disc: ${parsedAct.discrete_accuracy_pct}%)`;
+              actLossDelta = `ACT (211.4M): ${parsedAct.initial_loss} -> ${parsedAct.final_loss} (aim err: ${parsedAct.aim_error_deg}°, disc: ${parsedAct.discrete_accuracy_pct}%)`;
             } catch (err: any) {
               actLossDelta = `ACT note: ${err.message}`;
             }
@@ -2063,6 +2914,7 @@ export async function runContinuousTrainingLoop(): Promise<void> {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json', 'Connection': 'close' },
                 body: JSON.stringify({ adapter_name: 'slm_minecraft_savant_latest' }),
+                signal: AbortSignal.timeout(90000),
               });
               if (reloadRes.ok) {
                 const rData: any = await reloadRes.json();
@@ -2081,7 +2933,9 @@ export async function runContinuousTrainingLoop(): Promise<void> {
             console.error(`[TrainLoop] ERROR: Could not confirm reload_adapter after 3 attempts! Respawning neural_daemon.py on a fresh CUDA context...`);
             try {
               await fetch('http://127.0.0.1:8765/shutdown', { method: 'POST', signal: AbortSignal.timeout(2000) }).catch(() => {});
-              await new Promise((r) => setTimeout(r, 2000));
+              await new Promise((r) => setTimeout(r, 1500));
+              forceKillPid(spawnedDaemonProc?.pid);
+              await new Promise((r) => setTimeout(r, 500));
               const daemonScript = path.resolve(process.cwd(), 'neural_lab', 'neural_daemon.py');
               const freshDaemon = spawn(venvPython, [daemonScript], {
                 detached: true,
@@ -2111,6 +2965,11 @@ export async function runContinuousTrainingLoop(): Promise<void> {
             }
           }
         }
+
+        // Keep JSONL buffers bounded so 500+ iteration sustained runs never hit disk or parse-timeout ceilings
+        trimJsonlFileIfTooLarge(motorChunksPath, 80 * 1024 * 1024, 5000);
+        trimJsonlFileIfTooLarge(transitionsPath, 50 * 1024 * 1024, 6000);
+        trimJsonlFileIfTooLarge(replayPath, 40 * 1024 * 1024, 3500);
 
         if (!isFinalCyclePlanned && !isShuttingDown) {
           // Reconnect worker bots and sparring partners cleanly to live server after backprop and adapter reload
@@ -2208,8 +3067,10 @@ export async function runContinuousTrainingLoop(): Promise<void> {
       if (fs.existsSync(slmMetricsPath)) {
         try {
           const m = JSON.parse(fs.readFileSync(slmMetricsPath, 'utf-8'));
-          slmInitLoss = m.initialLoss;
-          slmFinLoss = m.finalLoss;
+          if (m.loopIdx === iter && m.status === 'success') {
+            slmInitLoss = m.initialLoss;
+            slmFinLoss = m.finalLoss;
+          }
         } catch {}
       }
       if (actAimErrorDeg === undefined) {
@@ -2217,33 +3078,52 @@ export async function runContinuousTrainingLoop(): Promise<void> {
         if (fs.existsSync(actMetricsPath)) {
           try {
             const am = JSON.parse(fs.readFileSync(actMetricsPath, 'utf-8'));
-            actAimErrorDeg = am.aim_error_deg;
-            actDiscreteAccPct = am.discrete_accuracy_pct;
+            if (am.loopIdx === iter && am.status === 'success') {
+              actAimErrorDeg = am.aim_error_deg;
+              actDiscreteAccPct = am.discrete_accuracy_pct;
+            }
           } catch {}
         }
       }
 
-      state.history.push({
-        iteration: iter,
-        phase: `Exhaustive Loop (${numTasks} Tasks across ${concurrency} Sharded Bots${survivalWorker ? ' + Survival' : ''})`,
-        timestamp: new Date().toISOString(),
-        meanScore: iterMeanScore,
-        passRate: iterPassRate,
-        tasksPassed: iterPassed,
-        totalTasks: numTasks,
-        rawReward: iterTotalReward,
-        durationSeconds: Math.round((Date.now() - iterStartTime) / 1000),
-        slmInitialLoss: slmInitLoss,
-        slmFinalLoss: slmFinLoss,
-        actAimErrorDeg,
-        actDiscreteAccPct,
-        domainBreakdown,
-        survivalCampaign: survivalCampaignRes,
-        dragonSurvivalScore: dragonScore,
-        dragonMilestones: dragonMilestonesCount,
-        milestone: dragonScore !== undefined ? `Dragon Run: ${dragonScore.toFixed(0)}% (${dragonMilestonesCount}/8)` : undefined,
-      });
+      const heldOutMeanScore = heldOutTotal > 0 ? Number((heldOutScoreSum / heldOutTotal).toFixed(1)) : undefined;
+      const heldOutPassRate = heldOutTotal > 0 ? Number(((heldOutPassed / heldOutTotal) * 100).toFixed(1)) : undefined;
 
+      if (isPartialIteration) {
+        state.currentIteration = Math.max(0, state.currentIteration - 1);
+        console.log(
+          `[TrainLoop] Skipping partial iteration #${iter} (${evaluatedTasksCount}/${numTasks} tasks) from training_state history so curves stay clean.`
+        );
+      } else {
+        state.history.push({
+          iteration: iter,
+          phase: `Exhaustive Loop (${numTasks} Tasks across ${concurrency} Sharded Bots${survivalWorker ? ' + Survival' : ''})`,
+          timestamp: new Date().toISOString(),
+          meanScore: iterMeanScore,
+          passRate: iterPassRate,
+          tasksPassed: iterPassed,
+          totalTasks: numTasks,
+          heldOutMeanScore,
+          heldOutPassRate,
+          heldOutPassed: heldOutTotal > 0 ? heldOutPassed : undefined,
+          heldOutTotal: heldOutTotal > 0 ? heldOutTotal : undefined,
+          rawReward: iterTotalReward,
+          durationSeconds: Math.round((Date.now() - iterStartTime) / 1000),
+          slmInitialLoss: slmInitLoss,
+          slmFinalLoss: slmFinLoss,
+          actAimErrorDeg,
+          actDiscreteAccPct,
+          domainBreakdown,
+          survivalCampaign: survivalCampaignRes,
+          dragonSurvivalScore: dragonScore,
+          dragonMilestones: dragonMilestonesCount,
+          milestone: dragonScore !== undefined ? `Dragon Run: ${dragonScore.toFixed(0)}% (${dragonMilestonesCount}/8)` : undefined,
+        });
+      }
+
+      if (survivalCampaignRes?.goalPassed) {
+        state.activeSurvivalGoalIndex = ((state.activeSurvivalGoalIndex ?? 0) + 1) % SURVIVAL_CAMPAIGN_GOALS.length;
+      }
       saveTrainingState(isNewBest);
 
       const elapsedMinutes = ((Date.now() - iterStartTime) / 60000).toFixed(1);
@@ -2251,6 +3131,11 @@ export async function runContinuousTrainingLoop(): Promise<void> {
       console.log(
         `✓ [Iteration #${iter} Finished in ${elapsedMinutes}m] Pass Rate: ${iterPassed}/${numTasks} (${iterPassRate}%) | Mean Score: ${iterMeanScore}/100`
       );
+      if (heldOutMeanScore !== undefined) {
+        console.log(
+          `  20% Held-Out Eval:    ${heldOutPassed}/${heldOutTotal} (${heldOutPassRate}%) | Mean Score: ${heldOutMeanScore}/100`
+        );
+      }
       console.log(
         `  All-Time Best: ${state.bestMeanScore}/100 (${state.bestPassRate}% at Iteration #${state.bestIteration})`
       );
@@ -2260,9 +3145,10 @@ export async function runContinuousTrainingLoop(): Promise<void> {
         );
       }
       if (rlLossDelta) console.log(`  System 1 (PPO Reflex): ${rlLossDelta}`);
-      if (actLossDelta) console.log(`  System 1 (80.8M ACT):  ${actLossDelta}`);
+      if (actLossDelta) console.log(`  System 1 (211.4M ACT): ${actLossDelta}`);
       if (slmLossDelta) console.log(`  System 2 (SLM LoRA):   ${slmLossDelta}`);
-      console.log(`  Weights Updated: voxel_reflex_policy_latest.pt, action_head_latest.pt, & slm_minecraft_savant_latest/`);
+      const savedSlmLabel = slmUpdated ? ', & slm_minecraft_savant_latest/' : ' (SLM adapter unchanged)';
+      console.log(`  Weights Updated: voxel_reflex_policy_latest.pt, action_head_latest.pt${savedSlmLabel}`);
       if (isNewBest) {
         console.log(`  ⭐ NEW HIGH SCORE! Saved to: neural_lab/checkpoints/voxel_reflex_policy_best.pt`);
       }
@@ -2299,6 +3185,7 @@ export async function runContinuousTrainingLoop(): Promise<void> {
         try {
           await fetch('http://127.0.0.1:8765/shutdown', { method: 'POST', signal: AbortSignal.timeout(1500) }).catch(() => {});
         } catch {}
+        forceKillPid(spawnedDaemonProc.pid);
         try {
           spawnedDaemonProc.kill();
         } catch {}
@@ -2308,8 +3195,12 @@ export async function runContinuousTrainingLoop(): Promise<void> {
 }
 
 if (require.main === module) {
-  runContinuousTrainingLoop().catch((err) => {
-    console.error(`[TrainLoop Fatal Error]`, err);
-    process.exit(1);
-  });
+  runContinuousTrainingLoop()
+    .then(() => {
+      process.exit(0);
+    })
+    .catch((err) => {
+      console.error(`[TrainLoop Fatal Error]`, err);
+      process.exit(1);
+    });
 }

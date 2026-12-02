@@ -1,23 +1,24 @@
 {
-  "completedAt": "2026-11-23T01:30:17.206Z",
+  "completedAt": "2026-11-28T23:43:11.401Z",
   "totalStepsExecuted": 30,
-  "progressDepthScore": 0,
-  "progressDepthPercent": 0,
-  "efficiencyScore": 32,
+  "progressDepthScore": 10,
+  "progressDepthPercent": 10,
+  "efficiencyScore": 37,
   "efficiencyBreakdown": {
-    "parEfficiencyPercent": 0,
-    "actionSuccessPercent": 33,
+    "parEfficiencyPercent": 25,
+    "actionSuccessPercent": 17,
     "healthPreservationPercent": 100,
     "finalHealth": 20
   },
-  "milestonesAchievedCount": 0,
+  "milestonesAchievedCount": 1,
   "milestones": [
     {
       "id": "milestone_1_wood",
       "title": "Milestone 1: Wood Age (Logs / Planks / Crafting Table / Wooden Pickaxe)",
-      "achieved": false,
+      "achieved": true,
       "score": 10,
-      "details": "Harvest wood logs and assemble basic wooden tools."
+      "details": "Harvest wood logs and assemble basic wooden tools.",
+      "achievedAtStep": 12
     },
     {
       "id": "milestone_2_stone",
@@ -72,303 +73,285 @@
   "executedHistory": [
     {
       "stepNumber": 1,
-      "toolName": "gather_resource",
-      "args": {
-        "blockType": "log",
-        "count": 5
-      },
+      "toolName": "none",
+      "args": {},
       "success": false,
-      "summary": "Collected 0 log into inventory (0 blocks broken). Call explore_or_dig_for_ores (mode=\"staircase_mine\") to dig down to stone/ore layer! Current inventory: [empty]."
+      "summary": "Strict LLM benchmark mode: model failed to return valid JSON ({\"thought\": \"Step 1: Gather 3 birchPropertyParamsPropertyParamsPropertyParamsPro)."
     },
     {
       "stepNumber": 2,
-      "toolName": "gather_resource",
+      "toolName": "craft_item",
       "args": {
-        "blockType": "wood",
-        "count": 5
+        "itemName": "wooden_tool",
+        "count": 3
       },
       "success": false,
-      "summary": "Collected 0 wood into inventory (0 blocks broken). Call explore_or_dig_for_ores (mode=\"staircase_mine\") to dig down to stone/ore layer! Current inventory: [empty]."
+      "summary": "Unknown Minecraft item name \"wooden_tool\"."
     },
     {
       "stepNumber": 3,
       "toolName": "craft_item",
       "args": {
-        "itemName": "stick",
-        "count": 5
+        "itemName": "wooden_tool",
+        "count": 3
       },
       "success": false,
-      "summary": "Cannot craft stick: Requires 2 oak_planks. Craft oak_planks first. (Inventory: [empty])."
+      "summary": "Unknown Minecraft item name \"wooden_tool\"."
     },
     {
       "stepNumber": 4,
       "toolName": "craft_item",
       "args": {
-        "itemName": "wooden_axe",
+        "itemName": "crafting_table",
         "count": 1
       },
       "success": false,
-      "summary": "Cannot craft wooden_axe: A 3x3 crafting table is required to craft wooden_axe, but no table was nearby and placing one failed. (Inventory: [empty])."
+      "summary": "Cannot craft crafting_table: Requires 4 matching planks of any wood species. Gather any logs and craft planks first. (Inventory: [empty])."
     },
     {
       "stepNumber": 5,
-      "toolName": "gather_resource",
+      "toolName": "craft_item",
       "args": {
-        "blockType": "stone",
-        "count": 5
+        "itemName": "planks",
+        "count": 4
       },
       "success": false,
-      "summary": "Collected 0 stone into inventory (0 blocks broken). Stopped early: Missing required tool (wooden_pickaxe) to harvest stone (currently holding: hand) and lack materials in inventory to auto-craft a replacement. Current inventory: [empty]."
+      "summary": "Cannot craft oak_planks: Requires oak_log. Gather oak_log first. (Inventory: [empty])."
     },
     {
       "stepNumber": 6,
-      "toolName": "gather_resource",
+      "toolName": "craft_item",
       "args": {
-        "blockType": "dirt",
-        "count": 5
+        "itemName": "wooden_tool",
+        "count": 3
       },
-      "success": true,
-      "summary": "Harvested 5 dirt (4 blocks broken). Current inventory: [6x dirt, 1x dandelion]."
+      "success": false,
+      "summary": "Unknown Minecraft item name \"wooden_tool\"."
     },
     {
       "stepNumber": 7,
       "toolName": "craft_item",
       "args": {
-        "itemName": "dandelion_flower",
-        "count": 5
+        "itemName": "crafting_table",
+        "count": 1
       },
       "success": false,
-      "summary": "Unknown Minecraft item name \"dandelion_flower\"."
+      "summary": "Cannot craft crafting_table: Requires 4 matching planks of any wood species. Gather any logs and craft planks first. (Inventory: [empty])."
     },
     {
       "stepNumber": 8,
       "toolName": "craft_item",
       "args": {
-        "itemName": "stick",
-        "count": 5
+        "itemName": "wooden_tool",
+        "count": 3
       },
       "success": false,
-      "summary": "Cannot craft stick: Requires 2 oak_planks. Craft oak_planks first. (Inventory: [7x dirt, 1x dandelion])."
+      "summary": "Unknown Minecraft item name \"wooden_tool\"."
     },
     {
       "stepNumber": 9,
       "toolName": "craft_item",
       "args": {
-        "itemName": "oak_plank",
-        "count": 5
-      },
-      "success": false,
-      "summary": "Unknown Minecraft item name \"oak_plank\"."
-    },
-    {
-      "stepNumber": 10,
-      "toolName": "craft_item",
-      "args": {
-        "itemName": "wooden_pickaxe",
+        "itemName": "crafting_table",
         "count": 1
       },
       "success": false,
-      "summary": "Cannot craft wooden_pickaxe: Requires 3 oak_planks and 2 sticks. (Inventory: [7x dirt, 1x dandelion])."
+      "summary": "Cannot craft crafting_table: Requires 4 matching planks of any wood species. Gather any logs and craft planks first. (Inventory: [empty])."
+    },
+    {
+      "stepNumber": 10,
+      "toolName": "gather_resource",
+      "args": {
+        "blockType": "birch_log",
+        "count": 3
+      },
+      "success": true,
+      "summary": "Harvested 2 birch_log (3 blocks broken). Current inventory: [2x birch_log]."
     },
     {
       "stepNumber": 11,
-      "toolName": "gather_resource",
+      "toolName": "craft_item",
       "args": {
-        "blockType": "log",
-        "count": 5
+        "itemName": "wooden_tool",
+        "count": 3
       },
       "success": false,
-      "summary": "Collected 0 log into inventory (0 blocks broken). Call explore_or_dig_for_ores (mode=\"staircase_mine\") to dig down to stone/ore layer! Current inventory: [7x dirt, 1x dandelion]."
+      "summary": "Unknown Minecraft item name \"wooden_tool\"."
     },
     {
       "stepNumber": 12,
-      "toolName": "gather_resource",
+      "toolName": "craft_item",
       "args": {
-        "blockType": "log",
-        "count": 5
+        "itemName": "planks",
+        "count": 4
       },
-      "success": false,
-      "summary": "Collected 0 log into inventory (0 blocks broken). Call explore_or_dig_for_ores (mode=\"staircase_mine\") to dig down to stone/ore layer! Current inventory: [7x dirt, 1x dandelion]."
+      "success": true,
+      "summary": "Successfully crafted 4x birch_planks!"
     },
     {
       "stepNumber": 13,
-      "toolName": "gather_resource",
+      "toolName": "craft_item",
       "args": {
-        "blockType": "dirt",
-        "count": 5
+        "itemName": "wooden_tool",
+        "count": 3
       },
-      "success": true,
-      "summary": "Harvested 5 dirt (4 blocks broken). Current inventory: [12x dirt, 1x dandelion]."
+      "success": false,
+      "summary": "Unknown Minecraft item name \"wooden_tool\"."
     },
     {
       "stepNumber": 14,
-      "toolName": "gather_resource",
+      "toolName": "craft_item",
       "args": {
-        "blockType": "dirt",
-        "count": 5
+        "itemName": "crafting_table",
+        "count": 1
       },
       "success": true,
-      "summary": "Harvested 5 dirt (6 blocks broken). Current inventory: [17x dirt, 1x dandelion]."
+      "summary": "Successfully crafted 1x crafting_table!"
     },
     {
       "stepNumber": 15,
-      "toolName": "gather_resource",
-      "args": {
-        "blockType": "log",
-        "count": 5
-      },
+      "toolName": "none",
+      "args": {},
       "success": false,
-      "summary": "Collected 0 log into inventory (0 blocks broken). Call explore_or_dig_for_ores (mode=\"staircase_mine\") to dig down to stone/ore layer! Current inventory: [18x dirt, 1x dandelion]."
+      "summary": "Step 15: CraftPropertyParamsPropertyParamsPropertyParamsPropertyParamsPropertyParamsPropertyParamsPropertyParamsPropertyParams_PARAMSPropertyParamsPropertyParamsPropertyParamsPropertyParamsPropertyParamsPropertyParamsPropertyParams.ParamsPropertyParamsPropertyParamsPropertyParamsPropertyParamsPropertyParamsPropertyParamsPropertyParams ParamsPropertyParamsPropertyParamsPropertyParamsPropertyParamsPropertyParamsPropertyParamsPropertyParamsParamsPropertyParamsPropertyParamsPropertyParamsPropertyParamsPropertyParamsPropertyParamsPropertyParams.paramsPropertyParamsPropertyParamsPropertyParamsPropertyParamsPropertyParamsPropertyParams_PARAMS.ParamsPropertyParamsPropertyParamsPropertyParamsPropertyParamsPropertyParams.ParamsPropertyParams.ParamsPropertyParamsPropertyParamsPropertyParamsPropertyParams_paramsPropertyParamsPropertyParamsPropertyParamsPropertyParamsPropertyParamsPropertyParamsParams.ParamsPropertyParams.ParamsPropertyParamsPropertyParamsPropertyParams.ParamsPropertyParams.paramsPropertyParamsPropertyParamsPropertyParams_PARAMS=params"
     },
     {
       "stepNumber": 16,
-      "toolName": "gather_resource",
+      "toolName": "craft_item",
       "args": {
-        "blockType": "dirt",
-        "count": 5
+        "itemName": "wooden_tool",
+        "count": 3
       },
-      "success": true,
-      "summary": "Harvested 5 dirt (6 blocks broken). Current inventory: [23x dirt, 1x dandelion]."
+      "success": false,
+      "summary": "Unknown Minecraft item name \"wooden_tool\"."
     },
     {
       "stepNumber": 17,
-      "toolName": "gather_resource",
+      "toolName": "craft_item",
       "args": {
-        "blockType": "dirt",
-        "count": 5
+        "itemName": "wooden_tool",
+        "count": 3
       },
-      "success": true,
-      "summary": "Harvested 5 dirt (6 blocks broken). Current inventory: [29x dirt, 1x dandelion]."
+      "success": false,
+      "summary": "Unknown Minecraft item name \"wooden_tool\"."
     },
     {
       "stepNumber": 18,
-      "toolName": "gather_resource",
-      "args": {
-        "blockType": "log",
-        "count": 5
-      },
+      "toolName": "none",
+      "args": {},
       "success": false,
-      "summary": "Collected 0 log into inventory (0 blocks broken). Call explore_or_dig_for_ores (mode=\"staircase_mine\") to dig down to stone/ore layer! Current inventory: [30x dirt, 1x dandelion]."
+      "summary": "Strict LLM benchmark mode: model failed to return valid continuation JSON."
     },
     {
       "stepNumber": 19,
-      "toolName": "gather_resource",
+      "toolName": "craft_item",
       "args": {
-        "blockType": "log",
-        "count": 5
+        "itemName": "crafting_table",
+        "count": 1
       },
       "success": false,
-      "summary": "Collected 0 log into inventory (0 blocks broken). Call explore_or_dig_for_ores (mode=\"staircase_mine\") to dig down to stone/ore layer! Current inventory: [30x dirt, 1x dandelion]."
+      "summary": "Cannot craft crafting_table: Requires 4 matching planks of any wood species. Gather any logs and craft planks first. (Inventory: [2x birch_log, 1x crafting_table])."
     },
     {
       "stepNumber": 20,
-      "toolName": "gather_resource",
+      "toolName": "craft_item",
       "args": {
-        "blockType": "dirt",
-        "count": 5
+        "itemName": "planks",
+        "count": 4
       },
       "success": true,
-      "summary": "Harvested 5 dirt (3 blocks broken). Current inventory: [35x dirt, 1x dandelion]."
+      "summary": "Successfully crafted 4x birch_planks!"
     },
     {
       "stepNumber": 21,
       "toolName": "craft_item",
       "args": {
-        "itemName": "stick",
-        "count": 5
+        "itemName": "wooden_tool",
+        "count": 3
       },
       "success": false,
-      "summary": "Cannot craft stick: Requires 2 oak_planks. Craft oak_planks first. (Inventory: [36x dirt, 1x dandelion])."
+      "summary": "Unknown Minecraft item name \"wooden_tool\"."
     },
     {
       "stepNumber": 22,
-      "toolName": "gather_resource",
+      "toolName": "craft_item",
       "args": {
-        "blockType": "oak_plank",
-        "count": 2
+        "itemName": "wooden_tool",
+        "count": 3
       },
       "success": false,
-      "summary": "Collected 0 oak_plank into inventory (0 blocks broken). Call explore_or_dig_for_ores (mode=\"staircase_mine\") to dig down to stone/ore layer! Current inventory: [36x dirt, 1x dandelion]."
+      "summary": "Unknown Minecraft item name \"wooden_tool\"."
     },
     {
       "stepNumber": 23,
-      "toolName": "craft_item",
-      "args": {
-        "itemName": "wooden_axe",
-        "count": 1
-      },
+      "toolName": "none",
+      "args": {},
       "success": false,
-      "summary": "Cannot craft wooden_axe: A 3x3 crafting table is required to craft wooden_axe, but no table was nearby and placing one failed. (Inventory: [36x dirt, 1x dandelion])."
+      "summary": "Strict LLM benchmark mode: model failed to return valid continuation JSON."
     },
     {
       "stepNumber": 24,
-      "toolName": "gather_resource",
+      "toolName": "craft_item",
       "args": {
-        "blockType": "dirt",
-        "count": 5
+        "itemName": "crafting_table",
+        "count": 1
       },
       "success": true,
-      "summary": "Harvested 5 dirt (6 blocks broken). Current inventory: [41x dirt, 1x dandelion]."
+      "summary": "Successfully crafted 1x crafting_table!"
     },
     {
       "stepNumber": 25,
-      "toolName": "gather_resource",
+      "toolName": "craft_item",
       "args": {
-        "blockType": "dirt",
-        "count": 5
+        "itemName": "wooden_tool",
+        "count": 3
       },
-      "success": true,
-      "summary": "Harvested 5 dirt (6 blocks broken). Current inventory: [47x dirt, 1x dandelion]."
+      "success": false,
+      "summary": "Unknown Minecraft item name \"wooden_tool\"."
     },
     {
       "stepNumber": 26,
-      "toolName": "gather_resource",
+      "toolName": "craft_item",
       "args": {
-        "blockType": "dirt",
-        "count": 5
+        "itemName": "wooden_tool",
+        "count": 3
       },
-      "success": true,
-      "summary": "Harvested 5 dirt (5 blocks broken). Current inventory: [53x dirt, 1x dandelion]."
+      "success": false,
+      "summary": "Unknown Minecraft item name \"wooden_tool\"."
     },
     {
       "stepNumber": 27,
-      "toolName": "gather_resource",
-      "args": {
-        "blockType": "log",
-        "count": 5
-      },
+      "toolName": "none",
+      "args": {},
       "success": false,
-      "summary": "Collected 0 log into inventory (0 blocks broken). Call explore_or_dig_for_ores (mode=\"staircase_mine\") to dig down to stone/ore layer! Current inventory: [54x dirt, 1x dandelion]."
+      "summary": "Strict LLM benchmark mode: model failed to return valid continuation JSON."
     },
     {
       "stepNumber": 28,
       "toolName": "craft_item",
       "args": {
-        "itemName": "stick",
-        "count": 5
+        "itemName": "wooden_tool",
+        "count": 3
       },
       "success": false,
-      "summary": "Cannot craft stick: Requires 2 oak_planks. Craft oak_planks first. (Inventory: [54x dirt, 1x dandelion])."
+      "summary": "Unknown Minecraft item name \"wooden_tool\"."
     },
     {
       "stepNumber": 29,
-      "toolName": "gather_resource",
+      "toolName": "craft_item",
       "args": {
-        "blockType": "dirt",
-        "count": 5
+        "itemName": "wooden_tool",
+        "count": 3
       },
-      "success": true,
-      "summary": "Harvested 6 dirt (5 blocks broken). Current inventory: [60x dirt, 1x dandelion]."
+      "success": false,
+      "summary": "Unknown Minecraft item name \"wooden_tool\"."
     },
     {
       "stepNumber": 30,
-      "toolName": "craft_item",
-      "args": {
-        "itemName": "wooden_hoe",
-        "count": 1
-      },
+      "toolName": "none",
+      "args": {},
       "success": false,
-      "summary": "Cannot craft wooden_hoe: A 3x3 crafting table is required to craft wooden_hoe, but no table was nearby and placing one failed. (Inventory: [60x dirt, 1x dandelion])."
+      "summary": "Strict LLM benchmark mode: model failed to return valid continuation JSON."
     }
   ]
 }

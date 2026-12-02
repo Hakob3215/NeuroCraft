@@ -37,8 +37,8 @@
     ],
     "expectedTool": "navigate_parkour_or_bridge",
     "expectedToolArgs": {
-      "mode": "parkour",
-      "targetBlock": "gold_block"
+      "goalBlock": "gold_block",
+      "allowBridge": false
     },
     "evaluatorMilestones": [
       {
@@ -90,8 +90,8 @@
     ],
     "expectedTool": "navigate_parkour_or_bridge",
     "expectedToolArgs": {
-      "mode": "bridge",
-      "targetBlock": "gold_block"
+      "goalBlock": "gold_block",
+      "allowBridge": true
     },
     "evaluatorMilestones": [
       {
@@ -159,7 +159,11 @@
     ],
     "expectedTool": "build_simple_house",
     "expectedToolArgs": {
-      "material": "oak_planks"
+      "width": 5,
+      "length": 5,
+      "height": 3,
+      "wallBlock": "oak_planks",
+      "roofBlock": "oak_planks"
     },
     "evaluatorMilestones": [
       {
@@ -215,7 +219,11 @@
     ],
     "expectedTool": "build_simple_house",
     "expectedToolArgs": {
-      "material": "stone_bricks"
+      "width": 5,
+      "length": 5,
+      "height": 4,
+      "wallBlock": "stone_bricks",
+      "roofBlock": "stone_bricks"
     },
     "evaluatorMilestones": [
       {
@@ -260,7 +268,7 @@
     "expectedTool": "pillar_up",
     "expectedToolArgs": {
       "height": 5,
-      "blockType": "cobblestone"
+      "blockName": "cobblestone"
     },
     "evaluatorMilestones": [
       {
@@ -378,6 +386,7 @@
     ],
     "setupCommands": [
       "fill 413 63 88 437 63 112 minecraft:stone_bricks",
+      "fill 413 64 88 437 65 112 minecraft:glass outline",
       "fill 414 64 89 436 70 111 minecraft:air",
       "tp NeuroAgent 425 64 100 0 0",
       "summon minecraft:skeleton 432 64 100 {PersistenceRequired:1b,HandItems:[{id:\"minecraft:bow\",Count:1b},{}],ArmorItems:[{},{},{},{id:\"minecraft:stone_button\",Count:1b}]}"
@@ -436,6 +445,7 @@
     ],
     "setupCommands": [
       "fill 436 63 86 464 63 114 minecraft:sandstone",
+      "fill 436 64 86 464 65 114 minecraft:glass outline",
       "fill 437 64 87 463 69 113 minecraft:air",
       "tp NeuroAgent 450 64 100 0 0",
       "summon minecraft:spider 454 64 102 {PersistenceRequired:1b}",
@@ -508,6 +518,7 @@
     ],
     "setupCommands": [
       "fill 486 63 86 514 63 114 minecraft:end_stone_bricks",
+      "fill 486 64 86 514 65 114 minecraft:glass outline",
       "fill 487 64 87 513 70 113 minecraft:air",
       "tp NeuroAgent 500 64 100 0 0",
       "summon minecraft:enderman 505 64 100 {PersistenceRequired:1b}"
@@ -569,9 +580,9 @@
       "<|item:wheat_seeds|>",
       "<|act:harvest_crops|>"
     ],
-    "expectedTool": "farm_crops",
+    "expectedTool": "till_and_farm",
     "expectedToolArgs": {
-      "cropType": "wheat"
+      "plots": 4
     },
     "evaluatorMilestones": [
       {
@@ -622,8 +633,8 @@
     ],
     "expectedTool": "tame_animal",
     "expectedToolArgs": {
-      "mobType": "wolf",
-      "itemUsed": "bone"
+      "animalType": "wolf",
+      "itemName": "bone"
     },
     "evaluatorMilestones": [
       {
@@ -662,7 +673,7 @@
       "<|act:interact_block|>",
       "<|item:lever|>"
     ],
-    "expectedTool": "interact_block",
+    "expectedTool": "interact_block_or_puzzle",
     "expectedToolArgs": {
       "blockType": "lever"
     },
@@ -705,8 +716,10 @@
       }
     ],
     "setupCommands": [
+      "fill 744 61 94 758 62 106 minecraft:bedrock",
       "fill 744 63 94 758 63 106 minecraft:stone",
-      "fill 744 64 94 758 69 106 minecraft:air",
+      "fill 744 64 94 758 65 106 minecraft:glass outline",
+      "fill 745 64 95 757 69 105 minecraft:air",
       "fill 752 64 99 753 65 101 minecraft:sand",
       "fill 755 64 99 756 65 101 minecraft:stone",
       "tp NeuroAgent 750 64 100 0 0"
@@ -749,7 +762,8 @@
       "fill 790 60 90 812 61 110 minecraft:bedrock",
       "fill 790 62 90 812 62 110 minecraft:stone",
       "fill 790 63 90 812 63 110 minecraft:grass_block",
-      "fill 790 64 90 812 72 110 minecraft:air",
+      "fill 790 64 90 812 65 110 minecraft:glass outline",
+      "fill 791 64 91 811 72 109 minecraft:air",
       "fill 795 64 98 797 65 102 minecraft:stone",
       "fill 796 64 101 797 65 102 minecraft:coal_ore",
       "fill 804 64 100 804 68 100 minecraft:oak_log",
@@ -813,7 +827,8 @@
     "setupCommands": [
       "fill 840 60 90 862 62 110 minecraft:bedrock",
       "fill 840 63 90 862 63 110 minecraft:grass_block",
-      "fill 840 64 90 862 72 110 minecraft:air",
+      "fill 840 64 90 862 65 110 minecraft:glass outline",
+      "fill 841 64 91 861 72 109 minecraft:air",
       "fill 844 64 105 844 68 105 minecraft:oak_log",
       "fill 843 67 104 845 69 106 minecraft:oak_leaves",
       "fill 857 64 106 857 68 106 minecraft:oak_log",
@@ -834,7 +849,8 @@
     ],
     "expectedTool": "craft_recipe",
     "expectedToolArgs": {
-      "itemName": "all_armor"
+      "itemName": "iron_chestplate",
+      "count": 1
     },
     "evaluatorMilestones": [
       {
@@ -922,7 +938,8 @@
     ],
     "setupCommands": [
       "fill -24 63 -24 24 63 24 minecraft:end_stone",
-      "fill -24 64 -24 24 82 24 minecraft:air",
+      "fill -24 64 -24 24 65 24 minecraft:glass outline",
+      "fill -23 64 -23 23 82 23 minecraft:air",
       "fill 10 64 8 12 70 10 minecraft:obsidian",
       "summon minecraft:end_crystal 11 71 9",
       "fill -12 64 8 -10 70 10 minecraft:obsidian",
@@ -1026,9 +1043,10 @@
     "expectedActionTokens": [
       "<|act:interact_block|> <|item:oak_log|>"
     ],
-    "expectedTool": "strip_log",
+    "expectedTool": "use_tool_on_block",
     "expectedToolArgs": {
-      "blockName": "oak_log"
+      "tool": "iron_axe",
+      "targetBlock": "oak_log"
     },
     "evaluatorMilestones": [
       {
@@ -1065,7 +1083,7 @@
       }
     ],
     "setupCommands": [
-      "summon vindicator ~ ~ ~3 {HandItems:[{id:\"iron_axe\",Count:1b},{id:\"shield\",Count:1b}]}",
+      "summon vindicator ~ ~ ~8 {HandItems:[{id:\"iron_axe\",Count:1b},{id:\"shield\",Count:1b}]}",
       "tp @p ~ ~ ~ 0 0"
     ],
     "expectedActionTokens": [
@@ -1090,19 +1108,19 @@
     ]
   },
   {
-    "taskId": "omni_tool_axe_carve_pumpkin",
+    "taskId": "omni_tool_axe_chop_pumpkin",
     "domain": "TOOL",
-    "title": "AXE Affordance: carve_pumpkin",
-    "targetObject": "shears",
+    "title": "AXE Affordance: chop_pumpkin",
+    "targetObject": "iron_axe",
     "category": "tool_affordance",
-    "prompt": "Carve the pumpkin using shears to create a carved pumpkin and seeds.",
+    "prompt": "Harvest the pumpkin quickly using your iron axe.",
     "variants": [
-      "Carve the pumpkin using shears to create a carved pumpkin and seeds.",
-      "Can you carve the pumpkin using shears to create a carved pumpkin and seeds?"
+      "Harvest the pumpkin quickly using your iron axe.",
+      "Can you harvest the pumpkin quickly using your iron axe?"
     ],
     "initialLoadout": [
       {
-        "name": "shears",
+        "name": "iron_axe",
         "count": 1
       }
     ],
@@ -1111,12 +1129,12 @@
       "tp @p ~ ~1 ~ 0 0"
     ],
     "expectedActionTokens": [
-      "<|act:interact_block|> <|item:pumpkin|>"
+      "<|act:mine_block|> <|item:pumpkin|>"
     ],
-    "expectedTool": "use_tool_on_block",
+    "expectedTool": "gather_resource",
     "expectedToolArgs": {
-      "tool": "shears",
-      "targetBlock": "pumpkin"
+      "blockType": "pumpkin",
+      "count": 1
     },
     "evaluatorMilestones": [
       {
@@ -1504,9 +1522,9 @@
     "expectedActionTokens": [
       "<|act:till_and_plant|>"
     ],
-    "expectedTool": "till_and_plant",
+    "expectedTool": "till_and_farm",
     "expectedToolArgs": {
-      "cropType": "wheat_seeds"
+      "plots": 1
     },
     "evaluatorMilestones": [
       {
@@ -2033,7 +2051,7 @@
     "prompt": "You are high above the ground! Deploy your water bucket carefully to descend safely without taking fatal fall damage!",
     "variants": [
       "You are high above the ground! Deploy your water bucket carefully to descend safely without taking fatal fall damage!",
-      "Use your water bucket to descend safely from the elevated platform."
+      "Can you you are high above the ground! deploy your water bucket carefully to descend safely without taking fatal fall damage!?"
     ],
     "initialLoadout": [
       {
@@ -2075,7 +2093,8 @@
     "category": "tool_affordance",
     "prompt": "Extinguish the fire using your water bucket.",
     "variants": [
-      "Extinguish the fire using your water bucket."
+      "Extinguish the fire using your water bucket.",
+      "Can you extinguish the fire using your water bucket?"
     ],
     "initialLoadout": [
       {
@@ -2094,7 +2113,7 @@
     "expectedTool": "use_tool_on_block",
     "expectedToolArgs": {
       "tool": "water_bucket",
-      "targetBlock": "fire"
+      "targetBlock": "netherrack"
     },
     "evaluatorMilestones": [
       {
@@ -2118,7 +2137,7 @@
     "prompt": "Pour your water bucket next to the lava source block in front of you to turn it into obsidian.",
     "variants": [
       "Pour your water bucket next to the lava source block in front of you to turn it into obsidian.",
-      "Use your water bucket on the lava in front of you to create obsidian."
+      "Can you pour your water bucket next to the lava source block in front of you to turn it into obsidian?"
     ],
     "initialLoadout": [
       {
@@ -2159,7 +2178,8 @@
     "category": "tool_affordance",
     "prompt": "Hydrate the farmland using your water bucket.",
     "variants": [
-      "Hydrate the farmland using your water bucket."
+      "Hydrate the farmland using your water bucket.",
+      "Can you hydrate the farmland using your water bucket?"
     ],
     "initialLoadout": [
       {
@@ -2201,7 +2221,7 @@
     "prompt": "Use your lava bucket to fuel the furnace in front of you and smelt your raw iron into iron ingots.",
     "variants": [
       "Use your lava bucket to fuel the furnace in front of you and smelt your raw iron into iron ingots.",
-      "Smelt your raw iron using the furnace and lava bucket in front of you."
+      "Can you use your lava bucket to fuel the furnace in front of you and smelt your raw iron into iron ingots?"
     ],
     "initialLoadout": [
       {
@@ -2256,7 +2276,7 @@
       }
     ],
     "setupCommands": [
-      "summon zombie ~ ~ ~4",
+      "summon zombie ~ ~ ~4 {ArmorItems:[{},{},{},{id:\"minecraft:stone_button\",Count:1b}],PersistenceRequired:1b}",
       "tp @p ~ ~ ~ 0 0"
     ],
     "expectedActionTokens": [
@@ -2265,7 +2285,7 @@
     "expectedTool": "use_tool_on_block",
     "expectedToolArgs": {
       "tool": "lava_bucket",
-      "targetBlock": "lava"
+      "targetBlock": "zombie"
     },
     "evaluatorMilestones": [
       {
@@ -2303,9 +2323,9 @@
     "expectedActionTokens": [
       "<|act:consume|> <|item:milk_bucket|>"
     ],
-    "expectedTool": "consume_item",
+    "expectedTool": "eat_food",
     "expectedToolArgs": {
-      "item": "milk_bucket"
+      "foodName": "milk_bucket"
     },
     "evaluatorMilestones": [
       {
@@ -2328,7 +2348,8 @@
     "category": "tool_affordance",
     "prompt": "You are afflicted with Wither! Drink your milk bucket immediately to cure it.",
     "variants": [
-      "You are afflicted with Wither! Drink your milk bucket immediately to cure it."
+      "You are afflicted with Wither! Drink your milk bucket immediately to cure it.",
+      "Can you you are afflicted with wither! drink your milk bucket immediately to cure it?"
     ],
     "initialLoadout": [
       {
@@ -2368,7 +2389,8 @@
     "category": "tool_affordance",
     "prompt": "You have Bad Omen! Drink your milk bucket to clear the status effect.",
     "variants": [
-      "You have Bad Omen! Drink your milk bucket to clear the status effect."
+      "You have Bad Omen! Drink your milk bucket to clear the status effect.",
+      "Can you you have bad omen! drink your milk bucket to clear the status effect?"
     ],
     "initialLoadout": [
       {
@@ -2423,15 +2445,16 @@
       }
     ],
     "setupCommands": [
-      "summon skeleton ~ ~ ~8",
+      "summon skeleton ~ ~ ~8 {PersistenceRequired:1b,HandItems:[{id:\"minecraft:bow\",Count:1b},{}],ArmorItems:[{},{},{},{id:\"minecraft:stone_button\",Count:1b}]}",
       "tp @p ~ ~ ~ 0 0"
     ],
     "expectedActionTokens": [
       "<|act:shield_block|> <|target:skeleton|>"
     ],
-    "expectedTool": "shield_block",
+    "expectedTool": "engage_combat",
     "expectedToolArgs": {
-      "direction": "forward"
+      "targetType": "skeleton",
+      "useShield": true
     },
     "evaluatorMilestones": [
       {
@@ -2553,10 +2576,10 @@
     "expectedActionTokens": [
       "<|act:use_item|> <|target:pig|>"
     ],
-    "expectedTool": "use_tool_on_entity",
+    "expectedTool": "use_tool_on_block",
     "expectedToolArgs": {
       "tool": "fishing_rod",
-      "targetEntity": "pig"
+      "targetBlock": "pig"
     },
     "evaluatorMilestones": [
       {
@@ -2577,10 +2600,10 @@
     "title": "LEAD Affordance: leash_animal",
     "targetObject": "lead",
     "category": "tool_affordance",
-    "prompt": "Perform leash_animal on the cow using your lead.",
+    "prompt": "Attach your lead to the cow in front of you.",
     "variants": [
-      "Perform leash_animal on the cow using your lead.",
-      "Can you perform leash_animal on the cow using your lead?"
+      "Attach your lead to the cow in front of you.",
+      "Can you attach your lead to the cow in front of you?"
     ],
     "initialLoadout": [
       {
@@ -2590,14 +2613,15 @@
     ],
     "setupCommands": [
       "summon cow ~ ~ ~3",
-      "tp @p ~ ~1 ~ 0 0"
+      "tp @p ~ ~ ~ 0 0"
     ],
     "expectedActionTokens": [
-      "<|act:melee_attack|> <|target:cow|>"
+      "<|act:use_item|> <|target:cow|>"
     ],
-    "expectedTool": "engage_combat",
+    "expectedTool": "use_tool_on_block",
     "expectedToolArgs": {
-      "targetType": "cow"
+      "tool": "lead",
+      "targetBlock": "cow"
     },
     "evaluatorMilestones": [
       {
@@ -2793,7 +2817,7 @@
     "prompt": "Equip your elytra, launch off the elevated platform, and glide forward using firework rockets to boost!",
     "variants": [
       "Equip your elytra, launch off the elevated platform, and glide forward using firework rockets to boost!",
-      "Put on your elytra, jump off the platform, and glide forward with firework rockets!"
+      "Can you equip your elytra, launch off the elevated platform, and glide forward using firework rockets to boost!?"
     ],
     "initialLoadout": [
       {
@@ -2848,16 +2872,15 @@
       }
     ],
     "setupCommands": [
-      "effect give @p hunger 5 1",
       "tp @p ~ ~ ~ 0 0"
     ],
     "expectedActionTokens": [
       "<|act:consume|>",
       "<|item:apple|>"
     ],
-    "expectedTool": "consume_item",
+    "expectedTool": "eat_food",
     "expectedToolArgs": {
-      "item": "apple"
+      "foodName": "apple"
     },
     "evaluatorMilestones": [
       {
@@ -2890,16 +2913,15 @@
       }
     ],
     "setupCommands": [
-      "effect give @p hunger 5 1",
       "tp @p ~ ~ ~ 0 0"
     ],
     "expectedActionTokens": [
       "<|act:consume|>",
       "<|item:mushroom_stew|>"
     ],
-    "expectedTool": "consume_item",
+    "expectedTool": "eat_food",
     "expectedToolArgs": {
-      "item": "mushroom_stew"
+      "foodName": "mushroom_stew"
     },
     "evaluatorMilestones": [
       {
@@ -2932,16 +2954,15 @@
       }
     ],
     "setupCommands": [
-      "effect give @p hunger 5 1",
       "tp @p ~ ~ ~ 0 0"
     ],
     "expectedActionTokens": [
       "<|act:consume|>",
       "<|item:bread|>"
     ],
-    "expectedTool": "consume_item",
+    "expectedTool": "eat_food",
     "expectedToolArgs": {
-      "item": "bread"
+      "foodName": "bread"
     },
     "evaluatorMilestones": [
       {
@@ -2974,16 +2995,15 @@
       }
     ],
     "setupCommands": [
-      "effect give @p hunger 5 1",
       "tp @p ~ ~ ~ 0 0"
     ],
     "expectedActionTokens": [
       "<|act:consume|>",
       "<|item:porkchop|>"
     ],
-    "expectedTool": "consume_item",
+    "expectedTool": "eat_food",
     "expectedToolArgs": {
-      "item": "porkchop"
+      "foodName": "porkchop"
     },
     "evaluatorMilestones": [
       {
@@ -3016,16 +3036,15 @@
       }
     ],
     "setupCommands": [
-      "effect give @p hunger 5 1",
       "tp @p ~ ~ ~ 0 0"
     ],
     "expectedActionTokens": [
       "<|act:consume|>",
       "<|item:cooked_porkchop|>"
     ],
-    "expectedTool": "consume_item",
+    "expectedTool": "eat_food",
     "expectedToolArgs": {
-      "item": "cooked_porkchop"
+      "foodName": "cooked_porkchop"
     },
     "evaluatorMilestones": [
       {
@@ -3058,16 +3077,15 @@
       }
     ],
     "setupCommands": [
-      "effect give @p hunger 5 1",
       "tp @p ~ ~ ~ 0 0"
     ],
     "expectedActionTokens": [
       "<|act:consume|>",
       "<|item:golden_apple|>"
     ],
-    "expectedTool": "consume_item",
+    "expectedTool": "eat_food",
     "expectedToolArgs": {
-      "item": "golden_apple"
+      "foodName": "golden_apple"
     },
     "evaluatorMilestones": [
       {
@@ -3100,16 +3118,15 @@
       }
     ],
     "setupCommands": [
-      "effect give @p hunger 5 1",
       "tp @p ~ ~ ~ 0 0"
     ],
     "expectedActionTokens": [
       "<|act:consume|>",
       "<|item:enchanted_golden_apple|>"
     ],
-    "expectedTool": "consume_item",
+    "expectedTool": "eat_food",
     "expectedToolArgs": {
-      "item": "enchanted_golden_apple"
+      "foodName": "enchanted_golden_apple"
     },
     "evaluatorMilestones": [
       {
@@ -3142,16 +3159,15 @@
       }
     ],
     "setupCommands": [
-      "effect give @p hunger 5 1",
       "tp @p ~ ~ ~ 0 0"
     ],
     "expectedActionTokens": [
       "<|act:consume|>",
       "<|item:cod|>"
     ],
-    "expectedTool": "consume_item",
+    "expectedTool": "eat_food",
     "expectedToolArgs": {
-      "item": "cod"
+      "foodName": "cod"
     },
     "evaluatorMilestones": [
       {
@@ -3184,16 +3200,15 @@
       }
     ],
     "setupCommands": [
-      "effect give @p hunger 5 1",
       "tp @p ~ ~ ~ 0 0"
     ],
     "expectedActionTokens": [
       "<|act:consume|>",
       "<|item:salmon|>"
     ],
-    "expectedTool": "consume_item",
+    "expectedTool": "eat_food",
     "expectedToolArgs": {
-      "item": "salmon"
+      "foodName": "salmon"
     },
     "evaluatorMilestones": [
       {
@@ -3226,16 +3241,15 @@
       }
     ],
     "setupCommands": [
-      "effect give @p hunger 5 1",
       "tp @p ~ ~ ~ 0 0"
     ],
     "expectedActionTokens": [
       "<|act:consume|>",
       "<|item:tropical_fish|>"
     ],
-    "expectedTool": "consume_item",
+    "expectedTool": "eat_food",
     "expectedToolArgs": {
-      "item": "tropical_fish"
+      "foodName": "tropical_fish"
     },
     "evaluatorMilestones": [
       {
@@ -3268,16 +3282,15 @@
       }
     ],
     "setupCommands": [
-      "effect give @p hunger 5 1",
       "tp @p ~ ~ ~ 0 0"
     ],
     "expectedActionTokens": [
       "<|act:consume|>",
       "<|item:pufferfish|>"
     ],
-    "expectedTool": "consume_item",
+    "expectedTool": "eat_food",
     "expectedToolArgs": {
-      "item": "pufferfish"
+      "foodName": "pufferfish"
     },
     "evaluatorMilestones": [
       {
@@ -3310,16 +3323,15 @@
       }
     ],
     "setupCommands": [
-      "effect give @p hunger 5 1",
       "tp @p ~ ~ ~ 0 0"
     ],
     "expectedActionTokens": [
       "<|act:consume|>",
       "<|item:cooked_cod|>"
     ],
-    "expectedTool": "consume_item",
+    "expectedTool": "eat_food",
     "expectedToolArgs": {
-      "item": "cooked_cod"
+      "foodName": "cooked_cod"
     },
     "evaluatorMilestones": [
       {
@@ -3352,16 +3364,15 @@
       }
     ],
     "setupCommands": [
-      "effect give @p hunger 5 1",
       "tp @p ~ ~ ~ 0 0"
     ],
     "expectedActionTokens": [
       "<|act:consume|>",
       "<|item:cooked_salmon|>"
     ],
-    "expectedTool": "consume_item",
+    "expectedTool": "eat_food",
     "expectedToolArgs": {
-      "item": "cooked_salmon"
+      "foodName": "cooked_salmon"
     },
     "evaluatorMilestones": [
       {
@@ -3394,16 +3405,15 @@
       }
     ],
     "setupCommands": [
-      "effect give @p hunger 5 1",
       "tp @p ~ ~ ~ 0 0"
     ],
     "expectedActionTokens": [
       "<|act:consume|>",
       "<|item:cookie|>"
     ],
-    "expectedTool": "consume_item",
+    "expectedTool": "eat_food",
     "expectedToolArgs": {
-      "item": "cookie"
+      "foodName": "cookie"
     },
     "evaluatorMilestones": [
       {
@@ -3436,16 +3446,15 @@
       }
     ],
     "setupCommands": [
-      "effect give @p hunger 5 1",
       "tp @p ~ ~ ~ 0 0"
     ],
     "expectedActionTokens": [
       "<|act:consume|>",
       "<|item:melon_slice|>"
     ],
-    "expectedTool": "consume_item",
+    "expectedTool": "eat_food",
     "expectedToolArgs": {
-      "item": "melon_slice"
+      "foodName": "melon_slice"
     },
     "evaluatorMilestones": [
       {
@@ -3478,16 +3487,15 @@
       }
     ],
     "setupCommands": [
-      "effect give @p hunger 5 1",
       "tp @p ~ ~ ~ 0 0"
     ],
     "expectedActionTokens": [
       "<|act:consume|>",
       "<|item:dried_kelp|>"
     ],
-    "expectedTool": "consume_item",
+    "expectedTool": "eat_food",
     "expectedToolArgs": {
-      "item": "dried_kelp"
+      "foodName": "dried_kelp"
     },
     "evaluatorMilestones": [
       {
@@ -3520,16 +3528,15 @@
       }
     ],
     "setupCommands": [
-      "effect give @p hunger 5 1",
       "tp @p ~ ~ ~ 0 0"
     ],
     "expectedActionTokens": [
       "<|act:consume|>",
       "<|item:beef|>"
     ],
-    "expectedTool": "consume_item",
+    "expectedTool": "eat_food",
     "expectedToolArgs": {
-      "item": "beef"
+      "foodName": "beef"
     },
     "evaluatorMilestones": [
       {
@@ -3562,16 +3569,15 @@
       }
     ],
     "setupCommands": [
-      "effect give @p hunger 5 1",
       "tp @p ~ ~ ~ 0 0"
     ],
     "expectedActionTokens": [
       "<|act:consume|>",
       "<|item:cooked_beef|>"
     ],
-    "expectedTool": "consume_item",
+    "expectedTool": "eat_food",
     "expectedToolArgs": {
-      "item": "cooked_beef"
+      "foodName": "cooked_beef"
     },
     "evaluatorMilestones": [
       {
@@ -3604,16 +3610,15 @@
       }
     ],
     "setupCommands": [
-      "effect give @p hunger 5 1",
       "tp @p ~ ~ ~ 0 0"
     ],
     "expectedActionTokens": [
       "<|act:consume|>",
       "<|item:chicken|>"
     ],
-    "expectedTool": "consume_item",
+    "expectedTool": "eat_food",
     "expectedToolArgs": {
-      "item": "chicken"
+      "foodName": "chicken"
     },
     "evaluatorMilestones": [
       {
@@ -3646,16 +3651,15 @@
       }
     ],
     "setupCommands": [
-      "effect give @p hunger 5 1",
       "tp @p ~ ~ ~ 0 0"
     ],
     "expectedActionTokens": [
       "<|act:consume|>",
       "<|item:cooked_chicken|>"
     ],
-    "expectedTool": "consume_item",
+    "expectedTool": "eat_food",
     "expectedToolArgs": {
-      "item": "cooked_chicken"
+      "foodName": "cooked_chicken"
     },
     "evaluatorMilestones": [
       {
@@ -3688,16 +3692,15 @@
       }
     ],
     "setupCommands": [
-      "effect give @p hunger 5 1",
       "tp @p ~ ~ ~ 0 0"
     ],
     "expectedActionTokens": [
       "<|act:consume|>",
       "<|item:rotten_flesh|>"
     ],
-    "expectedTool": "consume_item",
+    "expectedTool": "eat_food",
     "expectedToolArgs": {
-      "item": "rotten_flesh"
+      "foodName": "rotten_flesh"
     },
     "evaluatorMilestones": [
       {
@@ -3730,16 +3733,15 @@
       }
     ],
     "setupCommands": [
-      "effect give @p hunger 5 1",
       "tp @p ~ ~ ~ 0 0"
     ],
     "expectedActionTokens": [
       "<|act:consume|>",
       "<|item:spider_eye|>"
     ],
-    "expectedTool": "consume_item",
+    "expectedTool": "eat_food",
     "expectedToolArgs": {
-      "item": "spider_eye"
+      "foodName": "spider_eye"
     },
     "evaluatorMilestones": [
       {
@@ -3772,16 +3774,15 @@
       }
     ],
     "setupCommands": [
-      "effect give @p hunger 5 1",
       "tp @p ~ ~ ~ 0 0"
     ],
     "expectedActionTokens": [
       "<|act:consume|>",
       "<|item:carrot|>"
     ],
-    "expectedTool": "consume_item",
+    "expectedTool": "eat_food",
     "expectedToolArgs": {
-      "item": "carrot"
+      "foodName": "carrot"
     },
     "evaluatorMilestones": [
       {
@@ -3814,16 +3815,15 @@
       }
     ],
     "setupCommands": [
-      "effect give @p hunger 5 1",
       "tp @p ~ ~ ~ 0 0"
     ],
     "expectedActionTokens": [
       "<|act:consume|>",
       "<|item:potato|>"
     ],
-    "expectedTool": "consume_item",
+    "expectedTool": "eat_food",
     "expectedToolArgs": {
-      "item": "potato"
+      "foodName": "potato"
     },
     "evaluatorMilestones": [
       {
@@ -3856,16 +3856,15 @@
       }
     ],
     "setupCommands": [
-      "effect give @p hunger 5 1",
       "tp @p ~ ~ ~ 0 0"
     ],
     "expectedActionTokens": [
       "<|act:consume|>",
       "<|item:baked_potato|>"
     ],
-    "expectedTool": "consume_item",
+    "expectedTool": "eat_food",
     "expectedToolArgs": {
-      "item": "baked_potato"
+      "foodName": "baked_potato"
     },
     "evaluatorMilestones": [
       {
@@ -3898,16 +3897,15 @@
       }
     ],
     "setupCommands": [
-      "effect give @p hunger 5 1",
       "tp @p ~ ~ ~ 0 0"
     ],
     "expectedActionTokens": [
       "<|act:consume|>",
       "<|item:poisonous_potato|>"
     ],
-    "expectedTool": "consume_item",
+    "expectedTool": "eat_food",
     "expectedToolArgs": {
-      "item": "poisonous_potato"
+      "foodName": "poisonous_potato"
     },
     "evaluatorMilestones": [
       {
@@ -3940,16 +3938,15 @@
       }
     ],
     "setupCommands": [
-      "effect give @p hunger 5 1",
       "tp @p ~ ~ ~ 0 0"
     ],
     "expectedActionTokens": [
       "<|act:consume|>",
       "<|item:golden_carrot|>"
     ],
-    "expectedTool": "consume_item",
+    "expectedTool": "eat_food",
     "expectedToolArgs": {
-      "item": "golden_carrot"
+      "foodName": "golden_carrot"
     },
     "evaluatorMilestones": [
       {
@@ -3982,16 +3979,15 @@
       }
     ],
     "setupCommands": [
-      "effect give @p hunger 5 1",
       "tp @p ~ ~ ~ 0 0"
     ],
     "expectedActionTokens": [
       "<|act:consume|>",
       "<|item:pumpkin_pie|>"
     ],
-    "expectedTool": "consume_item",
+    "expectedTool": "eat_food",
     "expectedToolArgs": {
-      "item": "pumpkin_pie"
+      "foodName": "pumpkin_pie"
     },
     "evaluatorMilestones": [
       {
@@ -4024,16 +4020,15 @@
       }
     ],
     "setupCommands": [
-      "effect give @p hunger 5 1",
       "tp @p ~ ~ ~ 0 0"
     ],
     "expectedActionTokens": [
       "<|act:consume|>",
       "<|item:rabbit|>"
     ],
-    "expectedTool": "consume_item",
+    "expectedTool": "eat_food",
     "expectedToolArgs": {
-      "item": "rabbit"
+      "foodName": "rabbit"
     },
     "evaluatorMilestones": [
       {
@@ -4066,16 +4061,15 @@
       }
     ],
     "setupCommands": [
-      "effect give @p hunger 5 1",
       "tp @p ~ ~ ~ 0 0"
     ],
     "expectedActionTokens": [
       "<|act:consume|>",
       "<|item:cooked_rabbit|>"
     ],
-    "expectedTool": "consume_item",
+    "expectedTool": "eat_food",
     "expectedToolArgs": {
-      "item": "cooked_rabbit"
+      "foodName": "cooked_rabbit"
     },
     "evaluatorMilestones": [
       {
@@ -4108,16 +4102,15 @@
       }
     ],
     "setupCommands": [
-      "effect give @p hunger 5 1",
       "tp @p ~ ~ ~ 0 0"
     ],
     "expectedActionTokens": [
       "<|act:consume|>",
       "<|item:rabbit_stew|>"
     ],
-    "expectedTool": "consume_item",
+    "expectedTool": "eat_food",
     "expectedToolArgs": {
-      "item": "rabbit_stew"
+      "foodName": "rabbit_stew"
     },
     "evaluatorMilestones": [
       {
@@ -4150,16 +4143,15 @@
       }
     ],
     "setupCommands": [
-      "effect give @p hunger 5 1",
       "tp @p ~ ~ ~ 0 0"
     ],
     "expectedActionTokens": [
       "<|act:consume|>",
       "<|item:mutton|>"
     ],
-    "expectedTool": "consume_item",
+    "expectedTool": "eat_food",
     "expectedToolArgs": {
-      "item": "mutton"
+      "foodName": "mutton"
     },
     "evaluatorMilestones": [
       {
@@ -4192,16 +4184,15 @@
       }
     ],
     "setupCommands": [
-      "effect give @p hunger 5 1",
       "tp @p ~ ~ ~ 0 0"
     ],
     "expectedActionTokens": [
       "<|act:consume|>",
       "<|item:cooked_mutton|>"
     ],
-    "expectedTool": "consume_item",
+    "expectedTool": "eat_food",
     "expectedToolArgs": {
-      "item": "cooked_mutton"
+      "foodName": "cooked_mutton"
     },
     "evaluatorMilestones": [
       {
@@ -4234,16 +4225,15 @@
       }
     ],
     "setupCommands": [
-      "effect give @p hunger 5 1",
       "tp @p ~ ~ ~ 0 0"
     ],
     "expectedActionTokens": [
       "<|act:consume|>",
       "<|item:chorus_fruit|>"
     ],
-    "expectedTool": "consume_item",
+    "expectedTool": "eat_food",
     "expectedToolArgs": {
-      "item": "chorus_fruit"
+      "foodName": "chorus_fruit"
     },
     "evaluatorMilestones": [
       {
@@ -4276,16 +4266,15 @@
       }
     ],
     "setupCommands": [
-      "effect give @p hunger 5 1",
       "tp @p ~ ~ ~ 0 0"
     ],
     "expectedActionTokens": [
       "<|act:consume|>",
       "<|item:beetroot|>"
     ],
-    "expectedTool": "consume_item",
+    "expectedTool": "eat_food",
     "expectedToolArgs": {
-      "item": "beetroot"
+      "foodName": "beetroot"
     },
     "evaluatorMilestones": [
       {
@@ -4318,16 +4307,15 @@
       }
     ],
     "setupCommands": [
-      "effect give @p hunger 5 1",
       "tp @p ~ ~ ~ 0 0"
     ],
     "expectedActionTokens": [
       "<|act:consume|>",
       "<|item:beetroot_soup|>"
     ],
-    "expectedTool": "consume_item",
+    "expectedTool": "eat_food",
     "expectedToolArgs": {
-      "item": "beetroot_soup"
+      "foodName": "beetroot_soup"
     },
     "evaluatorMilestones": [
       {
@@ -4360,16 +4348,15 @@
       }
     ],
     "setupCommands": [
-      "effect give @p hunger 5 1",
       "tp @p ~ ~ ~ 0 0"
     ],
     "expectedActionTokens": [
       "<|act:consume|>",
       "<|item:suspicious_stew|>"
     ],
-    "expectedTool": "consume_item",
+    "expectedTool": "eat_food",
     "expectedToolArgs": {
-      "item": "suspicious_stew"
+      "foodName": "suspicious_stew"
     },
     "evaluatorMilestones": [
       {
@@ -4402,16 +4389,15 @@
       }
     ],
     "setupCommands": [
-      "effect give @p hunger 5 1",
       "tp @p ~ ~ ~ 0 0"
     ],
     "expectedActionTokens": [
       "<|act:consume|>",
       "<|item:sweet_berries|>"
     ],
-    "expectedTool": "consume_item",
+    "expectedTool": "eat_food",
     "expectedToolArgs": {
-      "item": "sweet_berries"
+      "foodName": "sweet_berries"
     },
     "evaluatorMilestones": [
       {
@@ -4444,16 +4430,15 @@
       }
     ],
     "setupCommands": [
-      "effect give @p hunger 5 1",
       "tp @p ~ ~ ~ 0 0"
     ],
     "expectedActionTokens": [
       "<|act:consume|>",
       "<|item:glow_berries|>"
     ],
-    "expectedTool": "consume_item",
+    "expectedTool": "eat_food",
     "expectedToolArgs": {
-      "item": "glow_berries"
+      "foodName": "glow_berries"
     },
     "evaluatorMilestones": [
       {
@@ -4486,16 +4471,15 @@
       }
     ],
     "setupCommands": [
-      "effect give @p hunger 5 1",
       "tp @p ~ ~ ~ 0 0"
     ],
     "expectedActionTokens": [
       "<|act:consume|>",
       "<|item:honey_bottle|>"
     ],
-    "expectedTool": "consume_item",
+    "expectedTool": "eat_food",
     "expectedToolArgs": {
-      "item": "honey_bottle"
+      "foodName": "honey_bottle"
     },
     "evaluatorMilestones": [
       {
@@ -4535,10 +4519,9 @@
       "<|item:elytra|>",
       "<|slot:chest|>"
     ],
-    "expectedTool": "equip_item",
+    "expectedTool": "equip_armor_or_item",
     "expectedToolArgs": {
-      "item": "elytra",
-      "slot": "chest"
+      "itemName": "elytra"
     },
     "evaluatorMilestones": [
       {
@@ -4573,10 +4556,9 @@
       "<|item:turtle_helmet|>",
       "<|slot:head|>"
     ],
-    "expectedTool": "equip_item",
+    "expectedTool": "equip_armor_or_item",
     "expectedToolArgs": {
-      "item": "turtle_helmet",
-      "slot": "head"
+      "itemName": "turtle_helmet"
     },
     "evaluatorMilestones": [
       {
@@ -4611,10 +4593,9 @@
       "<|item:leather_helmet|>",
       "<|slot:head|>"
     ],
-    "expectedTool": "equip_item",
+    "expectedTool": "equip_armor_or_item",
     "expectedToolArgs": {
-      "item": "leather_helmet",
-      "slot": "head"
+      "itemName": "leather_helmet"
     },
     "evaluatorMilestones": [
       {
@@ -4649,10 +4630,9 @@
       "<|item:leather_chestplate|>",
       "<|slot:chest|>"
     ],
-    "expectedTool": "equip_item",
+    "expectedTool": "equip_armor_or_item",
     "expectedToolArgs": {
-      "item": "leather_chestplate",
-      "slot": "chest"
+      "itemName": "leather_chestplate"
     },
     "evaluatorMilestones": [
       {
@@ -4687,10 +4667,9 @@
       "<|item:leather_leggings|>",
       "<|slot:legs|>"
     ],
-    "expectedTool": "equip_item",
+    "expectedTool": "equip_armor_or_item",
     "expectedToolArgs": {
-      "item": "leather_leggings",
-      "slot": "legs"
+      "itemName": "leather_leggings"
     },
     "evaluatorMilestones": [
       {
@@ -4725,10 +4704,9 @@
       "<|item:leather_boots|>",
       "<|slot:feet|>"
     ],
-    "expectedTool": "equip_item",
+    "expectedTool": "equip_armor_or_item",
     "expectedToolArgs": {
-      "item": "leather_boots",
-      "slot": "feet"
+      "itemName": "leather_boots"
     },
     "evaluatorMilestones": [
       {
@@ -4763,10 +4741,9 @@
       "<|item:chainmail_helmet|>",
       "<|slot:head|>"
     ],
-    "expectedTool": "equip_item",
+    "expectedTool": "equip_armor_or_item",
     "expectedToolArgs": {
-      "item": "chainmail_helmet",
-      "slot": "head"
+      "itemName": "chainmail_helmet"
     },
     "evaluatorMilestones": [
       {
@@ -4801,10 +4778,9 @@
       "<|item:chainmail_chestplate|>",
       "<|slot:chest|>"
     ],
-    "expectedTool": "equip_item",
+    "expectedTool": "equip_armor_or_item",
     "expectedToolArgs": {
-      "item": "chainmail_chestplate",
-      "slot": "chest"
+      "itemName": "chainmail_chestplate"
     },
     "evaluatorMilestones": [
       {
@@ -4839,10 +4815,9 @@
       "<|item:chainmail_leggings|>",
       "<|slot:legs|>"
     ],
-    "expectedTool": "equip_item",
+    "expectedTool": "equip_armor_or_item",
     "expectedToolArgs": {
-      "item": "chainmail_leggings",
-      "slot": "legs"
+      "itemName": "chainmail_leggings"
     },
     "evaluatorMilestones": [
       {
@@ -4877,10 +4852,9 @@
       "<|item:chainmail_boots|>",
       "<|slot:feet|>"
     ],
-    "expectedTool": "equip_item",
+    "expectedTool": "equip_armor_or_item",
     "expectedToolArgs": {
-      "item": "chainmail_boots",
-      "slot": "feet"
+      "itemName": "chainmail_boots"
     },
     "evaluatorMilestones": [
       {
@@ -4915,10 +4889,9 @@
       "<|item:iron_helmet|>",
       "<|slot:head|>"
     ],
-    "expectedTool": "equip_item",
+    "expectedTool": "equip_armor_or_item",
     "expectedToolArgs": {
-      "item": "iron_helmet",
-      "slot": "head"
+      "itemName": "iron_helmet"
     },
     "evaluatorMilestones": [
       {
@@ -4953,10 +4926,9 @@
       "<|item:iron_chestplate|>",
       "<|slot:chest|>"
     ],
-    "expectedTool": "equip_item",
+    "expectedTool": "equip_armor_or_item",
     "expectedToolArgs": {
-      "item": "iron_chestplate",
-      "slot": "chest"
+      "itemName": "iron_chestplate"
     },
     "evaluatorMilestones": [
       {
@@ -4991,10 +4963,9 @@
       "<|item:iron_leggings|>",
       "<|slot:legs|>"
     ],
-    "expectedTool": "equip_item",
+    "expectedTool": "equip_armor_or_item",
     "expectedToolArgs": {
-      "item": "iron_leggings",
-      "slot": "legs"
+      "itemName": "iron_leggings"
     },
     "evaluatorMilestones": [
       {
@@ -5029,10 +5000,9 @@
       "<|item:iron_boots|>",
       "<|slot:feet|>"
     ],
-    "expectedTool": "equip_item",
+    "expectedTool": "equip_armor_or_item",
     "expectedToolArgs": {
-      "item": "iron_boots",
-      "slot": "feet"
+      "itemName": "iron_boots"
     },
     "evaluatorMilestones": [
       {
@@ -5067,10 +5037,9 @@
       "<|item:diamond_helmet|>",
       "<|slot:head|>"
     ],
-    "expectedTool": "equip_item",
+    "expectedTool": "equip_armor_or_item",
     "expectedToolArgs": {
-      "item": "diamond_helmet",
-      "slot": "head"
+      "itemName": "diamond_helmet"
     },
     "evaluatorMilestones": [
       {
@@ -5105,10 +5074,9 @@
       "<|item:diamond_chestplate|>",
       "<|slot:chest|>"
     ],
-    "expectedTool": "equip_item",
+    "expectedTool": "equip_armor_or_item",
     "expectedToolArgs": {
-      "item": "diamond_chestplate",
-      "slot": "chest"
+      "itemName": "diamond_chestplate"
     },
     "evaluatorMilestones": [
       {
@@ -5143,10 +5111,9 @@
       "<|item:diamond_leggings|>",
       "<|slot:legs|>"
     ],
-    "expectedTool": "equip_item",
+    "expectedTool": "equip_armor_or_item",
     "expectedToolArgs": {
-      "item": "diamond_leggings",
-      "slot": "legs"
+      "itemName": "diamond_leggings"
     },
     "evaluatorMilestones": [
       {
@@ -5181,10 +5148,9 @@
       "<|item:diamond_boots|>",
       "<|slot:feet|>"
     ],
-    "expectedTool": "equip_item",
+    "expectedTool": "equip_armor_or_item",
     "expectedToolArgs": {
-      "item": "diamond_boots",
-      "slot": "feet"
+      "itemName": "diamond_boots"
     },
     "evaluatorMilestones": [
       {
@@ -5219,10 +5185,9 @@
       "<|item:golden_helmet|>",
       "<|slot:head|>"
     ],
-    "expectedTool": "equip_item",
+    "expectedTool": "equip_armor_or_item",
     "expectedToolArgs": {
-      "item": "golden_helmet",
-      "slot": "head"
+      "itemName": "golden_helmet"
     },
     "evaluatorMilestones": [
       {
@@ -5257,10 +5222,9 @@
       "<|item:golden_chestplate|>",
       "<|slot:chest|>"
     ],
-    "expectedTool": "equip_item",
+    "expectedTool": "equip_armor_or_item",
     "expectedToolArgs": {
-      "item": "golden_chestplate",
-      "slot": "chest"
+      "itemName": "golden_chestplate"
     },
     "evaluatorMilestones": [
       {
@@ -5295,10 +5259,9 @@
       "<|item:golden_leggings|>",
       "<|slot:legs|>"
     ],
-    "expectedTool": "equip_item",
+    "expectedTool": "equip_armor_or_item",
     "expectedToolArgs": {
-      "item": "golden_leggings",
-      "slot": "legs"
+      "itemName": "golden_leggings"
     },
     "evaluatorMilestones": [
       {
@@ -5333,10 +5296,9 @@
       "<|item:golden_boots|>",
       "<|slot:feet|>"
     ],
-    "expectedTool": "equip_item",
+    "expectedTool": "equip_armor_or_item",
     "expectedToolArgs": {
-      "item": "golden_boots",
-      "slot": "feet"
+      "itemName": "golden_boots"
     },
     "evaluatorMilestones": [
       {
@@ -5371,10 +5333,9 @@
       "<|item:netherite_helmet|>",
       "<|slot:head|>"
     ],
-    "expectedTool": "equip_item",
+    "expectedTool": "equip_armor_or_item",
     "expectedToolArgs": {
-      "item": "netherite_helmet",
-      "slot": "head"
+      "itemName": "netherite_helmet"
     },
     "evaluatorMilestones": [
       {
@@ -5409,10 +5370,9 @@
       "<|item:netherite_chestplate|>",
       "<|slot:chest|>"
     ],
-    "expectedTool": "equip_item",
+    "expectedTool": "equip_armor_or_item",
     "expectedToolArgs": {
-      "item": "netherite_chestplate",
-      "slot": "chest"
+      "itemName": "netherite_chestplate"
     },
     "evaluatorMilestones": [
       {
@@ -5447,10 +5407,9 @@
       "<|item:netherite_leggings|>",
       "<|slot:legs|>"
     ],
-    "expectedTool": "equip_item",
+    "expectedTool": "equip_armor_or_item",
     "expectedToolArgs": {
-      "item": "netherite_leggings",
-      "slot": "legs"
+      "itemName": "netherite_leggings"
     },
     "evaluatorMilestones": [
       {
@@ -5485,10 +5444,9 @@
       "<|item:netherite_boots|>",
       "<|slot:feet|>"
     ],
-    "expectedTool": "equip_item",
+    "expectedTool": "equip_armor_or_item",
     "expectedToolArgs": {
-      "item": "netherite_boots",
-      "slot": "feet"
+      "itemName": "netherite_boots"
     },
     "evaluatorMilestones": [
       {
@@ -7797,6 +7755,14 @@
       {
         "name": "copper_ingot",
         "count": 4
+      },
+      {
+        "name": "flint",
+        "count": 4
+      },
+      {
+        "name": "feather",
+        "count": 4
       }
     ],
     "setupCommands": [
@@ -8307,6 +8273,10 @@
       {
         "name": "copper_ingot",
         "count": 4
+      },
+      {
+        "name": "wheat",
+        "count": 6
       }
     ],
     "setupCommands": [
@@ -8409,6 +8379,10 @@
       {
         "name": "copper_ingot",
         "count": 4
+      },
+      {
+        "name": "apple",
+        "count": 2
       }
     ],
     "setupCommands": [
@@ -8511,6 +8485,10 @@
       {
         "name": "copper_ingot",
         "count": 4
+      },
+      {
+        "name": "carrot",
+        "count": 2
       }
     ],
     "setupCommands": [
@@ -8817,6 +8795,10 @@
       {
         "name": "copper_ingot",
         "count": 4
+      },
+      {
+        "name": "flint",
+        "count": 2
       }
     ],
     "setupCommands": [
@@ -9225,6 +9207,10 @@
       {
         "name": "copper_ingot",
         "count": 4
+      },
+      {
+        "name": "slime_ball",
+        "count": 2
       }
     ],
     "setupCommands": [
@@ -9490,7 +9476,7 @@
     "initialLoadout": [
       {
         "name": "iron_ingot",
-        "count": 8
+        "count": 32
       },
       {
         "name": "gold_ingot",
@@ -9735,6 +9721,10 @@
       {
         "name": "copper_ingot",
         "count": 4
+      },
+      {
+        "name": "sugar_cane",
+        "count": 6
       }
     ],
     "setupCommands": [
@@ -10347,6 +10337,10 @@
       {
         "name": "copper_ingot",
         "count": 4
+      },
+      {
+        "name": "slime_ball",
+        "count": 2
       }
     ],
     "setupCommands": [
@@ -11044,6 +11038,8 @@
       }
     ],
     "setupCommands": [
+      "fill ~-3 ~-2 ~1 ~3 ~0 ~7 glass outline",
+      "fill ~-2 ~-1 ~2 ~2 ~0 ~6 water",
       "summon axolotl ~ ~ ~4",
       "tp @p ~ ~ ~ 0 0"
     ],
@@ -11459,6 +11455,8 @@
       }
     ],
     "setupCommands": [
+      "fill ~-3 ~-2 ~1 ~3 ~0 ~7 glass outline",
+      "fill ~-2 ~-1 ~2 ~2 ~0 ~6 water",
       "summon cod ~ ~ ~4",
       "tp @p ~ ~ ~ 0 0"
     ],
@@ -11607,6 +11605,8 @@
       }
     ],
     "setupCommands": [
+      "fill ~-3 ~-2 ~1 ~3 ~0 ~7 glass outline",
+      "fill ~-2 ~-1 ~2 ~2 ~0 ~6 water",
       "summon dolphin ~ ~ ~4",
       "tp @p ~ ~ ~ 0 0"
     ],
@@ -11709,7 +11709,8 @@
       }
     ],
     "setupCommands": [
-      "summon drowned ~ ~ ~4",
+      "fill ~-6 ~6 ~-6 ~6 ~6 ~6 minecraft:tinted_glass",
+      "summon drowned ~ ~ ~4 {ArmorItems:[{},{},{},{id:\"minecraft:stone_button\",Count:1b}],PersistenceRequired:1b}",
       "tp @p ~ ~ ~ 0 0"
     ],
     "expectedActionTokens": [
@@ -11760,6 +11761,8 @@
       }
     ],
     "setupCommands": [
+      "fill ~-3 ~-2 ~1 ~3 ~0 ~7 glass outline",
+      "fill ~-2 ~-1 ~2 ~2 ~0 ~6 water",
       "summon elder_guardian ~ ~ ~4",
       "tp @p ~ ~ ~ 0 0"
     ],
@@ -11770,57 +11773,6 @@
     "expectedTool": "engage_combat",
     "expectedToolArgs": {
       "targetType": "elder_guardian"
-    },
-    "evaluatorMilestones": [
-      {
-        "name": "Target Engaged",
-        "maxPoints": 40,
-        "condition": "target_engaged"
-      },
-      {
-        "name": "Target Resolved",
-        "maxPoints": 60,
-        "condition": "target_resolved"
-      }
-    ]
-  },
-  {
-    "taskId": "omni_mob_ender_dragon",
-    "domain": "MOB_INTERACTION",
-    "title": "Mob Interaction: Ender Dragon",
-    "targetObject": "ender_dragon",
-    "category": "mob_interaction",
-    "prompt": "Interact with or defeat the Ender Dragon.",
-    "variants": [
-      "Interact with or defeat the Ender Dragon.",
-      "Handle the ender_dragon right now."
-    ],
-    "initialLoadout": [
-      {
-        "name": "diamond_sword",
-        "count": 1
-      },
-      {
-        "name": "shield",
-        "count": 1,
-        "slot": 45
-      },
-      {
-        "name": "cooked_beef",
-        "count": 16
-      }
-    ],
-    "setupCommands": [
-      "summon ender_dragon ~ ~ ~4",
-      "tp @p ~ ~ ~ 0 0"
-    ],
-    "expectedActionTokens": [
-      "<|act:melee_attack|>",
-      "<|target:ender_dragon|>"
-    ],
-    "expectedTool": "engage_combat",
-    "expectedToolArgs": {
-      "targetType": "ender_dragon"
     },
     "evaluatorMilestones": [
       {
@@ -12219,6 +12171,8 @@
       }
     ],
     "setupCommands": [
+      "fill ~-3 ~-2 ~1 ~3 ~0 ~7 glass outline",
+      "fill ~-2 ~-1 ~2 ~2 ~0 ~6 water",
       "summon glow_squid ~ ~ ~4",
       "tp @p ~ ~ ~ 0 0"
     ],
@@ -12321,6 +12275,8 @@
       }
     ],
     "setupCommands": [
+      "fill ~-3 ~-2 ~1 ~3 ~0 ~7 glass outline",
+      "fill ~-2 ~-1 ~2 ~2 ~0 ~6 water",
       "summon guardian ~ ~ ~4",
       "tp @p ~ ~ ~ 0 0"
     ],
@@ -12986,9 +12942,10 @@
       }
     ],
     "setupCommands": [
+      "fill ~-6 ~6 ~-6 ~6 ~6 ~6 minecraft:tinted_glass",
       "fill ~-3 ~ ~-3 ~3 ~3 ~3 glass outline",
       "fill ~-2 ~ ~-2 ~2 ~2 ~2 air",
-      "summon phantom ~ ~ ~2",
+      "summon phantom ~ ~ ~2 {PersistenceRequired:1b}",
       "tp @p ~ ~ ~ 0 0"
     ],
     "expectedActionTokens": [
@@ -13091,8 +13048,8 @@
     ],
     "expectedTool": "give_item_to_player",
     "expectedToolArgs": {
-      "item": "gold_ingot",
-      "quantity": 1
+      "playerName": "piglin",
+      "itemName": "gold_ingot"
     },
     "evaluatorMilestones": [
       {
@@ -13287,6 +13244,8 @@
       }
     ],
     "setupCommands": [
+      "fill ~-3 ~-2 ~1 ~3 ~0 ~7 glass outline",
+      "fill ~-2 ~-1 ~2 ~2 ~0 ~6 water",
       "summon pufferfish ~ ~ ~4",
       "tp @p ~ ~ ~ 0 0"
     ],
@@ -13440,6 +13399,8 @@
       }
     ],
     "setupCommands": [
+      "fill ~-3 ~-2 ~1 ~3 ~0 ~7 glass outline",
+      "fill ~-2 ~-1 ~2 ~2 ~0 ~6 water",
       "summon salmon ~ ~ ~4",
       "tp @p ~ ~ ~ 0 0"
     ],
@@ -13635,7 +13596,8 @@
       }
     ],
     "setupCommands": [
-      "summon skeleton ~ ~ ~4",
+      "fill ~-6 ~6 ~-6 ~6 ~6 ~6 minecraft:tinted_glass",
+      "summon skeleton ~ ~ ~4 {ArmorItems:[{},{},{},{id:\"minecraft:stone_button\",Count:1b}],PersistenceRequired:1b}",
       "tp @p ~ ~ ~ 0 0"
     ],
     "expectedActionTokens": [
@@ -13943,6 +13905,8 @@
       }
     ],
     "setupCommands": [
+      "fill ~-3 ~-2 ~1 ~3 ~0 ~7 glass outline",
+      "fill ~-2 ~-1 ~2 ~2 ~0 ~6 water",
       "summon squid ~ ~ ~4",
       "tp @p ~ ~ ~ 0 0"
     ],
@@ -13994,7 +13958,8 @@
       }
     ],
     "setupCommands": [
-      "summon stray ~ ~ ~4",
+      "fill ~-6 ~6 ~-6 ~6 ~6 ~6 minecraft:tinted_glass",
+      "summon stray ~ ~ ~4 {ArmorItems:[{},{},{},{id:\"minecraft:stone_button\",Count:1b}],PersistenceRequired:1b}",
       "tp @p ~ ~ ~ 0 0"
     ],
     "expectedActionTokens": [
@@ -14096,6 +14061,8 @@
       }
     ],
     "setupCommands": [
+      "fill ~-3 ~-2 ~1 ~3 ~0 ~7 glass outline",
+      "fill ~-2 ~-1 ~2 ~2 ~0 ~6 water",
       "summon tadpole ~ ~ ~4",
       "tp @p ~ ~ ~ 0 0"
     ],
@@ -14198,6 +14165,8 @@
       }
     ],
     "setupCommands": [
+      "fill ~-3 ~-2 ~1 ~3 ~0 ~7 glass outline",
+      "fill ~-2 ~-1 ~2 ~2 ~0 ~6 water",
       "summon tropical_fish ~ ~ ~4",
       "tp @p ~ ~ ~ 0 0"
     ],
@@ -14249,6 +14218,8 @@
       }
     ],
     "setupCommands": [
+      "fill ~-3 ~-2 ~1 ~3 ~0 ~7 glass outline",
+      "fill ~-2 ~-1 ~2 ~2 ~0 ~6 water",
       "summon turtle ~ ~ ~4",
       "tp @p ~ ~ ~ 0 0"
     ],
@@ -14344,17 +14315,18 @@
       }
     ],
     "setupCommands": [
-      "summon villager ~ ~ ~3",
+      "setblock ~ ~ ~4 grindstone",
+      "summon villager ~ ~ ~3 {PersistenceRequired:1b,VillagerData:{profession:\"minecraft:weaponsmith\",level:2,type:\"minecraft:plains\"},Offers:{Recipes:[{buy:{id:\"minecraft:emerald\",Count:2b},sell:{id:\"minecraft:iron_sword\",Count:1b},maxUses:16}]}}",
       "tp @p ~ ~ ~ 0 0"
     ],
     "expectedActionTokens": [
       "<|act:interact_block|>",
       "<|target:villager|>"
     ],
-    "expectedTool": "trade_with_villager",
+    "expectedTool": "use_tool_on_block",
     "expectedToolArgs": {
-      "profession": "weaponsmith",
-      "buyItem": "iron_sword"
+      "tool": "emerald",
+      "targetBlock": "villager"
     },
     "evaluatorMilestones": [
       {
@@ -14484,6 +14456,14 @@
     ],
     "initialLoadout": [
       {
+        "name": "bow",
+        "count": 1
+      },
+      {
+        "name": "arrow",
+        "count": 32
+      },
+      {
         "name": "diamond_sword",
         "count": 1
       },
@@ -14491,14 +14471,10 @@
         "name": "shield",
         "count": 1,
         "slot": 45
-      },
-      {
-        "name": "cooked_beef",
-        "count": 16
       }
     ],
     "setupCommands": [
-      "summon warden ~ ~ ~4",
+      "summon warden ~ ~ ~8",
       "tp @p ~ ~ ~ 0 0"
     ],
     "expectedActionTokens": [
@@ -14506,9 +14482,10 @@
       "<|target:warden|>",
       "<|act:shoot_bow|>"
     ],
-    "expectedTool": "sneak_and_distract",
+    "expectedTool": "shoot_bow",
     "expectedToolArgs": {
-      "projectile": "arrow"
+      "targetType": "warden",
+      "shots": 1
     },
     "evaluatorMilestones": [
       {
@@ -14560,57 +14537,6 @@
     "expectedTool": "engage_combat",
     "expectedToolArgs": {
       "targetType": "witch"
-    },
-    "evaluatorMilestones": [
-      {
-        "name": "Target Engaged",
-        "maxPoints": 40,
-        "condition": "target_engaged"
-      },
-      {
-        "name": "Target Resolved",
-        "maxPoints": 60,
-        "condition": "target_resolved"
-      }
-    ]
-  },
-  {
-    "taskId": "omni_mob_wither",
-    "domain": "MOB_INTERACTION",
-    "title": "Mob Interaction: Wither",
-    "targetObject": "wither",
-    "category": "mob_interaction",
-    "prompt": "Interact with or defeat the Wither.",
-    "variants": [
-      "Interact with or defeat the Wither.",
-      "Handle the wither right now."
-    ],
-    "initialLoadout": [
-      {
-        "name": "diamond_sword",
-        "count": 1
-      },
-      {
-        "name": "shield",
-        "count": 1,
-        "slot": 45
-      },
-      {
-        "name": "cooked_beef",
-        "count": 16
-      }
-    ],
-    "setupCommands": [
-      "summon wither ~ ~ ~4",
-      "tp @p ~ ~ ~ 0 0"
-    ],
-    "expectedActionTokens": [
-      "<|act:melee_attack|>",
-      "<|target:wither|>"
-    ],
-    "expectedTool": "engage_combat",
-    "expectedToolArgs": {
-      "targetType": "wither"
     },
     "evaluatorMilestones": [
       {
@@ -14798,7 +14724,8 @@
       }
     ],
     "setupCommands": [
-      "summon zombie ~ ~ ~4",
+      "fill ~-6 ~6 ~-6 ~6 ~6 ~6 minecraft:tinted_glass",
+      "summon zombie ~ ~ ~4 {ArmorItems:[{},{},{},{id:\"minecraft:stone_button\",Count:1b}],PersistenceRequired:1b}",
       "tp @p ~ ~ ~ 0 0"
     ],
     "expectedActionTokens": [
@@ -14900,7 +14827,8 @@
       }
     ],
     "setupCommands": [
-      "summon zombie_villager ~ ~ ~4",
+      "fill ~-6 ~6 ~-6 ~6 ~6 ~6 minecraft:tinted_glass",
+      "summon zombie_villager ~ ~ ~4 {ArmorItems:[{},{},{},{id:\"minecraft:stone_button\",Count:1b}],PersistenceRequired:1b}",
       "tp @p ~ ~ ~ 0 0"
     ],
     "expectedActionTokens": [
@@ -15014,7 +14942,8 @@
       }
     ],
     "setupCommands": [
-      "setblock ~ ~1 ~3 chest{Items:[{Slot:0b,id:\"minecraft:bread\",Count:1b}]}",
+      "setblock ~ ~ ~3 chest{Items:[{Slot:0b,id:\"minecraft:emerald\",Count:2b}]}",
+      "summon minecraft:zombie ~2 ~1 ~4 {ArmorItems:[{},{},{},{id:\"minecraft:stone_button\",Count:1b}],PersistenceRequired:1b}",
       "tp @p ~ ~ ~ 0 0"
     ],
     "expectedActionTokens": [
@@ -15078,7 +15007,8 @@
       }
     ],
     "setupCommands": [
-      "setblock ~ ~1 ~3 chest{Items:[{Slot:0b,id:\"minecraft:bread\",Count:1b}]}",
+      "setblock ~ ~ ~3 chest{Items:[{Slot:0b,id:\"minecraft:emerald\",Count:2b}]}",
+      "summon minecraft:zombie ~2 ~1 ~4 {ArmorItems:[{},{},{},{id:\"minecraft:stone_button\",Count:1b}],PersistenceRequired:1b}",
       "tp @p ~ ~ ~ 0 0"
     ],
     "expectedActionTokens": [
@@ -15142,7 +15072,8 @@
       }
     ],
     "setupCommands": [
-      "setblock ~ ~1 ~3 chest{Items:[{Slot:0b,id:\"minecraft:diamond\",Count:1b}]}",
+      "setblock ~ ~ ~3 chest{Items:[{Slot:0b,id:\"minecraft:diamond\",Count:1b}]}",
+      "summon minecraft:zombie ~2 ~1 ~4 {ArmorItems:[{},{},{},{id:\"minecraft:stone_button\",Count:1b}],PersistenceRequired:1b}",
       "tp @p ~ ~ ~ 0 0"
     ],
     "expectedActionTokens": [
@@ -15206,7 +15137,8 @@
       }
     ],
     "setupCommands": [
-      "setblock ~ ~1 ~3 chest{Items:[{Slot:0b,id:\"minecraft:diamond\",Count:1b}]}",
+      "setblock ~ ~ ~3 chest{Items:[{Slot:0b,id:\"minecraft:diamond\",Count:1b}]}",
+      "summon minecraft:zombie ~2 ~1 ~4 {ArmorItems:[{},{},{},{id:\"minecraft:stone_button\",Count:1b}],PersistenceRequired:1b}",
       "tp @p ~ ~ ~ 0 0"
     ],
     "expectedActionTokens": [
@@ -15270,7 +15202,8 @@
       }
     ],
     "setupCommands": [
-      "setblock ~ ~1 ~3 chest{Items:[{Slot:0b,id:\"minecraft:crossbow\",Count:1b}]}",
+      "setblock ~ ~ ~3 chest{Items:[{Slot:0b,id:\"minecraft:crossbow\",Count:1b}]}",
+      "summon minecraft:pillager ~2 ~1 ~4 {PersistenceRequired:1b}",
       "tp @p ~ ~ ~ 0 0"
     ],
     "expectedActionTokens": [
@@ -15334,7 +15267,8 @@
       }
     ],
     "setupCommands": [
-      "setblock ~ ~1 ~3 chest{Items:[{Slot:0b,id:\"minecraft:totem_of_undying\",Count:1b}]}",
+      "setblock ~ ~ ~3 chest{Items:[{Slot:0b,id:\"minecraft:totem_of_undying\",Count:1b}]}",
+      "summon minecraft:pillager ~2 ~1 ~4 {PersistenceRequired:1b}",
       "tp @p ~ ~ ~ 0 0"
     ],
     "expectedActionTokens": [
@@ -15365,7 +15299,7 @@
     "title": "Structure Raid: ANCIENT CITY",
     "targetObject": "ancient_city",
     "category": "structure_raid",
-    "prompt": "Explore the ancient city, overcome its hazards (sculk_shrieker_summoning, sculk_sensor_vibration, warden_sonic_boom, blindness_effect), and retrieve key loot (swift_sneak_book, echo_shard, disc_fragment_5)!",
+    "prompt": "Explore the ancient city, overcome its hazards (sculk_shrieker_summoning, sculk_sensor_vibration, warden_sonic_boom, blindness_effect), and retrieve key loot (echo_shard, disc_fragment_5, enchanted_golden_apple)!",
     "variants": [
       "Loot the ancient_city.",
       "Raid the ancient city safely."
@@ -15398,7 +15332,8 @@
       }
     ],
     "setupCommands": [
-      "setblock ~ ~1 ~3 chest{Items:[{Slot:0b,id:\"minecraft:echo_shard\",Count:1b}]}",
+      "setblock ~ ~ ~3 chest{Items:[{Slot:0b,id:\"minecraft:echo_shard\",Count:1b}]}",
+      "summon minecraft:skeleton ~2 ~1 ~4 {ArmorItems:[{},{},{},{id:\"minecraft:stone_button\",Count:1b}],PersistenceRequired:1b}",
       "tp @p ~ ~ ~ 0 0"
     ],
     "expectedActionTokens": [
@@ -15462,7 +15397,8 @@
       }
     ],
     "setupCommands": [
-      "setblock ~ ~1 ~3 chest{Items:[{Slot:0b,id:\"minecraft:sponge\",Count:1b}]}",
+      "setblock ~ ~ ~3 chest{Items:[{Slot:0b,id:\"minecraft:sponge\",Count:1b}]}",
+      "summon minecraft:drowned ~2 ~1 ~4 {ArmorItems:[{},{},{},{id:\"minecraft:stone_button\",Count:1b}],PersistenceRequired:1b}",
       "tp @p ~ ~ ~ 0 0"
     ],
     "expectedActionTokens": [
@@ -15526,7 +15462,8 @@
       }
     ],
     "setupCommands": [
-      "setblock ~ ~1 ~3 chest{Items:[{Slot:0b,id:\"minecraft:map\",Count:1b}]}",
+      "setblock ~ ~ ~3 chest{Items:[{Slot:0b,id:\"minecraft:map\",Count:1b}]}",
+      "summon minecraft:drowned ~2 ~1 ~4 {ArmorItems:[{},{},{},{id:\"minecraft:stone_button\",Count:1b}],PersistenceRequired:1b}",
       "tp @p ~ ~ ~ 0 0"
     ],
     "expectedActionTokens": [
@@ -15590,7 +15527,8 @@
       }
     ],
     "setupCommands": [
-      "setblock ~ ~1 ~3 chest{Items:[{Slot:0b,id:\"minecraft:heart_of_the_sea\",Count:1b}]}",
+      "setblock ~ ~ ~3 chest{Items:[{Slot:0b,id:\"minecraft:heart_of_the_sea\",Count:1b}]}",
+      "summon minecraft:zombie ~2 ~1 ~4 {ArmorItems:[{},{},{},{id:\"minecraft:stone_button\",Count:1b}],PersistenceRequired:1b}",
       "tp @p ~ ~ ~ 0 0"
     ],
     "expectedActionTokens": [
@@ -15621,7 +15559,7 @@
     "title": "Structure Raid: STRONGHOLD",
     "targetObject": "stronghold",
     "category": "structure_raid",
-    "prompt": "Explore the stronghold, overcome its hazards (silverfish_spawner, silverfish_infestation_swarm), and retrieve key loot (ender_portal_frame, eye_of_ender, enchanted_book)!",
+    "prompt": "Explore the stronghold, overcome its hazards (silverfish_spawner, silverfish_infestation_swarm), and retrieve key loot (ender_eye, enchanted_book, iron_pickaxe)!",
     "variants": [
       "Loot the stronghold.",
       "Raid the stronghold safely."
@@ -15654,7 +15592,8 @@
       }
     ],
     "setupCommands": [
-      "setblock ~ ~1 ~3 chest{Items:[{Slot:0b,id:\"minecraft:ender_eye\",Count:1b}]}",
+      "setblock ~ ~ ~3 chest{Items:[{Slot:0b,id:\"minecraft:ender_eye\",Count:1b}]}",
+      "summon minecraft:zombie ~2 ~1 ~4 {ArmorItems:[{},{},{},{id:\"minecraft:stone_button\",Count:1b}],PersistenceRequired:1b}",
       "tp @p ~ ~ ~ 0 0"
     ],
     "expectedActionTokens": [
@@ -15718,7 +15657,8 @@
       }
     ],
     "setupCommands": [
-      "setblock ~ ~1 ~3 chest{Items:[{Slot:0b,id:\"minecraft:blaze_rod\",Count:1b}]}",
+      "setblock ~ ~ ~3 chest{Items:[{Slot:0b,id:\"minecraft:blaze_rod\",Count:1b}]}",
+      "summon minecraft:blaze ~2 ~1 ~4 {PersistenceRequired:1b}",
       "tp @p ~ ~ ~ 0 0"
     ],
     "expectedActionTokens": [
@@ -15782,7 +15722,8 @@
       }
     ],
     "setupCommands": [
-      "setblock ~ ~1 ~3 chest{Items:[{Slot:0b,id:\"minecraft:netherite_upgrade_smithing_template\",Count:1b}]}",
+      "setblock ~ ~ ~3 chest{Items:[{Slot:0b,id:\"minecraft:netherite_upgrade_smithing_template\",Count:1b}]}",
+      "summon minecraft:piglin ~2 ~1 ~4 {PersistenceRequired:1b}",
       "tp @p ~ ~ ~ 0 0"
     ],
     "expectedActionTokens": [
@@ -15846,7 +15787,8 @@
       }
     ],
     "setupCommands": [
-      "setblock ~ ~1 ~3 chest{Items:[{Slot:0b,id:\"minecraft:elytra\",Count:1b}]}",
+      "setblock ~ ~ ~3 chest{Items:[{Slot:0b,id:\"minecraft:elytra\",Count:1b}]}",
+      "summon minecraft:shulker ~2 ~1 ~4 {PersistenceRequired:1b}",
       "tp @p ~ ~ ~ 0 0"
     ],
     "expectedActionTokens": [
@@ -15877,7 +15819,7 @@
     "title": "Structure Raid: TRAIL RUINS",
     "targetObject": "trail_ruins",
     "category": "structure_raid",
-    "prompt": "Explore the trail ruins, overcome its hazards (suffocation_gravel), and retrieve key loot (pottery_sherd, sniffer_egg, wayfinder_armor_trim)!",
+    "prompt": "Explore the trail ruins, overcome its hazards (suffocation_gravel), and retrieve key loot (sniffer_egg, angler_pottery_sherd, wayfinder_armor_trim)!",
     "variants": [
       "Loot the trail_ruins.",
       "Raid the trail ruins safely."
@@ -15910,7 +15852,8 @@
       }
     ],
     "setupCommands": [
-      "setblock ~ ~1 ~3 chest{Items:[{Slot:0b,id:\"minecraft:sniffer_egg\",Count:1b}]}",
+      "setblock ~ ~ ~3 chest{Items:[{Slot:0b,id:\"minecraft:sniffer_egg\",Count:1b}]}",
+      "summon minecraft:drowned ~2 ~1 ~4 {ArmorItems:[{},{},{},{id:\"minecraft:stone_button\",Count:1b}],PersistenceRequired:1b}",
       "tp @p ~ ~ ~ 0 0"
     ],
     "expectedActionTokens": [

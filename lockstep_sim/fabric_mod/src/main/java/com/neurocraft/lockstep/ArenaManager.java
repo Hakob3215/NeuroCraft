@@ -1,0 +1,414 @@
+package com.neurocraft.lockstep;
+
+import net.minecraft.core.BlockPos;
+import net.minecraft.server.MinecraftServer;
+import net.minecraft.server.level.ServerLevel;
+import net.minecraft.world.entity.Entity;
+import net.minecraft.world.entity.EntityType;
+import net.minecraft.world.entity.EquipmentSlot;
+import net.minecraft.world.entity.LivingEntity;
+import net.minecraft.world.entity.monster.Creeper;
+import net.minecraft.world.entity.monster.Skeleton;
+import net.minecraft.world.entity.monster.Spider;
+import net.minecraft.world.entity.monster.Zombie;
+import net.minecraft.world.item.ItemStack;
+import net.minecraft.world.item.Items;
+import net.minecraft.world.level.ChunkPos;
+import net.minecraft.world.level.block.Block;
+import net.minecraft.world.level.block.Blocks;
+import net.minecraft.world.phys.AABB;
+import net.minecraft.world.phys.Vec3;
+import org.jetbrains.annotations.Nullable;
+
+import java.util.ArrayList;
+import java.util.List;
+
+/**
+ * Manages N parallel sharded motor arenas inside one Mojang 1.20.4 Fabric server.
+ * Zero procedural crutches: pure Mojang physics, mob AI, and dense physics reward shaping.
+ */
+public class ArenaManager {
+    public static final int ARENA_SPACING = 80;
+    public static final int BASE_Y = 64;
+
+    public static class ArenaSlot {
+        public final int id;
+        public final int originX;
+        public final int originY;
+        public final int originZ;
+        public final LockstepBotActor bot;
+        public String arenaType = "combat_zombie_skirmish";
+        public String toolName = "engage_combat";
+        public @Nullable Vec3 goalPos = null;
+        public int chunksElapsed = 0;
+        public int maxChunks = 35;
+        public double prevGoalDist = 0.0;
+        public int prevBridgeCount = 0;
+        public double totalMobHpStart = 0.0;
+        public double episodeDamageDealt = 0.0;
+        public double episodeDamageTaken = 0.0;
+        public int episodeKills = 0;
+        public boolean done = false;
+        public boolean passed = false;
+
+        ArenaSlot(int id, int ox, int oy, int oz, LockstepBotActor bot) {
+            this.id = id;
+            this.originX = ox;
+            this.originY = oy;
+            this.originZ = oz;
+            this.bot = bot;
+        }
+    }
+
+    private final List<ArenaSlot> arenas = new ArrayList<>();
+    private final MinecraftServer server;
+    private final ServerLevel level;
+
+    public ArenaManager(MinecraftServer server) {
+        this.server = server;
+        this.level = server.overworld();
+    }
+
+    public List<ArenaSlot> getArenas() {
+        return arenas;
+    }
+
+    public void initArenas(List<String> arenaTypes) {
+        // Clear any previous bots
+        for (ArenaSlot slot : arenas) {
+            slot.bot.discard();
+        }
+        arenas.clear();
+
+        // Keep daytime & clear weather so daylight undead helmets work identically to minebench
+        level.setDayTime(6000);
+        level.setWeatherParameters(100000, 0, false, false);
+
+        // Phase 1: Force-load 4x4 80-block grid centered around spawn (-120,-40,+40,+120 => chunks -9..+8, inside permanent spawn chunks)
+        for (int i = 0; i < arenaTypes.size(); i++) {
+            int ox = ((i % 4) - 2) * ARENA_SPACING + 40;
+            int oy = BASE_Y;
+            int oz = ((i / 4) - 2) * ARENA_SPACING + 40;
+            ChunkPos centerChunk = new ChunkPos(new BlockPos(ox, oy, oz));
+            level.getChunkSource().addRegionTicket(
+                net.minecraft.server.level.TicketType.START,
+                centerChunk,
+                3,
+                net.minecraft.util.Unit.INSTANCE
+            );
+            for (int cx = -2; cx <= 2; cx++) {
+                for (int cz = -2; cz <= 2; cz++) {
+                    level.setChunkForced(centerChunk.x + cx, centerChunk.z + cz, true);
+                    level.getChunk(centerChunk.x + cx, centerChunk.z + cz);
+                }
+            }
+        }
+        // Advance 3 ticks so ChunkMap promotes all arenas cleanly
+        server.tickServer(() -> false);
+        server.tickServer(() -> false);
+        server.tickServer(() -> false);
+        int entityTickingCount = 0;
+        for (int i = 0; i < arenaTypes.size(); i++) {
+            int ox = ((i % 4) - 2) * ARENA_SPACING + 40;
+            int oz = ((i / 4) - 2) * ARENA_SPACING + 40;
+            if (level.isPositionEntityTicking(new BlockPos(ox, BASE_Y, oz - 4))
+                && level.isPositionEntityTicking(new BlockPos(ox, BASE_Y, oz + 4))) {
+                entityTickingCount++;
+            }
+        }
+        LockstepMod.LOGGER.info("[ArenaManager] initArenas entityTicking={}/{}", entityTickingCount, arenaTypes.size());
+
+        // Phase 2: Spawn bots and initialize arenas
+        for (int i = 0; i < arenaTypes.size(); i++) {
+            int ox = ((i % 4) - 2) * ARENA_SPACING + 40;
+            int oy = BASE_Y;
+            int oz = ((i / 4) - 2) * ARENA_SPACING + 40;
+
+            LockstepBotActor bot = new LockstepBotActor(server, level, "LockBot_" + i);
+            level.addNewPlayer(bot);
+            ArenaSlot slot = new ArenaSlot(i, ox, oy, oz, bot);
+            arenas.add(slot);
+            resetArena(i, arenaTypes.get(i));
+        }
+    }
+
+    public void resetArena(int arenaId, String arenaType) {
+        ArenaSlot s = arenas.get(arenaId);
+        s.arenaType = arenaType;
+        s.chunksElapsed = 0;
+        s.done = false;
+        s.passed = false;
+        s.goalPos = null;
+        s.prevBridgeCount = 0;
+        s.totalMobHpStart = 0.0;
+        s.episodeDamageDealt = 0.0;
+        s.episodeDamageTaken = 0.0;
+        s.episodeKills = 0;
+
+        int ox = s.originX;
+        int oy = s.originY;
+        int oz = s.originZ;
+
+        // Clear all non-bot entities inside arena bounds
+        AABB clearBox = new AABB(ox - 24, oy - 16, oz - 24, ox + 24, oy + 24, oz + 24);
+        for (Entity e : level.getEntities(s.bot, clearBox, ent -> !(ent instanceof LockstepBotActor))) {
+            e.discard();
+        }
+
+        // Reset 25x25 floor and air volume
+        fill(ox - 12, oy - 1, oz - 12, ox + 12, oy - 1, oz + 12, Blocks.STONE);
+        fill(ox - 12, oy, oz - 12, ox + 12, oy + 12, oz + 12, Blocks.AIR);
+
+        switch (arenaType) {
+            case "agility_sky_parkour" -> setupParkourArena(s);
+            case "agility_ravine_bridge" -> setupBridgeArena(s);
+            case "combat_skeleton_duel" -> setupSkeletonArena(s);
+            case "combat_creeper_kiting" -> setupCreeperArena(s);
+            case "combat_spider_swarm" -> setupSpiderArena(s);
+            case "pvp_duel_melee" -> setupPvpArena(s);
+            default -> setupZombieArena(s);
+        }
+
+        if (s.goalPos != null) {
+            s.prevGoalDist = s.bot.position().distanceTo(s.goalPos);
+        }
+        s.bot.syncEquipmentAttributes();
+        level.getChunkSource().move(s.bot);
+    }
+
+    private void fill(int x1, int y1, int z1, int x2, int y2, int z2, Block block) {
+        BlockPos.MutableBlockPos p = new BlockPos.MutableBlockPos();
+        for (int x = x1; x <= x2; x++) {
+            for (int y = y1; y <= y2; y++) {
+                for (int z = z1; z <= z2; z++) {
+                    p.set(x, y, z);
+                    level.setBlock(p, block.defaultBlockState(), 2);
+                }
+            }
+        }
+    }
+
+    private void buildArenaWalls(int ox, int oy, int oz) {
+        fill(ox - 10, oy, oz - 10, ox + 10, oy + 3, oz - 10, Blocks.STONE_BRICKS);
+        fill(ox - 10, oy, oz + 10, ox + 10, oy + 3, oz + 10, Blocks.STONE_BRICKS);
+        fill(ox - 10, oy, oz - 10, ox - 10, oy + 3, oz + 10, Blocks.STONE_BRICKS);
+        fill(ox + 10, oy, oz - 10, ox + 10, oy + 3, oz + 10, Blocks.STONE_BRICKS);
+    }
+
+    private void setupZombieArena(ArenaSlot s) {
+        s.toolName = "engage_combat";
+        s.maxChunks = 35;
+        buildArenaWalls(s.originX, s.originY, s.originZ);
+        s.bot.resetForArena(s.originX + 0.5, s.originY, s.originZ - 4.5, 0.0f, 0.0f);
+        s.bot.setItemSlot(EquipmentSlot.MAINHAND, new ItemStack(Items.IRON_SWORD));
+        s.bot.setItemSlot(EquipmentSlot.OFFHAND, new ItemStack(Items.SHIELD));
+        s.bot.setItemSlot(EquipmentSlot.CHEST, new ItemStack(Items.IRON_CHESTPLATE));
+
+        Zombie z = EntityType.ZOMBIE.create(level);
+        if (z != null) {
+            z.moveTo(s.originX + 0.5, s.originY, s.originZ + 3.5, 180.0f, 0.0f);
+            z.setItemSlot(EquipmentSlot.HEAD, new ItemStack(Items.LEATHER_HELMET));
+            z.setPersistenceRequired();
+            z.setTarget(s.bot);
+            level.addFreshEntity(z);
+            s.totalMobHpStart = z.getHealth();
+        }
+    }
+
+    private void setupSkeletonArena(ArenaSlot s) {
+        s.toolName = "engage_combat";
+        s.maxChunks = 40;
+        buildArenaWalls(s.originX, s.originY, s.originZ);
+        s.bot.resetForArena(s.originX + 0.5, s.originY, s.originZ - 5.5, 0.0f, 0.0f);
+        s.bot.setItemSlot(EquipmentSlot.MAINHAND, new ItemStack(Items.IRON_SWORD));
+        s.bot.setItemSlot(EquipmentSlot.OFFHAND, new ItemStack(Items.SHIELD));
+        s.bot.setItemSlot(EquipmentSlot.CHEST, new ItemStack(Items.IRON_CHESTPLATE));
+
+        Skeleton sk = EntityType.SKELETON.create(level);
+        if (sk != null) {
+            sk.moveTo(s.originX + 0.5, s.originY, s.originZ + 4.5, 180.0f, 0.0f);
+            sk.setItemSlot(EquipmentSlot.MAINHAND, new ItemStack(Items.BOW));
+            sk.setItemSlot(EquipmentSlot.HEAD, new ItemStack(Items.LEATHER_HELMET));
+            sk.setPersistenceRequired();
+            sk.setTarget(s.bot);
+            level.addFreshEntity(sk);
+            s.totalMobHpStart = sk.getHealth();
+        }
+    }
+
+    private void setupCreeperArena(ArenaSlot s) {
+        s.toolName = "engage_combat";
+        s.maxChunks = 35;
+        buildArenaWalls(s.originX, s.originY, s.originZ);
+        s.bot.resetForArena(s.originX + 0.5, s.originY, s.originZ - 4.5, 0.0f, 0.0f);
+        s.bot.setItemSlot(EquipmentSlot.MAINHAND, new ItemStack(Items.IRON_SWORD));
+        s.bot.setItemSlot(EquipmentSlot.OFFHAND, new ItemStack(Items.SHIELD));
+
+        Creeper c = EntityType.CREEPER.create(level);
+        if (c != null) {
+            c.moveTo(s.originX + 0.5, s.originY, s.originZ + 3.5, 180.0f, 0.0f);
+            c.setPersistenceRequired();
+            c.setTarget(s.bot);
+            level.addFreshEntity(c);
+            s.totalMobHpStart = c.getHealth();
+        }
+    }
+
+    private void setupSpiderArena(ArenaSlot s) {
+        s.toolName = "engage_combat";
+        s.maxChunks = 45;
+        buildArenaWalls(s.originX, s.originY, s.originZ);
+        s.bot.resetForArena(s.originX + 0.5, s.originY, s.originZ - 5.5, 0.0f, 0.0f);
+        s.bot.setItemSlot(EquipmentSlot.MAINHAND, new ItemStack(Items.IRON_SWORD));
+        s.bot.setItemSlot(EquipmentSlot.OFFHAND, new ItemStack(Items.SHIELD));
+        s.bot.setItemSlot(EquipmentSlot.CHEST, new ItemStack(Items.IRON_CHESTPLATE));
+
+        double totalHp = 0;
+        for (int i = -1; i <= 1; i++) {
+            Spider sp = EntityType.SPIDER.create(level);
+            if (sp != null) {
+                sp.moveTo(s.originX + i * 2.5 + 0.5, s.originY, s.originZ + 3.5, 180.0f, 0.0f);
+                sp.setPersistenceRequired();
+                sp.setTarget(s.bot);
+                level.addFreshEntity(sp);
+                totalHp += sp.getHealth();
+            }
+        }
+        s.totalMobHpStart = totalHp;
+    }
+
+    private void setupPvpArena(ArenaSlot s) {
+        s.toolName = "engage_combat";
+        s.maxChunks = 40;
+        buildArenaWalls(s.originX, s.originY, s.originZ);
+        s.bot.resetForArena(s.originX + 0.5, s.originY, s.originZ - 5.5, 0.0f, 0.0f);
+        s.bot.setItemSlot(EquipmentSlot.MAINHAND, new ItemStack(Items.IRON_SWORD));
+        s.bot.setItemSlot(EquipmentSlot.OFFHAND, new ItemStack(Items.SHIELD));
+        s.bot.setItemSlot(EquipmentSlot.CHEST, new ItemStack(Items.IRON_CHESTPLATE));
+
+        // Armored melee opponent (Zombie with iron sword + iron armor mimics 1v1 melee duel)
+        Zombie opp = EntityType.ZOMBIE.create(level);
+        if (opp != null) {
+            opp.moveTo(s.originX + 0.5, s.originY, s.originZ + 4.5, 180.0f, 0.0f);
+            opp.setItemSlot(EquipmentSlot.MAINHAND, new ItemStack(Items.IRON_SWORD));
+            opp.setItemSlot(EquipmentSlot.HEAD, new ItemStack(Items.IRON_HELMET));
+            opp.setItemSlot(EquipmentSlot.CHEST, new ItemStack(Items.IRON_CHESTPLATE));
+            opp.setPersistenceRequired();
+            opp.setTarget(s.bot);
+            level.addFreshEntity(opp);
+            s.totalMobHpStart = opp.getHealth();
+        }
+    }
+
+    private void setupParkourArena(ArenaSlot s) {
+        s.toolName = "navigate_parkour_or_bridge";
+        s.maxChunks = 35;
+        int ox = s.originX, oy = s.originY, oz = s.originZ;
+        // Elevated platforms at oy + 4 with clear void/pit drop underneath
+        fill(ox - 1, oy + 3, oz - 1, ox + 1, oy + 3, oz + 1, Blocks.STONE_BRICKS);
+        fill(ox - 1, oy + 3, oz + 4, ox + 1, oy + 3, oz + 5, Blocks.STONE_BRICKS);
+        fill(ox - 1, oy + 4, oz + 8, ox + 1, oy + 4, oz + 9, Blocks.STONE_BRICKS);
+        fill(ox - 1, oy + 4, oz + 12, ox + 1, oy + 4, oz + 14, Blocks.GOLD_BLOCK);
+        level.setBlock(new BlockPos(ox, oy + 4, oz + 13), Blocks.EMERALD_BLOCK.defaultBlockState(), 2);
+
+        s.bot.resetForArena(ox + 0.5, oy + 4.0, oz + 0.5, 0.0f, 0.0f);
+        s.goalPos = new Vec3(ox + 0.5, oy + 5.0, oz + 13.5);
+    }
+
+    private void setupBridgeArena(ArenaSlot s) {
+        s.toolName = "navigate_parkour_or_bridge";
+        s.maxChunks = 40;
+        int ox = s.originX, oy = s.originY, oz = s.originZ;
+        // Start ledge + 6-block gap + goal ledge at oy + 4
+        fill(ox - 2, oy + 3, oz - 2, ox + 2, oy + 3, oz + 1, Blocks.STONE_BRICKS);
+        fill(ox - 2, oy + 3, oz + 8, ox + 2, oy + 3, oz + 11, Blocks.GOLD_BLOCK);
+        level.setBlock(new BlockPos(ox, oy + 3, oz + 9), Blocks.EMERALD_BLOCK.defaultBlockState(), 2);
+
+        s.bot.resetForArena(ox + 0.5, oy + 4.0, oz + 0.5, 0.0f, 45.0f);
+        s.bot.getInventory().setItem(0, new ItemStack(Items.COBBLESTONE, 32));
+        s.bot.getInventory().selected = 0;
+        s.goalPos = new Vec3(ox + 0.5, oy + 4.0, oz + 9.5);
+    }
+
+    private int countGapBridgeBlocks(ArenaSlot s) {
+        int ox = s.originX, oy = s.originY, oz = s.originZ;
+        BlockPos.MutableBlockPos mp = new BlockPos.MutableBlockPos();
+        int count = 0;
+        for (int z = oz + 2; z <= oz + 7; z++) {
+            for (int x = ox - 2; x <= ox + 2; x++) {
+                mp.set(x, oy + 3, z);
+                if (!level.getBlockState(mp).isAir()) {
+                    count++;
+                }
+            }
+        }
+        return count;
+    }
+
+    /**
+     * Computes dense chunk-level physics reward + terminal state after an 8-tick chunk.
+     */
+    public double evaluateChunkAndUpdateDone(ArenaSlot s) {
+        s.chunksElapsed++;
+        double reward = -0.02; // slight step-efficiency pressure
+
+        if (s.bot.diedThisEpisode) {
+            s.done = true;
+            s.passed = false;
+            return -2.5;
+        }
+
+        if ("agility_sky_parkour".equals(s.arenaType) || "agility_ravine_bridge".equals(s.arenaType)) {
+            if (s.bot.getY() < s.originY + 1.5) {
+                s.done = true;
+                s.passed = false;
+                return -2.0; // fell off platforms / into ravine
+            }
+            if (s.goalPos != null) {
+                double dist = s.bot.position().distanceTo(s.goalPos);
+                double progress = s.prevGoalDist - dist;
+                s.prevGoalDist = dist;
+                reward += Math.max(-0.5, Math.min(1.5, progress * 0.45));
+                if ("agility_ravine_bridge".equals(s.arenaType)) {
+                    int bCnt = countGapBridgeBlocks(s);
+                    int bDelta = Math.max(0, bCnt - s.prevBridgeCount);
+                    s.prevBridgeCount = bCnt;
+                    reward += bDelta * 0.45;
+                }
+                if (dist <= 2.2) {
+                    s.done = true;
+                    s.passed = true;
+                    return reward + 4.0;
+                }
+            }
+        } else {
+            // Combat / PvP arenas
+            s.episodeDamageDealt += s.bot.chunkDamageDealt;
+            s.episodeDamageTaken += s.bot.chunkDamageTaken;
+            s.episodeKills += s.bot.chunkKills;
+            reward += s.bot.chunkDamageDealt * 0.25;
+            reward -= s.bot.chunkDamageTaken * 0.15;
+            reward += s.bot.chunkKills * 1.5;
+
+            AABB box = new AABB(s.originX - 14, s.originY - 4, s.originZ - 14, s.originX + 14, s.originY + 10, s.originZ + 14);
+            List<LivingEntity> hostiles = level.getEntitiesOfClass(
+                LivingEntity.class,
+                box,
+                e -> e.isAlive() && e != s.bot && !(e instanceof LockstepBotActor)
+            );
+            if (hostiles.isEmpty()) {
+                s.done = true;
+                // Require real bot kills & damage (prevents creeper self-explosion from counting as a pass)
+                boolean genuineWin = s.episodeKills > 0 && s.episodeDamageDealt >= 10.0;
+                s.passed = genuineWin;
+                return genuineWin ? (reward + 4.0) : (reward - 1.5);
+            }
+        }
+
+        if (s.chunksElapsed >= s.maxChunks) {
+            s.done = true;
+            s.passed = false;
+        }
+        return reward;
+    }
+}

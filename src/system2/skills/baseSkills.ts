@@ -4,6 +4,31 @@ import { logVerbose } from '../../logger';
 import { sharedNeuralBridge } from '../../system1/neural/neuralBridge';
 
 /**
+ * Safely unwraps string or structured object arguments emitted by SLMs without coercing to "[object Object]".
+ */
+export function pickStrArg(v: any): string {
+  if (typeof v === 'string') return v;
+  if (typeof v === 'number' || typeof v === 'boolean') return String(v);
+  if (v && typeof v === 'object') {
+    const inner =
+      v.name ??
+      v.block ??
+      v.blockName ??
+      v.item ??
+      v.itemName ??
+      v.animalType ??
+      v.target ??
+      v.type ??
+      v.id ??
+      v.username;
+    if (inner !== undefined && inner !== null && typeof inner !== 'object') {
+      return String(inner);
+    }
+  }
+  return '';
+}
+
+/**
  * Returns the minimum pickaxe tier required to harvest `blockName` in vanilla Minecraft
  * so the agent NEVER mines `iron_ore` with a `wooden_pickaxe` or punches `stone` by hand!
  */
@@ -180,12 +205,10 @@ export async function ensurePickaxesForMining(
     const hasWoodForSticks = sticksCount >= 2 || planksCount >= 2 || logsCount >= 1;
 
     if (cobbleCount >= 3 && hasWoodForSticks) {
-      const picksToCraft = cobbleCount >= 6 ? 2 : 1;
       logVerbose(
         'MINING_PREP',
-        `Stone-mining pickaxe durability (${stoneOrWoodDurability} uses) is low for ${blocksToMineEstimate}-block dig. Proactively crafting ${picksToCraft}x stone_pickaxe to conserve iron/diamond pickaxes!`
+        `Stone-mining pickaxe durability (${stoneOrWoodDurability} uses) is low for ${blocksToMineEstimate}-block dig (auto-crafting disabled; use craft_item explicitly).`
       );
-      await craftItemWithAutoPrereqs(ctx, 'stone_pickaxe', picksToCraft, true);
     }
   }
 }
@@ -308,64 +331,6 @@ export async function equipBestToolForBlockName(ctx: any, blockName: string): Pr
 }
 
 /**
- * If a pickaxe breaks mid-mining (or is missing when trying to break stone/ores),
- * attempts to automatically craft a replacement pickaxe (`stone_pickaxe`, `wooden_pickaxe`, or `iron_pickaxe`)
- * on the spot from materials already in the bot's inventory!
- */
-async function tryAutoCraftReplacementPickaxe(
-  ctx: any,
-  requiredTier: 'wood' | 'stone' | 'iron' | 'diamond'
-): Promise<boolean> {
-  if (requiredTier === 'diamond') return false;
-  if (!ctx.bot?.version || typeof ctx.bot.recipesFor !== 'function' || typeof ctx.bot.craft !== 'function') {
-    return false;
-  }
-  if ((ctx as any)._isAutoCraftingPickaxe) return false;
-  (ctx as any)._isAutoCraftingPickaxe = true;
-
-  try {
-    const invItems = ctx.bot.inventory?.items() || [];
-    const countByFilter = (pred: (n: string) => boolean) =>
-      invItems.filter((i: any) => pred(i.name.toLowerCase())).reduce((s: number, i: any) => s + i.count, 0);
-
-    const ironIngots = countByFilter((n) => n === 'iron_ingot');
-    const cobble = countByFilter((n) => n === 'cobblestone' || n === 'cobbled_deepslate');
-    const planks = countByFilter((n) => n.endsWith('_planks'));
-    const logs = countByFilter((n) => n.endsWith('_log') || n.endsWith('_stem'));
-    const sticks = countByFilter((n) => n === 'stick');
-    const totalPotentialPlanks = planks + logs * 4;
-    const canHaveSticks = sticks >= 2 || totalPotentialPlanks >= 2;
-
-    if (!canHaveSticks) {
-      return false;
-    }
-
-    const candidates: string[] = [];
-    if (requiredTier === 'iron') {
-      if (ironIngots >= 3) candidates.push('iron_pickaxe');
-    } else {
-      // For wood and stone tiers, prefer stone_pickaxe to conserve iron ingots!
-      if (cobble >= 3) candidates.push('stone_pickaxe');
-      if (requiredTier === 'wood' && totalPotentialPlanks >= 5) candidates.push('wooden_pickaxe');
-      if (ironIngots >= 3 && cobble < 3) candidates.push('iron_pickaxe');
-    }
-
-    for (const pickName of candidates) {
-      logVerbose('GATHER', `Tool durability exhausted or missing for ${requiredTier} tier; attempting on-the-spot auto-craft of ${pickName}...`);
-      const res = await craftItemWithAutoPrereqs(ctx, pickName, 1, true);
-      if (res.success) {
-        logVerbose('GATHER', `Successfully auto-crafted replacement ${pickName} mid-task!`);
-        await ctx.kinematics.equipItemHumanized(pickName, 'hand');
-        return true;
-      }
-    }
-    return false;
-  } finally {
-    (ctx as any)._isAutoCraftingPickaxe = false;
-  }
-}
-
-/**
  * Verifies that the bot has the required harvesting tool equipped for `block` before digging.
  * 1. Equips the optimal tool via `equipBestToolForBlockName`.
  * 2. If held item is not sufficient, directly searches inventory for an existing pickaxe satisfying `reqTier`.
@@ -422,17 +387,9 @@ export async function ensureHarvestToolForBlock(ctx: any, block: any, depth = 0)
     }
   }
 
-  // 2. Pickaxe is missing or broke! Try auto-crafting a replacement pickaxe right now
-  const crafted = await tryAutoCraftReplacementPickaxe(ctx, reqTier);
-  if (crafted) {
-    await equipBestToolForBlockName(ctx, block.name);
-    if (isPickaxeTierSufficient(ctx.bot.heldItem?.name, reqTier)) {
-      return true;
-    }
-  }
-
+  // 2. Pickaxe is missing or broke; fail cleanly without hidden auto-crafting (AGENTS.md)
   // If tunneling through stone (`blockReqTier === 'wood'`) while gathering iron (`reqTier === 'stone'`),
-  // allow falling back to `blockReqTier` ONLY if auto-crafting `reqTier` was not possible yet.
+  // allow falling back to `blockReqTier` so existing stone/wood pickaxes can still clear obstacles.
   if (blockReqTier !== reqTier && isPickaxeTierSufficient(ctx.bot.heldItem?.name, blockReqTier)) {
     return true;
   }
@@ -491,8 +448,7 @@ export async function ensureToolsAvailable(
     }
 
     if (candidate) {
-      logVerbose('CRAFT', `Proactively crafting ${candidate} for task preparation...`);
-      await craftItemWithAutoPrereqs(ctx, candidate, 1, true);
+      logVerbose('CRAFT', `Missing ${candidate} before task preparation (auto-crafting disabled per AGENTS.md).`);
     }
   }
 }
@@ -617,8 +573,18 @@ async function safeDigSingleBlock(
     }
 
     const freshBlock = ctx.bot.blockAt(blockPos);
-    if (!freshBlock || freshBlock.name === 'air' || freshBlock.boundingBox === 'empty') {
+    if (
+      !freshBlock ||
+      freshBlock.name === 'air' ||
+      freshBlock.name === 'cave_air' ||
+      freshBlock.name === 'void_air' ||
+      freshBlock.name.includes('water') ||
+      freshBlock.name.includes('lava')
+    ) {
       return true;
+    }
+    if (freshBlock.diggable === false) {
+      return false;
     }
 
     const prevHeld = ctx.bot.heldItem?.name || null;
@@ -1250,28 +1216,28 @@ function countHarvestedDropsInInventory(bot: any, requestedType: string): number
       if (req === 'stone' || req === 'cobblestone') {
         return n === 'cobblestone' || n === 'cobbled_deepslate' || n === 'stone';
       }
-      if (req.includes('diamond')) {
+      if (['diamond', 'diamond_ore', 'deepslate_diamond_ore'].includes(req)) {
         return n === 'diamond' || n.includes('diamond_ore');
       }
-      if (req.includes('iron')) {
+      if (['iron', 'raw_iron', 'iron_ore', 'deepslate_iron_ore'].includes(req)) {
         return n === 'raw_iron' || n === 'iron_ore' || n === 'deepslate_iron_ore';
       }
-      if (req.includes('gold')) {
-        return n === 'raw_gold' || n === 'gold_ore' || n === 'deepslate_gold_ore';
+      if (['gold', 'raw_gold', 'gold_ore', 'deepslate_gold_ore', 'nether_gold_ore'].includes(req)) {
+        return n === 'raw_gold' || n === 'gold_ore' || n === 'deepslate_gold_ore' || n === 'nether_gold_ore';
       }
-      if (req.includes('copper')) {
+      if (['copper', 'raw_copper', 'copper_ore', 'deepslate_copper_ore'].includes(req)) {
         return n === 'raw_copper' || n === 'copper_ore' || n === 'deepslate_copper_ore';
       }
-      if (req.includes('coal')) {
-        return n === 'coal' || n === 'coal_ore';
+      if (['coal', 'coal_ore', 'deepslate_coal_ore'].includes(req)) {
+        return n === 'coal' || n === 'coal_ore' || n === 'deepslate_coal_ore';
       }
-      if (req.includes('redstone')) {
+      if (['redstone', 'redstone_ore', 'deepslate_redstone_ore'].includes(req)) {
         return n === 'redstone' || n === 'redstone_ore' || n === 'deepslate_redstone_ore';
       }
-      if (req.includes('lapis')) {
+      if (['lapis', 'lapis_lazuli', 'lapis_ore', 'deepslate_lapis_ore'].includes(req)) {
         return n === 'lapis_lazuli' || n === 'lapis_ore' || n === 'deepslate_lapis_ore';
       }
-      if (req.includes('emerald')) {
+      if (['emerald', 'emerald_ore', 'deepslate_emerald_ore'].includes(req)) {
         return n === 'emerald' || n === 'emerald_ore' || n === 'deepslate_emerald_ore';
       }
       if (req.includes('clay')) {
@@ -1282,6 +1248,9 @@ function countHarvestedDropsInInventory(bot: any, requestedType: string): number
       }
       if (req.includes('hay')) {
         return n === 'wheat' || n === 'hay_block';
+      }
+      if (req === 'tripwire') {
+        return n === 'string' || n === 'tripwire';
       }
       if (req === 'log' || req === 'wood' || req.includes('_log')) {
         return n.endsWith('_log') || n.endsWith('_stem');
@@ -1482,20 +1451,20 @@ async function craftItemWithAutoPrereqs(
       oak_planks: 'Requires oak_log. Gather oak_log first.',
       spruce_planks: 'Requires spruce_log. Gather spruce_log first.',
       birch_planks: 'Requires birch_log. Gather birch_log first.',
-      crafting_table: 'Requires 4 oak_planks. Gather oak_log and craft oak_planks first.',
-      stick: 'Requires 2 oak_planks. Craft oak_planks first.',
-      wooden_pickaxe: 'Requires 3 oak_planks and 2 sticks.',
+      crafting_table: 'Requires 4 matching planks of any wood species. Gather any logs and craft planks first.',
+      stick: 'Requires 2 matching planks of any wood species. Craft planks from logs first.',
+      wooden_pickaxe: 'Requires 3 matching planks and 2 sticks at crafting_table.',
       stone_pickaxe: 'Requires 3 cobblestone and 2 sticks at crafting_table. Mine stone with wooden_pickaxe first.',
       iron_pickaxe: 'Requires 3 iron_ingots and 2 sticks at crafting_table. Mine iron_ore and smelt with furnace.',
       diamond_pickaxe: 'Requires 3 diamonds and 2 sticks at crafting_table. Mine diamond_ore with iron_pickaxe.',
       furnace: 'Requires 8 cobblestone at crafting_table. Mine stone with wooden_pickaxe first.',
-      chest: 'Requires 8 oak_planks at crafting_table.',
+      chest: 'Requires 8 matching planks at crafting_table.',
       iron_helmet: 'Requires 5 iron_ingots at crafting_table.',
       iron_chestplate: 'Requires 8 iron_ingots at crafting_table.',
       iron_leggings: 'Requires 7 iron_ingots at crafting_table.',
       iron_boots: 'Requires 4 iron_ingots at crafting_table.',
-      shield: 'Requires 6 oak_planks and 1 iron_ingot at crafting_table.',
-      wooden_sword: 'Requires 2 oak_planks and 1 stick.',
+      shield: 'Requires 6 planks of any wood species and 1 iron_ingot at crafting_table.',
+      wooden_sword: 'Requires 2 matching planks and 1 stick at crafting_table.',
       stone_sword: 'Requires 2 cobblestone and 1 stick at crafting_table.',
       iron_sword: 'Requires 2 iron_ingots and 1 stick at crafting_table.',
       bucket: 'Requires 3 iron_ingots at crafting_table.',
@@ -1529,8 +1498,22 @@ async function craftItemWithAutoPrereqs(
 
   ctx.reportProgress?.(0.5);
   await new Promise((r) => setTimeout(r, 200));
+  const outputPerCraft = Math.max(1, Number((recipes[0] as any)?.result?.count || 1));
+  const craftCycles = Math.max(1, Math.ceil(count / outputPerCraft));
+  const sizedRecipes =
+    craftCycles > 1 ? ctx.bot.recipesFor(itemInfo.id, null, craftCycles, craftingTable) : recipes;
+  if (!sizedRecipes || sizedRecipes.length === 0) {
+    await reclaimTableHelper();
+    const invList = (ctx.bot.inventory?.items() || [])
+      .map((i: any) => `${i.count}x ${i.name}`)
+      .join(', ');
+    return {
+      success: false,
+      summary: `Cannot craft ${count}x ${itemName}: insufficient ingredients for ${craftCycles} craft cycle(s) (each yields ${outputPerCraft}). (Inventory: [${invList || 'empty'}]).`,
+    };
+  }
   try {
-    await ctx.bot.craft(recipes[0], count, craftingTable || undefined);
+    await ctx.bot.craft(sizedRecipes[0], craftCycles, craftingTable || undefined);
     await reclaimTableHelper();
 
     // Auto-equip newly crafted armor pieces immediately (Mindcraft armorManager pattern)
@@ -1543,7 +1526,7 @@ async function craftItemWithAutoPrereqs(
     ctx.reportProgress?.(1.0);
     return {
       success: true,
-      summary: `Successfully crafted ${count}x ${itemName}!`,
+      summary: `Successfully crafted ${craftCycles * outputPerCraft}x ${itemName}!`,
     };
   } catch (err: any) {
     await reclaimTableHelper();
@@ -1574,7 +1557,7 @@ export function registerBaseMCPTools(registry: DynamicMCPToolRegistry): void {
       tags: ['follow', 'accompany', 'walk', 'player', 'companion'],
     },
     async (args, ctx) => {
-      const targetName = String(args.playerName || '').trim();
+      const targetName = pickStrArg(args.playerName).trim();
       const followDist = Number(args.distance) || 3;
       const isGenericPlayerRef =
         !targetName ||
@@ -1643,7 +1626,7 @@ export function registerBaseMCPTools(registry: DynamicMCPToolRegistry): void {
       tags: ['come', 'here', 'goto', 'approach', 'player'],
     },
     async (args, ctx) => {
-      const targetName = String(args.playerName || '').trim();
+      const targetName = pickStrArg(args.playerName).trim();
       const isGenericPlayerRef =
         !targetName || ['player', 'me', 'human', 'owner', 'user'].includes(targetName.toLowerCase());
       const playerObj: any =
@@ -1719,30 +1702,42 @@ export function registerBaseMCPTools(registry: DynamicMCPToolRegistry): void {
         return { success: false, summary: 'Invalid (x, y, z) coordinates provided.' };
       }
 
-      const targetVec = new Vec3(tx, ty, tz);
+      const targetFloored = new Vec3(Math.floor(tx), Math.floor(ty), Math.floor(tz));
+      const targetBlk = ctx.bot.blockAt(targetFloored);
+      const standTarget =
+        targetBlk && targetBlk.boundingBox === 'block'
+          ? new Vec3(targetFloored.x + 0.5, targetFloored.y + 1.0, targetFloored.z + 0.5)
+          : new Vec3(tx, ty, tz);
+
       if (ctx.kinematics?.pathfindTo) {
-        await ctx.kinematics.pathfindTo(targetVec, 2.5);
+        await ctx.kinematics.pathfindTo(standTarget, 1.0);
+      }
+      if (ctx.abortSignal?.aborted) {
+        ctx.bot.pathfinder.setGoal(null);
+        return { success: false, summary: 'Navigation aborted.' };
       }
       if (
-        ctx.bot.entity.position.distanceTo(targetVec) > 4.5 &&
-        ctx.bot.entity.position.y < ty - 1.5
+        ctx.bot.entity.position.distanceTo(standTarget) > 3.5 &&
+        ctx.bot.entity.position.y < standTarget.y - 1.5
       ) {
-        await tunnelToBlock(ctx, targetVec.floored());
+        await tunnelToBlock(ctx, standTarget.floored());
         if (ctx.kinematics?.pathfindTo) {
-          await ctx.kinematics.pathfindTo(targetVec, 2.5);
+          await ctx.kinematics.pathfindTo(standTarget, 1.0);
         }
       }
 
       ctx.bot.pathfinder.setGoal(null);
       ctx.reportProgress(1.0);
-      const finalDist = ctx.bot.entity.position.distanceTo(targetVec);
+      const posNow = ctx.bot.entity.position;
+      const hDist = Math.hypot(posNow.x - standTarget.x, posNow.z - standTarget.z);
+      const vDist = Math.abs(posNow.y - standTarget.y);
+      const arrived = hDist <= 1.6 && vDist <= 1.8;
 
       return {
-        success: finalDist <= 5.0,
-        summary:
-          finalDist <= 5.0
-            ? `Arrived at coordinates (${tx}, ${ty}, ${tz})!`
-            : `Moved closer to (${tx}, ${ty}, ${tz}), currently ${finalDist.toFixed(1)}m away.`,
+        success: arrived,
+        summary: arrived
+          ? `Arrived at coordinates (${tx}, ${ty}, ${tz})!`
+          : `Moved closer to (${tx}, ${ty}, ${tz}), currently ${hDist.toFixed(1)}m away (dy=${vDist.toFixed(1)}m).`,
       };
     }
   );
@@ -1766,8 +1761,31 @@ export function registerBaseMCPTools(registry: DynamicMCPToolRegistry): void {
       tags: ['gather', 'mine', 'chop', 'harvest', 'wood', 'log', 'stone', 'cobblestone', 'ore', 'iron_ore', 'coal_ore', 'dig'],
     },
     async (args, ctx) => {
-      const rawType = String(args.blockType || 'log').toLowerCase().trim();
-      const requestedType = rawType.replace(/(_block|_portal_frame|_frame|_item|_ore_block|_bale)$/, '');
+      const rawArg =
+        typeof args.blockType === 'string'
+          ? args.blockType
+          : args.blockType && typeof args.blockType === 'object'
+            ? String((args.blockType as any).name || (args.blockType as any).block || '')
+            : '';
+      const rawType = rawArg.toLowerCase().trim();
+      if (!rawType) {
+        return { success: false, summary: 'No blockType specified for gather_resource.' };
+      }
+      const NON_MINEABLE_ITEM_RE = /(_helmet|_chestplate|_leggings|_boots|_sword|_pickaxe|_axe|_shovel|_hoe|_ingot|_nugget|_bucket|_horse_armor|_armor|_bow|_shield)$/;
+      const EXACT_NON_MINEABLE = new Set([
+        'stick', 'bread', 'arrow', 'shears', 'flint_and_steel', 'bow', 'shield',
+        'bucket', 'compass', 'clock', 'spyglass', 'brush', 'fishing_rod', 'lead', 'name_tag', 'saddle',
+      ]);
+      if (NON_MINEABLE_ITEM_RE.test(rawType) || EXACT_NON_MINEABLE.has(rawType)) {
+        return {
+          success: false,
+          summary: `"${rawType}" is a crafted item, not a mineable world block. Use craft_item or smelt_item instead.`,
+        };
+      }
+      const requestedType =
+        rawType === 'hay_bale'
+          ? 'hay_block'
+          : rawType.replace(/(_portal_frame|_frame|_item|_ore_block)$/, '');
       const targetCount = Math.min(64, Math.max(1, Number(args.count) || 4));
       const initialDropCount = countHarvestedDropsInInventory(ctx.bot, requestedType);
       const failedKeys = new Set<string>();
@@ -1777,6 +1795,7 @@ export function registerBaseMCPTools(registry: DynamicMCPToolRegistry): void {
 
       const isOreVeinRequest =
         !isWoodRequest &&
+        !requestedType.endsWith('_block') &&
         requestedType !== 'stone' &&
         requestedType !== 'cobblestone' &&
         requestedType !== 'dirt' &&
@@ -1792,31 +1811,34 @@ export function registerBaseMCPTools(registry: DynamicMCPToolRegistry): void {
         if (isWoodRequest) {
           return n.endsWith('_log') || n.endsWith('_stem');
         }
+        if (requestedType.endsWith('_block')) {
+          return n === requestedType || n === rawType;
+        }
         if (requestedType === 'stone' || requestedType === 'cobblestone') {
           return n === 'stone' || n === 'cobblestone' || n === 'deepslate' || n === 'cobbled_deepslate';
         }
-        if (requestedType.includes('iron')) {
+        if (['iron', 'raw_iron', 'iron_ore', 'deepslate_iron_ore'].includes(requestedType)) {
           return n === 'iron_ore' || n === 'deepslate_iron_ore';
         }
-        if (requestedType.includes('coal')) {
+        if (['coal', 'coal_ore', 'deepslate_coal_ore'].includes(requestedType)) {
           return n === 'coal_ore' || n === 'deepslate_coal_ore';
         }
-        if (requestedType.includes('diamond')) {
+        if (['diamond', 'diamond_ore', 'deepslate_diamond_ore'].includes(requestedType)) {
           return n === 'diamond_ore' || n === 'deepslate_diamond_ore';
         }
-        if (requestedType.includes('gold')) {
-          return n === 'gold_ore' || n === 'deepslate_gold_ore';
+        if (['gold', 'raw_gold', 'gold_ore', 'deepslate_gold_ore', 'nether_gold_ore'].includes(requestedType)) {
+          return n === 'gold_ore' || n === 'deepslate_gold_ore' || n === 'nether_gold_ore';
         }
-        if (requestedType.includes('copper')) {
+        if (['copper', 'raw_copper', 'copper_ore', 'deepslate_copper_ore'].includes(requestedType)) {
           return n === 'copper_ore' || n === 'deepslate_copper_ore';
         }
-        if (requestedType.includes('redstone')) {
+        if (['redstone', 'redstone_ore', 'deepslate_redstone_ore'].includes(requestedType)) {
           return n === 'redstone_ore' || n === 'deepslate_redstone_ore';
         }
-        if (requestedType.includes('lapis')) {
+        if (['lapis', 'lapis_lazuli', 'lapis_ore', 'deepslate_lapis_ore'].includes(requestedType)) {
           return n === 'lapis_ore' || n === 'deepslate_lapis_ore';
         }
-        if (requestedType.includes('emerald')) {
+        if (['emerald', 'emerald_ore', 'deepslate_emerald_ore'].includes(requestedType)) {
           return n === 'emerald_ore' || n === 'deepslate_emerald_ore';
         }
         return n === requestedType || n.includes(requestedType) || n === rawType || n.includes(rawType);
@@ -2204,7 +2226,8 @@ export function registerBaseMCPTools(registry: DynamicMCPToolRegistry): void {
         0,
         countHarvestedDropsInInventory(ctx.bot, requestedType) - initialDropCount
       );
-      const isSuccess = finalDelta > 0 || blocksBroken > 0;
+      const dropsNothingBlock = /^(glass|.*_glass|.*_pane|ice|leaves|.*_leaves|tall_grass|short_grass|seagrass|fern|dead_bush|cobweb)$/i.test(requestedType);
+      const isSuccess = finalDelta > 0 || (dropsNothingBlock && blocksBroken > 0);
       const invSummary = (ctx.bot.inventory?.items() || [])
         .map((it: any) => `${it.count}x ${it.name}`)
         .join(', ');
@@ -2217,11 +2240,13 @@ export function registerBaseMCPTools(registry: DynamicMCPToolRegistry): void {
         summary:
           isSuccess
             ? `Harvested ${finalDelta || blocksBroken} ${requestedType} (${blocksBroken} blocks broken).${toolFailureNote} Current inventory: [${invSummary || 'empty'}].`
+            : blocksBroken > 0
+            ? `Broke ${blocksBroken} block(s) of ${requestedType}, but 0 entered inventory (drops were not picked up).${toolFailureNote} Current inventory: [${invSummary || 'empty'}].`
             : `Collected 0 ${requestedType} into inventory (${blocksBroken} blocks broken).${
                 toolFailureNote ||
                 ' Call explore_or_dig_for_ores (mode="staircase_mine") to dig down to stone/ore layer!'
               } Current inventory: [${invSummary || 'empty'}].`,
-        data: { harvested: finalDelta || blocksBroken, blocksBroken, inventoryDelta: finalDelta },
+        data: { harvested: finalDelta, blocksBroken, inventoryDelta: finalDelta },
       };
     }
   );
@@ -2249,7 +2274,7 @@ export function registerBaseMCPTools(registry: DynamicMCPToolRegistry): void {
       tags: ['explore', 'dig', 'staircase', 'underground', 'cave', 'search', 'find', 'ores', 'stone', 'iron'],
     },
     async (args, ctx) => {
-      const mode = String(args.mode || 'staircase_mine').toLowerCase();
+      const mode = (pickStrArg(args.mode) || 'staircase_mine').toLowerCase();
       const steps = Math.min(16, Math.max(2, Number(args.steps) || 6));
 
       if (mode.includes('explore') || mode.includes('surface')) {
@@ -2335,7 +2360,10 @@ export function registerBaseMCPTools(registry: DynamicMCPToolRegistry): void {
       tags: ['craft', 'make', 'recipe', 'pickaxe', 'sword', 'planks', 'stick', 'table', 'furnace', 'armor', 'iron_helmet', 'iron_chestplate', 'iron_leggings', 'iron_boots'],
     },
     async (args, ctx) => {
-      const itemName = String(args.itemName || 'oak_planks').toLowerCase().trim();
+      const itemName = pickStrArg(args.itemName || args.recipeName || args.item).toLowerCase().trim();
+      if (!itemName) {
+        return { success: false, summary: 'Missing required itemName argument for craft_item.' };
+      }
       const count = Math.max(1, Number(args.count) || 1);
       return await craftItemWithAutoPrereqs(ctx, itemName, count, true, false);
     }
@@ -2362,7 +2390,7 @@ export function registerBaseMCPTools(registry: DynamicMCPToolRegistry): void {
       tags: ['craft_recipe', 'craft', 'recipe', 'crafting_table', 'mcp'],
     },
     async (args, ctx) => {
-      const itemName = String(args.recipeName || args.itemName || 'oak_planks').toLowerCase().trim();
+      const itemName = (pickStrArg(args.recipeName || args.itemName) || 'oak_planks').toLowerCase().trim();
       const count = Math.max(1, Number(args.count) || 1);
       return await craftItemWithAutoPrereqs(ctx, itemName, count, true, false);
     }
@@ -2392,17 +2420,26 @@ export function registerBaseMCPTools(registry: DynamicMCPToolRegistry): void {
       tags: ['smelt', 'furnace', 'iron_ingot', 'raw_iron', 'iron_ore', 'cook', 'coal'],
     },
     async (args, ctx) => {
-      const requestedInput = String(args.inputItem || args.itemToSmelt || args.oreType || args.itemName || args.item || 'raw_iron').toLowerCase();
+      const requestedInput = (
+        pickStrArg(args.inputItem) ||
+        pickStrArg(args.itemToSmelt) ||
+        pickStrArg(args.oreType) ||
+        pickStrArg(args.itemName) ||
+        pickStrArg(args.item) ||
+        'raw_iron'
+      ).toLowerCase();
       const targetCount = Math.min(32, Math.max(1, Number(args.count) || 4));
 
       const invItems = ctx.bot.inventory?.items() || [];
-      const inputStack = invItems.find((i: any) => {
-        const n = i.name.toLowerCase();
-        if (requestedInput.includes('iron')) {
-          return n === 'raw_iron' || n === 'iron_ore' || n === 'deepslate_iron_ore';
-        }
-        return n === requestedInput || n.includes(requestedInput);
-      });
+      const inputStack =
+        invItems.find((i: any) => i.name.toLowerCase() === requestedInput) ||
+        invItems.find((i: any) => {
+          const n = i.name.toLowerCase();
+          if (requestedInput.includes('iron')) {
+            return n === 'raw_iron' || n === 'iron_ore' || n === 'deepslate_iron_ore';
+          }
+          return n.includes(requestedInput);
+        });
 
       if (!inputStack) {
         return {
@@ -2448,19 +2485,18 @@ export function registerBaseMCPTools(registry: DynamicMCPToolRegistry): void {
       let placedFurnacePos: Vec3 | null = null;
       if (!furnaceBlock) {
         const hasFurnaceInv = (ctx.bot.inventory?.items() || []).some((i: any) => i.name === 'furnace');
-        if (!hasFurnaceInv) {
-          await craftItemWithAutoPrereqs(ctx, 'furnace', 1, true);
-        }
-        furnaceBlock = await placeBlockNearby(ctx, 'furnace');
-        if (furnaceBlock) {
-          placedFurnacePos = furnaceBlock.position?.clone?.() || furnaceBlock.position;
+        if (hasFurnaceInv) {
+          furnaceBlock = await placeBlockNearby(ctx, 'furnace');
+          if (furnaceBlock) {
+            placedFurnacePos = furnaceBlock.position?.clone?.() || furnaceBlock.position;
+          }
         }
       }
 
       if (!furnaceBlock) {
         return {
           success: false,
-          summary: 'No furnace nearby or in inventory (need 8 cobblestone to craft a furnace).',
+          summary: 'No furnace nearby or in inventory. Craft a furnace (8 cobblestone) with craft_item first.',
         };
       }
 
@@ -2590,9 +2626,9 @@ export function registerBaseMCPTools(registry: DynamicMCPToolRegistry): void {
       tags: ['equip', 'wear', 'armor', 'iron_helmet', 'iron_chestplate', 'iron_leggings', 'iron_boots', 'shield'],
     },
     async (args, ctx) => {
-      let query = String(args.itemName || args.item || 'all_armor').toLowerCase();
+      let query = (pickStrArg(args.itemName) || pickStrArg(args.item) || 'all_armor').toLowerCase();
       if (query === 'leather_cap' || query === 'cap') query = 'leather_helmet';
-      const slot = String(args.slot || '').toLowerCase();
+      const slot = pickStrArg(args.slot).toLowerCase();
       const equippedList: string[] = [];
 
       const slotMap: Array<{ suffix: string; dest: 'head' | 'torso' | 'legs' | 'feet' }> = [
@@ -2684,10 +2720,15 @@ export function registerBaseMCPTools(registry: DynamicMCPToolRegistry): void {
     async (args, ctx) => {
       const maxRange = Math.max(8, Number(args.maxRange) || 32);
       const targetCount = Math.max(1, Math.min(16, Number(args.count) || 1));
-      const rawTargetType = String(args.targetType || args.targetMob || args.target || 'hostile').toLowerCase().trim();
+      const rawTargetType = (
+        pickStrArg(args.targetType) ||
+        pickStrArg(args.targetMob) ||
+        pickStrArg(args.target) ||
+        'hostile'
+      ).toLowerCase().trim();
       const normalizedTarget = rawTargetType
         .replace(/\s+/g, '_')
-        .replace(/^(hostiles|mobs|monsters|enemies|any)$/, 'hostile')
+        .replace(/^(hostiles|mobs|monsters|enemies|enemy|any)$/, 'hostile')
         .replace(/^(wolves)$/, 'wolf')
         .replace(/s$/, '');
 
@@ -2772,13 +2813,39 @@ export function registerBaseMCPTools(registry: DynamicMCPToolRegistry): void {
         'snowball',
         'egg',
         'potion',
+        'experience_bottle',
+        'ender_pearl',
+        'shulker_bullet',
+        'small_fireball',
+        'fireball',
+        'dragon_fireball',
+        'wither_skull',
+        'llama_spit',
+        'wind_charge',
+        'evoker_fangs',
+        'eye_of_ender',
+        'firework_rocket',
+        'fishing_bobber',
+        'lightning_bolt',
         'boat',
         'chest_boat',
         'minecart',
+        'chest_minecart',
+        'furnace_minecart',
+        'tnt_minecart',
+        'hopper_minecart',
+        'spawner_minecart',
+        'command_block_minecart',
         'armor_stand',
         'painting',
         'item_frame',
         'glow_item_frame',
+        'leash_knot',
+        'item_display',
+        'block_display',
+        'text_display',
+        'interaction',
+        'marker',
         'falling_block',
         'area_effect_cloud',
         'tnt',
@@ -2836,12 +2903,12 @@ export function registerBaseMCPTools(registry: DynamicMCPToolRegistry): void {
           const rawUnderscore = rawTargetType.replace(/\s+/g, '_');
           const isExplicitPlayerTarget = (
             normalizedTarget === 'player' ||
-            normalizedTarget === 'opponent' ||
-            normalizedTarget === 'rival' ||
-            normalizedTarget === 'dqn' ||
-            normalizedTarget === 'spar' ||
-            normalizedTarget === 'mirror' ||
-            normalizedTarget === 'clone' ||
+            normalizedTarget.includes('opponent') ||
+            normalizedTarget.includes('rival') ||
+            normalizedTarget.includes('dqn') ||
+            normalizedTarget.includes('spar') ||
+            normalizedTarget.includes('mirror') ||
+            normalizedTarget.includes('clone') ||
             normalizedTarget === 'agent' ||
             u === normalizedTarget ||
             u === rawUnderscore ||
@@ -2950,133 +3017,189 @@ export function registerBaseMCPTools(registry: DynamicMCPToolRegistry): void {
       let kills = 0;
       let totalStrikes = 0;
       let lastMobName = normalizedTarget === 'hostile' ? 'hostile mob' : rawTargetType;
+      let botDied = false;
+      const onBotDeath = () => {
+        botDied = true;
+      };
+      ctx.bot.once?.('death', onBotDeath);
 
-      for (let targetIdx = 0; targetIdx < targetCount; targetIdx++) {
-        if (ctx.abortSignal?.aborted) break;
+      try {
+        for (let targetIdx = 0; targetIdx < targetCount; targetIdx++) {
+          if (ctx.abortSignal?.aborted || botDied || (ctx.bot.health ?? 20) <= 0) break;
 
-        const targetEntity = findNextTarget();
-        if (!targetEntity) {
-          if (targetIdx === 0) {
-            if (!normalizedTarget || normalizedTarget === 'hostile') {
+          const targetEntity = findNextTarget();
+          if (!targetEntity) {
+            if (targetIdx === 0) {
+              if (!normalizedTarget || normalizedTarget === 'hostile') {
+                return {
+                  success: true,
+                  summary: 'Area is clear! No hostile mobs detected within range.',
+                };
+              }
               return {
-                success: true,
-                summary: 'Area is clear! No hostile mobs detected within range.',
+                success: false,
+                summary: `No ${rawTargetType} detected within ${maxRange}m.`,
               };
             }
-            return {
-              success: false,
-              summary: `No ${rawTargetType} detected within ${maxRange}m.`,
-            };
+            break;
           }
-          break;
-        }
 
-        lastMobName = targetEntity.name || lastMobName;
-        const isCreeper = String(targetEntity.name || '').toLowerCase() === 'creeper';
-        let strikesOnTarget = 0;
-        let isFollowingTarget = false;
-        let lastDistCheckTime = Date.now();
-        let lastDistValue = ctx.bot.entity.position.distanceTo(targetEntity.position);
-        const combatStart = Date.now();
-        const lastTargetPos = targetEntity.position.clone();
+          lastMobName = targetEntity.name || lastMobName;
+          const isCreeper = String(targetEntity.name || '').toLowerCase() === 'creeper';
+          let strikesOnTarget = 0;
+          let isFollowingTarget = false;
+          let lastDistCheckTime = Date.now();
+          let lastDistValue = ctx.bot.entity.position.distanceTo(targetEntity.position);
+          const combatStart = Date.now();
+          const lastTargetPos = targetEntity.position.clone();
 
-        while (
-          targetEntity.isValid &&
-          Date.now() - combatStart < 14000 &&
-          !ctx.abortSignal?.aborted
-        ) {
-          if (targetEntity.position) {
-            lastTargetPos.set(
-              targetEntity.position.x,
-              targetEntity.position.y,
-              targetEntity.position.z
-            );
-          }
-          const dist = ctx.bot.entity.position.distanceTo(targetEntity.position);
-          const isFuseLit =
-            isCreeper &&
-            (targetEntity.metadata?.[16] === 1 || targetEntity.metadata?.[18] === true);
+          const useNeuralMotor =
+            process.env.NEURAL_MOTOR_CONTROL !== 'false' &&
+            typeof ctx.kinematics.executeNeuralMotorStep === 'function';
 
-          if (isFuseLit && dist < 6.0) {
-            // Creeper fuse is actively hissing! Backpedal / kite outside blast radius until fuse resets
-            if (isFollowingTarget) {
-              ctx.bot.pathfinder.setGoal(null);
-              isFollowingTarget = false;
+          while (
+            targetEntity.isValid &&
+            Date.now() - combatStart < 14000 &&
+            !ctx.abortSignal?.aborted &&
+            !botDied &&
+            (ctx.bot.health ?? 20) > 0
+          ) {
+            if (targetEntity.position) {
+              lastTargetPos.set(
+                targetEntity.position.x,
+                targetEntity.position.y,
+                targetEntity.position.z
+              );
             }
-            await ctx.kinematics.lookAtSmooth(targetEntity.position.offset(0, 1.2, 0), 80);
-            ctx.bot.setControlState('back', true);
-            ctx.bot.setControlState('sprint', false);
-            await new Promise((r) => setTimeout(r, 280));
-            ctx.bot.setControlState('back', false);
-            continue;
-          }
+            const dist = ctx.bot.entity.position.distanceTo(targetEntity.position);
 
-          // 80.8M Action Chunking Transformer: fast lock-free /act/chunk aiming, sprint-strikes, and dodging
-          if (typeof ctx.kinematics.executeNeuralMotorChunk === 'function' && dist <= 12.0) {
-            await ctx.kinematics.executeNeuralMotorChunk(
-              `Engage and attack ${targetEntity.name || 'hostile mob'} in combat`,
-              targetEntity.position,
-              2
-            );
-          }
-
-          if (dist > 3.1) {
-            if (ctx.kinematics?.pathfindTo) {
-              await ctx.kinematics.pathfindTo(targetEntity.position, 2.2, 800);
-            }
-          } else {
-            const hit = await ctx.kinematics.strikeTarget(targetEntity);
-            if (hit) {
-              strikesOnTarget++;
-              totalStrikes++;
-              if (isCreeper && targetEntity.isValid) {
-                // Hit-and-run kiting against Creepers: step back outside 3m ignition radius between swings
-                ctx.bot.setControlState('back', true);
-                await new Promise((r) => setTimeout(r, 200));
-                ctx.bot.setControlState('back', false);
+            if (useNeuralMotor) {
+              ctx.kinematics.setActiveMotorTarget?.(targetEntity.position);
+              const res = await ctx.kinematics.executeNeuralMotorStep!(
+                `Engage and combat ${targetEntity.name || 'hostile'} at ${dist.toFixed(1)}m`,
+                targetEntity.position,
+                8,
+                {
+                  allowAttack: true,
+                  allowUseItem: true,
+                  allowDig: false,
+                  allowItemDrop: false,
+                  persistItemUse: true,
+                  neuralAimOnly: true,
+                  combatTarget: targetEntity,
+                  abortSignal: ctx.abortSignal,
+                }
+              );
+              if (res.executed) {
+                strikesOnTarget += res.strikes;
+                totalStrikes += res.strikes;
+                const overallProgress =
+                  (targetIdx + Math.min(0.95, (Date.now() - combatStart) / 8000)) / targetCount;
+                ctx.reportProgress(Math.min(0.95, overallProgress));
+                continue;
               }
             }
+
+            const isFuseLit =
+              isCreeper &&
+              (targetEntity.metadata?.[16] === 1 || targetEntity.metadata?.[18] === true);
+
+            if (isFuseLit && dist < 6.0) {
+              // Creeper fuse is actively hissing! Backpedal / kite outside blast radius until fuse resets
+              if (isFollowingTarget) {
+                ctx.bot.pathfinder.setGoal(null);
+                isFollowingTarget = false;
+              }
+              await ctx.kinematics.lookAtSmooth(targetEntity.position.offset(0, 1.2, 0), 80);
+              ctx.bot.setControlState('back', true);
+              ctx.bot.setControlState('sprint', false);
+              await new Promise((r) => setTimeout(r, 280));
+              ctx.bot.setControlState('back', false);
+              continue;
+            }
+
+            if (dist > 3.1) {
+              if (ctx.kinematics?.pathfindTo) {
+                await ctx.kinematics.pathfindTo(targetEntity.position, 2.2, 800);
+              }
+            } else {
+              const hit = await ctx.kinematics.strikeTarget(targetEntity);
+              if (hit) {
+                strikesOnTarget++;
+                totalStrikes++;
+                if (isCreeper && targetEntity.isValid) {
+                  // Hit-and-run kiting against Creepers: step back outside 3m ignition radius between swings
+                  ctx.bot.setControlState('back', true);
+                  await new Promise((r) => setTimeout(r, 200));
+                  ctx.bot.setControlState('back', false);
+                }
+              }
+            }
+
+            const overallProgress =
+              (targetIdx + Math.min(0.95, (Date.now() - combatStart) / 8000)) / targetCount;
+            ctx.reportProgress(Math.min(0.95, overallProgress));
           }
 
-          const overallProgress =
-            (targetIdx + Math.min(0.95, (Date.now() - combatStart) / 8000)) / targetCount;
-          ctx.reportProgress(Math.min(0.95, overallProgress));
-        }
+          ctx.kinematics.setActiveMotorTarget?.(null);
+          (ctx.bot as any)._vlaItemUseState = null;
+          try { ctx.bot.deactivateItem?.(); } catch {}
+          ctx.bot.pathfinder.setGoal(null);
+          ctx.bot.clearControlStates?.();
 
+          if (botDied || (ctx.bot.health ?? 20) <= 0) {
+            botDied = true;
+            break;
+          }
+
+          if (!targetEntity.isValid) {
+            kills++;
+          }
+
+          // Brief pause for item drops to spawn on death, then auto-collect nearby loot drops
+          await new Promise((r) => setTimeout(r, 180));
+          const nearbyDrops = Object.values(ctx.bot.entities || {}).filter(
+            (e: any) =>
+              e &&
+              e.isValid !== false &&
+              e.position &&
+              (e.name === 'item' || e.type === 'object' || e.displayName === 'Item') &&
+              (e.position.distanceTo(lastTargetPos) <= 6.5 ||
+                e.position.distanceTo(ctx.bot.entity.position) <= 6.5)
+          );
+          if (nearbyDrops.length > 0 && ctx.kinematics?.pathfindTo) {
+            const nearestDrop: any = nearbyDrops[0];
+            await ctx.kinematics.pathfindTo(nearestDrop.position, 1.2);
+            await new Promise((r) => setTimeout(r, 150));
+          }
+        }
+      } finally {
+        ctx.kinematics.setActiveMotorTarget?.(null);
+        (ctx.bot as any)._vlaItemUseState = null;
+        try { ctx.bot.deactivateItem?.(); } catch {}
+        ctx.bot.removeListener?.('death', onBotDeath);
         ctx.bot.pathfinder.setGoal(null);
-        ctx.bot.setControlState('back', false);
-
-        if (!targetEntity.isValid || strikesOnTarget >= 2) {
-          kills++;
-        }
-
-        // Brief pause for item drops to spawn on death, then auto-collect nearby loot drops
-        await new Promise((r) => setTimeout(r, 180));
-        const nearbyDrops = Object.values(ctx.bot.entities || {}).filter(
-          (e: any) =>
-            e &&
-            e.isValid !== false &&
-            e.position &&
-            (e.name === 'item' || e.type === 'object' || e.displayName === 'Item') &&
-            (e.position.distanceTo(lastTargetPos) <= 6.5 ||
-              e.position.distanceTo(ctx.bot.entity.position) <= 6.5)
-        );
-        if (nearbyDrops.length > 0 && ctx.kinematics?.pathfindTo) {
-          const nearestDrop: any = nearbyDrops[0];
-          await ctx.kinematics.pathfindTo(nearestDrop.position, 1.2);
-          await new Promise((r) => setTimeout(r, 150));
-        }
+        ctx.bot.clearControlStates?.();
       }
 
-      ctx.bot.pathfinder.setGoal(null);
       ctx.reportProgress(1.0);
 
+      if (botDied) {
+        return {
+          success: false,
+          summary: `Defeated in combat against ${lastMobName} after ${totalStrikes} strike(s).`,
+          data: { kills, totalStrikes, botDied: true, targetType: lastMobName },
+        };
+      }
+
       return {
-        success: totalStrikes > 0 || kills > 0,
+        success: kills > 0,
         summary:
-          targetCount > 1
-            ? `Eliminated ${kills}/${targetCount} ${lastMobName}(s) with ${totalStrikes} timed 1.9+ strikes and collected drops.`
-            : `Engaged ${lastMobName} with ${totalStrikes} timed 1.9+ strikes${kills > 0 ? ' (target eliminated)' : ''}.`,
+          kills > 0
+            ? targetCount > 1
+              ? `Eliminated ${kills}/${targetCount} ${lastMobName}(s) with ${totalStrikes} timed 1.9+ strikes and collected drops.`
+              : `Engaged ${lastMobName} with ${totalStrikes} timed 1.9+ strikes (target eliminated).`
+            : `Engaged ${lastMobName} with ${totalStrikes} timed 1.9+ strikes, target still alive.`,
         data: { kills, totalStrikes, targetType: lastMobName },
       };
     }
@@ -3098,8 +3221,20 @@ export function registerBaseMCPTools(registry: DynamicMCPToolRegistry): void {
       tags: ['give', 'drop', 'toss', 'share', 'hand', 'item'],
     },
     async (args, ctx) => {
-      const playerName = String(args.playerName || args.targetPlayerName || args.recipient || args.player || args.target || '');
-      const itemQuery = String(args.itemName || args.item || args.itemQuery || 'any').toLowerCase();
+      const playerName = (
+        pickStrArg(args.playerName) ||
+        pickStrArg(args.targetPlayer) ||
+        pickStrArg(args.targetPlayerName) ||
+        pickStrArg(args.recipient) ||
+        pickStrArg(args.player) ||
+        pickStrArg(args.target)
+      ).trim();
+      const itemQuery = (
+        pickStrArg(args.itemName) ||
+        pickStrArg(args.item) ||
+        pickStrArg(args.itemQuery) ||
+        'any'
+      ).toLowerCase();
 
       const items = ctx.bot.inventory?.items() || [];
       if (items.length === 0) {
@@ -3109,7 +3244,10 @@ export function registerBaseMCPTools(registry: DynamicMCPToolRegistry): void {
       const matchedItem =
         itemQuery === 'any'
           ? items[0]
-          : items.find((i: any) => i.name.toLowerCase().includes(itemQuery)) || items[0];
+          : items.find((i: any) => i.name.toLowerCase().includes(itemQuery));
+      if (!matchedItem) {
+        return { success: false, summary: `Could not find ${itemQuery} in inventory to give.` };
+      }
 
       const isGenericRef =
         !playerName ||
@@ -3129,29 +3267,76 @@ export function registerBaseMCPTools(registry: DynamicMCPToolRegistry): void {
           ) as any)?.entity;
       }
 
+      if (!targetEntity && !isGenericRef) {
+        const lowerName = playerName.toLowerCase();
+        targetEntity =
+          ctx.bot.nearestEntity?.(
+            (e: any) =>
+              e &&
+              e !== ctx.bot.entity &&
+              e.isValid !== false &&
+              e.position &&
+              String(e.name || e.displayName || e.username || '').toLowerCase() === lowerName
+          ) ||
+          ctx.bot.nearestEntity?.(
+            (e: any) =>
+              e &&
+              e !== ctx.bot.entity &&
+              e.isValid !== false &&
+              e.position &&
+              String(e.name || e.displayName || e.username || '').toLowerCase().includes(lowerName)
+          ) ||
+          null;
+      }
+
       if (!targetEntity) {
         targetEntity = ctx.bot.nearestEntity(
           (e: any) => (e.type === 'player' || e.name === 'player') && e.username !== ctx.bot.username
         );
       }
 
-      if (targetEntity) {
-        if (
-          ctx.bot.entity.position.distanceTo(targetEntity.position) > 2.0 &&
-          ctx.kinematics?.pathfindTo
-        ) {
-          await ctx.kinematics.pathfindTo(targetEntity.position, 1.4);
-        }
-        await ctx.kinematics.lookAtSmooth(targetEntity.position.offset(0, 1.5, 0), 220);
+      if (!targetEntity) {
+        return {
+          success: false,
+          summary: `Could not locate recipient ${playerName || 'companion'} nearby to hand over ${matchedItem.name}.`,
+        };
       }
 
+      if (
+        ctx.bot.entity.position.distanceTo(targetEntity.position) > 2.0 &&
+        ctx.kinematics?.pathfindTo
+      ) {
+        await ctx.kinematics.pathfindTo(targetEntity.position, 1.4);
+      }
+      await ctx.kinematics.lookAtSmooth(targetEntity.position.offset(0, 1.5, 0), 220);
+
+      const resolvedRecipient = targetEntity?.username || targetEntity?.name || playerName || 'nearby player';
       await new Promise((r) => setTimeout(r, 180));
       try {
+        (ctx.bot as any)._lastDropItemAt = Date.now();
         await ctx.bot.tossStack(matchedItem);
+        // Step back and poll until the tossed stack is picked up (up to ~2640ms so recipients reliably collect it)
+        try {
+          ctx.bot.setControlState?.('back', true);
+          await new Promise((r) => setTimeout(r, 300));
+          ctx.bot.clearControlStates?.();
+        } catch {}
+        for (let w = 0; w < 16; w++) {
+          await new Promise((r) => setTimeout(r, 165));
+          const nearbyDrop = ctx.bot.nearestEntity?.(
+            (e: any) =>
+              e &&
+              e.isValid !== false &&
+              e.position &&
+              (e.name === 'item' || e.type === 'object' || e.displayName === 'Item') &&
+              e.position.distanceTo(ctx.bot.entity.position) <= 4.0
+          );
+          if (!nearbyDrop) break;
+        }
         ctx.reportProgress(1.0);
         return {
           success: true,
-          summary: `Tossed ${matchedItem.count}x ${matchedItem.name} to ${playerName}.`,
+          summary: `Tossed ${matchedItem.count}x ${matchedItem.name} to ${resolvedRecipient}.`,
         };
       } catch (err: any) {
         return {
@@ -3189,9 +3374,9 @@ export function registerBaseMCPTools(registry: DynamicMCPToolRegistry): void {
       tags: ['chest', 'store', 'deposit', 'put', 'container', 'storage', 'iron_ingot'],
     },
     async (args, ctx) => {
-      const itemQuery = String(args.itemName || 'iron_ingot').toLowerCase().trim();
+      const itemQuery = (pickStrArg(args.itemName) || 'iron_ingot').toLowerCase().trim();
       const maxCount = Math.max(1, Number(args.count) || 64);
-      const playerName = args.playerName ? String(args.playerName).trim() : '';
+      const playerName = pickStrArg(args.playerName).trim();
       const mcData = require('minecraft-data')(ctx.bot.version);
 
       // If a playerName was specified, walk near them first (tunneling/staircasing out of underground mines if needed)
@@ -3242,55 +3427,18 @@ export function registerBaseMCPTools(registry: DynamicMCPToolRegistry): void {
         }
       }
 
-      // If no reachable chest exists nearby, craft one (if needed) and place it!
+      // If no reachable chest exists nearby, place an existing chest from inventory (never auto-craft)
       if (!chestBlock) {
         const hasChestInInv = (ctx.bot.inventory?.items() || []).some((i: any) => i.name === 'chest');
-        if (!hasChestInInv) {
-          // Ensure we have 8 planks
-          const curPlanks = (ctx.bot.inventory?.items() || [])
-            .filter((i: any) => i.name.endsWith('_planks'))
-            .reduce((s: number, i: any) => s + i.count, 0);
-          if (curPlanks < 8) {
-            const logItem = (ctx.bot.inventory?.items() || []).find((i: any) => i.name.endsWith('_log'));
-            if (logItem) {
-              const plankInfo = mcData.itemsByName[logItem.name.replace('_log', '_planks')];
-              if (plankInfo) {
-                const pr = ctx.bot.recipesFor(plankInfo.id, null, 1, null);
-                if (pr?.length > 0) {
-                  try {
-                    await ctx.bot.craft(pr[0], Math.min(logItem.count, 2), undefined);
-                  } catch {}
-                }
-              }
-            }
-          }
-          let table = ctx.bot.findBlock({
-            matching: (b: any) => b?.name === 'crafting_table',
-            maxDistance: 6,
-          });
-          if (table && ctx.bot.entity.position.distanceTo(table.position) > 4.0) {
-            table = null;
-          }
-          if (!table) {
-            table = await placeBlockNearby(ctx, 'crafting_table');
-          }
-          const chestInfo = mcData.itemsByName['chest'];
-          if (chestInfo && table) {
-            const cr = ctx.bot.recipesFor(chestInfo.id, null, 1, table);
-            if (cr?.length > 0) {
-              try {
-                await ctx.bot.craft(cr[0], 1, table);
-              } catch {}
-            }
-          }
+        if (hasChestInInv) {
+          chestBlock = await placeBlockNearby(ctx, 'chest');
         }
-        chestBlock = await placeBlockNearby(ctx, 'chest');
       }
 
       if (!chestBlock) {
         return {
           success: false,
-          summary: 'No chest found nearby and could not place a chest (need 8 planks / 2 logs).',
+          summary: 'No chest nearby or in inventory. Craft a chest (8 planks) with craft_item first.',
         };
       }
 
@@ -3352,8 +3500,8 @@ export function registerBaseMCPTools(registry: DynamicMCPToolRegistry): void {
       tags: ['manage_chest', 'chest', 'deposit', 'withdraw', 'transfer', 'container', 'mcp'],
     },
     async (args, ctx) => {
-      const action = String(args.action || 'deposit').toLowerCase().trim();
-      const itemName = String(args.itemName || 'all').toLowerCase().trim();
+      const action = (pickStrArg(args.action) || 'deposit').toLowerCase().trim();
+      const itemName = (pickStrArg(args.itemName) || 'all').toLowerCase().trim();
       const count = Math.max(1, Number(args.count) || 64);
 
       if (action === 'deposit') {
@@ -3451,7 +3599,7 @@ export function registerBaseMCPTools(registry: DynamicMCPToolRegistry): void {
       const height = Math.max(2, Math.min(16, Math.floor(Number(args.height) || 4)));
 
       // 1. Determine center position
-      const speaker = String(args.speaker || '').toLowerCase();
+      const speaker = pickStrArg(args.speaker).toLowerCase();
       const speakerPlayer = Object.values(ctx.bot.players || {}).find(
         (p: any) => p?.entity && (!speaker || p.username.toLowerCase() === speaker)
       ) as any;
@@ -3706,8 +3854,8 @@ export function registerBaseMCPTools(registry: DynamicMCPToolRegistry): void {
       const countItem = (n: string) =>
         inv.filter((it: any) => it.name === n || it.name.includes(n)).reduce((s: number, it: any) => s + it.count, 0);
 
-      let wallBlock = String(args.wallBlock || '').toLowerCase().replace('minecraft:', '').trim();
-      let roofBlock = String(args.roofBlock || '').toLowerCase().replace('minecraft:', '').trim();
+      let wallBlock = pickStrArg(args.wallBlock).toLowerCase().replace('minecraft:', '').trim();
+      let roofBlock = pickStrArg(args.roofBlock).toLowerCase().replace('minecraft:', '').trim();
 
       if (!wallBlock) {
         const candidates = [
@@ -3742,21 +3890,12 @@ export function registerBaseMCPTools(registry: DynamicMCPToolRegistry): void {
         roofBlock = wallBlock;
       }
 
-      let availableWall = countItem(wallBlock);
-      if (wallBlock.endsWith('_planks') && availableWall < 20) {
-        const logCount = inv
-          .filter((it: any) => it.name.endsWith('_log') || it.name.endsWith('_stem'))
-          .reduce((s: number, it: any) => s + it.count, 0);
-        if (logCount >= 2) {
-          await craftItemWithAutoPrereqs(ctx, wallBlock, 16, false);
-          availableWall = countItem(wallBlock);
-        }
-      }
+      const availableWall = countItem(wallBlock);
 
       if (availableWall < 12) {
         return {
           success: false,
-          summary: `Not enough building blocks (found ${availableWall}x ${wallBlock}, need at least 15 to start). Call gather_resource (blockType="wood" or "stone") first!`,
+          summary: `Not enough building blocks (found ${availableWall}x ${wallBlock}, need at least 12). Craft planks via craft_item or call gather_resource first!`,
         };
       }
 
@@ -4107,7 +4246,7 @@ export function registerBaseMCPTools(registry: DynamicMCPToolRegistry): void {
       tags: ['tame', 'wolf', 'dog', 'cat', 'pet', 'animal', 'bone', 'companion'],
     },
     async (args, ctx) => {
-      const rawAnimal = String(args.animalType || 'wolf').toLowerCase().trim();
+      const rawAnimal = (pickStrArg(args.animalType) || 'wolf').toLowerCase().trim();
       const animalType =
         rawAnimal === 'dog' || rawAnimal === 'dogs' || rawAnimal === 'wolves'
           ? 'wolf'
@@ -4121,7 +4260,7 @@ export function registerBaseMCPTools(registry: DynamicMCPToolRegistry): void {
       };
 
       const candidateItems = args.itemName
-        ? [String(args.itemName).toLowerCase().trim()]
+        ? [pickStrArg(args.itemName).toLowerCase().trim()].filter(Boolean)
         : defaultFoods[animalType] || ['bone', 'cod', 'salmon', 'wheat'];
 
       const targetAnimal: any = Object.values(ctx.bot.entities || {})
@@ -4237,7 +4376,7 @@ export function registerBaseMCPTools(registry: DynamicMCPToolRegistry): void {
     },
     async (args, ctx) => {
       const targetHeight = Math.max(1, Math.min(16, Number(args.height) || 3));
-      const preferred = args.blockName ? String(args.blockName).toLowerCase().trim() : '';
+      const preferred = pickStrArg(args.blockName).toLowerCase().trim();
       const placeableCandidates = [
         ...(preferred ? [preferred] : []),
         'dirt',
@@ -4338,9 +4477,11 @@ export function registerBaseMCPTools(registry: DynamicMCPToolRegistry): void {
       tags: ['eat', 'food', 'hungry', 'hunger', 'heal', 'consume', 'beef', 'steak', 'bread', 'apple'],
     },
     async (args, ctx) => {
-      const preferred = (args.foodName || args.itemName || args.item)
-        ? String(args.foodName || args.itemName || args.item).toLowerCase().trim()
-        : '';
+      const preferred = (
+        pickStrArg(args.foodName) ||
+        pickStrArg(args.itemName) ||
+        pickStrArg(args.item)
+      ).toLowerCase().trim();
       const isBeverage =
         preferred.includes('milk') ||
         preferred.includes('potion') ||
@@ -4453,7 +4594,7 @@ export function registerBaseMCPTools(registry: DynamicMCPToolRegistry): void {
       tags: ['bow', 'shoot', 'arrow', 'ranged', 'snipe', 'end_crystal', 'blaze', 'ender_dragon'],
     },
     async (args, ctx) => {
-      const targetType = String(args.targetType || args.target || args.targetEntity || 'hostile').toLowerCase().trim();
+      const targetType = (pickStrArg(args.targetType) || pickStrArg(args.target) || pickStrArg(args.targetEntity) || 'hostile').toLowerCase().trim();
       const maxShots = Math.max(1, Math.min(12, Number(args.shots) || 3));
 
       const hasBow = await ctx.kinematics.equipItemHumanized('bow', 'hand');
@@ -4462,53 +4603,103 @@ export function registerBaseMCPTools(registry: DynamicMCPToolRegistry): void {
       }
 
       let fired = 0;
-      for (let i = 0; i < maxShots; i++) {
-        if (ctx.abortSignal?.aborted) break;
-        const target: any = Object.values(ctx.bot.entities || {})
-          .filter((e: any) => {
-            if (!e || e === ctx.bot.entity || e.isValid === false || !e.position) return false;
-            const n = String(e.name || e.displayName || '').toLowerCase();
-            const u = String(e.username || '').toLowerCase();
-            if (u && u === ctx.bot.username?.toLowerCase()) return false;
-            if (targetType === 'hostile') {
-              return ['creeper', 'skeleton', 'blaze', 'ghast', 'witch', 'spider', 'zombie', 'ender_dragon', 'end_crystal'].includes(n) || e.type === 'player';
+      const useNeuralMotor =
+        process.env.NEURAL_MOTOR_CONTROL !== 'false' &&
+        typeof ctx.kinematics.executeNeuralMotorStep === 'function';
+
+      try {
+        for (let i = 0; i < maxShots; i++) {
+          if (ctx.abortSignal?.aborted) break;
+          const target: any = Object.values(ctx.bot.entities || {})
+            .filter((e: any) => {
+              if (!e || e === ctx.bot.entity || e.isValid === false || !e.position) return false;
+              const n = String(e.name || e.displayName || '').toLowerCase();
+              const u = String(e.username || '').toLowerCase();
+              if (u && u === ctx.bot.username?.toLowerCase()) return false;
+              if (targetType === 'hostile') {
+                return ['creeper', 'skeleton', 'blaze', 'ghast', 'witch', 'spider', 'zombie', 'ender_dragon', 'end_crystal'].includes(n) || e.type === 'player';
+              }
+              return (
+                n.includes(targetType) ||
+                u.includes(targetType) ||
+                (e.type === 'player' && (
+                  targetType.includes('player') ||
+                  targetType.includes('opponent') ||
+                  targetType.includes('rival') ||
+                  targetType.includes('dqn') ||
+                  targetType.includes('spar') ||
+                  targetType.includes('mirror') ||
+                  targetType.includes('agent')
+                ))
+              );
+            })
+            .sort(
+              (a: any, b: any) =>
+                a.position.distanceTo(ctx.bot.entity.position) -
+                b.position.distanceTo(ctx.bot.entity.position)
+            )[0];
+
+          if (!target) break;
+
+          if (useNeuralMotor) {
+            ctx.kinematics.setActiveMotorTarget?.(target.position);
+            let shotExecuted = false;
+            let shotReleased = false;
+            for (let chunkIdx = 0; chunkIdx < 5; chunkIdx++) {
+              if (ctx.abortSignal?.aborted || target.isValid === false) break;
+              const res = await ctx.kinematics.executeNeuralMotorStep!(
+                `Aim and shoot bow at ${targetType}`,
+                target.position,
+                8,
+                {
+                  allowUseItem: true,
+                  allowAttack: false,
+                  allowDig: false,
+                  allowItemDrop: false,
+                  persistItemUse: true,
+                  neuralAimOnly: true,
+                  abortSignal: ctx.abortSignal,
+                }
+              );
+              if (!res.executed) break;
+              shotExecuted = true;
+              if (res.bowReleases > 0) {
+                fired += res.bowReleases;
+                shotReleased = true;
+                break;
+              }
             }
-            return (
-              n.includes(targetType) ||
-              u.includes(targetType) ||
-              (e.type === 'player' && (
-                targetType.includes('player') ||
-                targetType.includes('opponent') ||
-                targetType.includes('rival') ||
-                targetType.includes('dqn') ||
-                targetType.includes('spar') ||
-                targetType.includes('mirror') ||
-                targetType.includes('agent')
-              ))
-            );
-          })
-          .sort(
-            (a: any, b: any) =>
-              a.position.distanceTo(ctx.bot.entity.position) -
-              b.position.distanceTo(ctx.bot.entity.position)
-          )[0];
+            if (shotExecuted) {
+              (ctx.bot as any)._vlaItemUseState = null;
+              try { ctx.bot.deactivateItem?.(); } catch {}
+              try { ctx.bot.clearControlStates?.(); } catch {}
+              if (!shotReleased) fired += 0;
+              ctx.reportProgress((i + 1) / maxShots);
+              await new Promise((r) => setTimeout(r, 150));
+              continue;
+            }
+          }
 
-        if (!target) break;
-
-        const horizDist = Math.hypot(
-          target.position.x - ctx.bot.entity.position.x,
-          target.position.z - ctx.bot.entity.position.z
-        );
-        // Ballistic gravity arc compensation (+0.11m per horizontal block)
-        const aimPoint = target.position.offset(0, (target.height || 1.6) * 0.65 + horizDist * 0.11, 0);
-        await ctx.kinematics.lookAtSmooth(aimPoint, 160);
-        ctx.bot.activateItem();
-        await new Promise((r) => setTimeout(r, 1050));
-        await ctx.kinematics.lookAtSmooth(aimPoint, 80);
-        ctx.bot.deactivateItem();
-        fired++;
-        ctx.reportProgress((i + 1) / maxShots);
-        await new Promise((r) => setTimeout(r, 250));
+          const horizDist = Math.hypot(
+            target.position.x - ctx.bot.entity.position.x,
+            target.position.z - ctx.bot.entity.position.z
+          );
+          // Offline fallback ballistic gravity arc compensation (+0.11m per horizontal block)
+          const aimPoint = target.position.offset(0, (target.height || 1.6) * 0.65 + horizDist * 0.11, 0);
+          await ctx.kinematics.lookAtSmooth(aimPoint, 160);
+          ctx.bot.activateItem();
+          await new Promise((r) => setTimeout(r, 1050));
+          await ctx.kinematics.lookAtSmooth(aimPoint, 80);
+          ctx.bot.deactivateItem();
+          fired++;
+          ctx.reportProgress((i + 1) / maxShots);
+          await new Promise((r) => setTimeout(r, 250));
+        }
+      } finally {
+        ctx.kinematics.setActiveMotorTarget?.(null);
+        (ctx.bot as any)._vlaItemUseState = null;
+        try { ctx.bot.deactivateItem?.(); } catch {}
+        try { ctx.bot.clearControlStates?.(); } catch {}
       }
 
       ctx.reportProgress(1.0);
@@ -4665,15 +4856,34 @@ export function registerBaseMCPTools(registry: DynamicMCPToolRegistry): void {
       tags: ['lever', 'button', 'redstone', 'puzzle', 'bed', 'sleep', 'activate', 'door', 'interact'],
     },
     async (args, ctx) => {
-      const targetName = String(
-        args.blockType ||
-        args.targetBlock ||
-        args.target ||
-        args.targetObject ||
-        args.targetType ||
-        args.block ||
-        'lever'
-      ).toLowerCase().trim();
+      const pickInteractStr = (v: any): string => {
+        if (typeof v === 'string') return v;
+        if (v && typeof v === 'object') {
+          return String(v.name || v.block || v.blockName || v.animalType || v.type || v.target || '');
+        }
+        return '';
+      };
+      const targetFields = [
+        args.blockType,
+        args.targetBlock,
+        args.animalType,
+        args.targetEntity,
+        args.entity,
+        args.mobType,
+        args.target,
+        args.targetObject,
+        args.targetType,
+        args.block,
+      ];
+      const extracted = targetFields.map(pickInteractStr).find((s) => s.trim().length > 0) || '';
+      const hasAnyTargetArg = targetFields.some((v) => v !== undefined && v !== null);
+      if (hasAnyTargetArg && !extracted.trim()) {
+        return {
+          success: false,
+          summary: 'No valid blockType or target specified for interact_block_or_puzzle.',
+        };
+      }
+      const targetName = (extracted || 'lever').toLowerCase().trim();
 
       // 1. Entity Interaction (e.g. shearing sheep, leading animal)
       if (
@@ -4738,17 +4948,43 @@ export function registerBaseMCPTools(registry: DynamicMCPToolRegistry): void {
       }
 
       if (targetName.includes('pressure_plate') || targetName.includes('gold_block') || targetName.includes('emerald_block')) {
-        await ctx.kinematics.pathfindTo(foundPos, 0.5);
+        await ctx.kinematics.pathfindTo(foundPos.offset(0.5, 1.0, 0.5), 0.6);
+        const curPos = ctx.bot.entity?.position;
+        const goalTop = foundPos.offset(0.5, 1.0, 0.5);
+        const hDist = curPos ? Math.hypot(curPos.x - goalTop.x, curPos.z - goalTop.z) : 999;
+        const vDist = curPos ? Math.abs(curPos.y - goalTop.y) : 999;
+        const reached = hDist <= 1.8 && vDist <= 1.8;
         return {
-          success: true,
-          summary: `Stepped directly onto ${targetName} at (${foundPos.x}, ${foundPos.y}, ${foundPos.z}).`,
+          success: reached,
+          summary: reached
+            ? `Stepped directly onto ${targetName} at (${foundPos.x}, ${foundPos.y}, ${foundPos.z}).`
+            : `Attempted to step onto ${targetName} at (${foundPos.x}, ${foundPos.y}, ${foundPos.z}), but ended ${hDist.toFixed(1)}m horizontally and ${vDist.toFixed(1)}m vertically away.`,
         };
       }
 
-      await ctx.kinematics.pathfindTo(foundPos, 2.4);
+      await ctx.kinematics.pathfindTo(foundPos, 1.8);
       const block = ctx.bot.blockAt(foundPos);
       if (!block) {
         return { success: false, summary: `Block at (${foundPos.x}, ${foundPos.y}, ${foundPos.z}) disappeared.` };
+      }
+
+      const INTERACTIVE_BLOCK_PATTERNS = [
+        'lever', 'button', 'bed', 'door', 'trapdoor', 'fence_gate',
+        'chest', 'barrel', 'shulker_box', 'bell', 'furnace', 'smoker',
+        'crafting_table', 'anvil', 'enchanting_table', 'brewing_stand',
+        'loom', 'cartography_table', 'grindstone', 'stonecutter', 'smithing_table',
+        'note_block', 'jukebox', 'repeater', 'comparator', 'daylight_detector',
+        'hopper', 'dropper', 'dispenser', 'lectern', 'composter',
+        'beehive', 'bee_nest', 'respawn_anchor', 'cake',
+        'flower_pot', 'sign', 'beacon', 'end_portal_frame', 'cauldron',
+        'sweet_berry_bush',
+      ];
+      const bnLower = String(block.name || '').toLowerCase();
+      if (!INTERACTIVE_BLOCK_PATTERNS.some((pat) => bnLower.includes(pat))) {
+        return {
+          success: false,
+          summary: `Block ${block.name} at (${foundPos.x}, ${foundPos.y}, ${foundPos.z}) is not an interactive block.`,
+        };
       }
 
       await ctx.kinematics.lookAtSmooth(foundPos.offset(0.5, 0.5, 0.5), 140);
@@ -4766,6 +5002,23 @@ export function registerBaseMCPTools(registry: DynamicMCPToolRegistry): void {
       }
 
       await ctx.bot.activateBlock(block);
+      if (block.name.includes('lever')) {
+        await new Promise((r) => setTimeout(r, 250));
+        const refreshed = ctx.bot.blockAt(foundPos);
+        const isLeverPowered = (blk: any) => {
+          if (!blk) return false;
+          const p = typeof blk.getProperties === 'function' ? blk.getProperties() : {};
+          if (p && 'powered' in p) {
+            return p.powered === true || p.powered === 'true';
+          }
+          return ((blk.metadata ?? 0) & 8) !== 0;
+        };
+        if (refreshed && !isLeverPowered(refreshed)) {
+          await ctx.bot.lookAt?.(foundPos.offset(0.5, 0.5, 0.5), true).catch(() => {});
+          await ctx.bot.activateBlock(refreshed);
+          await new Promise((r) => setTimeout(r, 200));
+        }
+      }
       return {
         success: true,
         summary: `Activated ${block.name} at (${foundPos.x}, ${foundPos.y}, ${foundPos.z})!`,
@@ -4800,7 +5053,7 @@ export function registerBaseMCPTools(registry: DynamicMCPToolRegistry): void {
       tags: ['parkour', 'jump', 'bridge', 'ravine', 'chasm', 'course', 'agility', 'gold_block'],
     },
     async (args, ctx) => {
-      const goalBlockName = String(args.goalBlock || 'gold_block').toLowerCase().trim();
+      const goalBlockName = (pickStrArg(args.goalBlock) || 'gold_block').toLowerCase().trim();
       const allowBridge = args.allowBridge !== false;
 
       let goalPos = ctx.bot.findBlock({
@@ -4824,36 +5077,107 @@ export function registerBaseMCPTools(registry: DynamicMCPToolRegistry): void {
         return { success: false, summary: `No ${goalBlockName} goal marker found within 48m.` };
       }
 
-      // 1. Engage 80.8M Action Chunking Transformer for target-oriented neural parkour motor chunks
-      if (typeof ctx.kinematics.executeNeuralMotorChunk === 'function') {
-        for (let chunkIdx = 0; chunkIdx < 3; chunkIdx++) {
-          if (ctx.bot.entity.position.distanceTo(goalPos) <= 2.2) break;
-          try {
-            await ctx.bot.lookAt(goalPos.offset(0, 1, 0), true);
-          } catch {}
-          await ctx.kinematics.executeNeuralMotorChunk(
-            `Sprint jump across parkour blocks towards ${goalBlockName}`,
-            goalPos,
-            2
-          );
+      const isAtGoalPlatform = (horizTol = 2.5) => {
+        const p = ctx.bot.entity.position;
+        return p.y >= goalPos.y - 0.5 && Math.hypot(p.x - goalPos.x, p.z - goalPos.z) <= horizTol;
+      };
+
+      const bridgeMaterials = ['cobblestone', 'stone', 'oak_planks', 'spruce_planks', 'birch_planks', 'dirt', 'sandstone', 'netherrack'];
+      if (allowBridge && typeof ctx.kinematics?.equipItemHumanized === 'function') {
+        for (const m of bridgeMaterials) {
+          if ((ctx.bot.inventory?.items() || []).some((it: any) => it.name === m && it.count > 0)) {
+            await ctx.kinematics.equipItemHumanized(m, 'hand');
+            break;
+          }
         }
+      }
+
+      // 1. Engage 211.4M Multi-Modal Action Transformer for full live 20Hz parkour / bridge motor control
+      const useNeuralMotor =
+        process.env.NEURAL_MOTOR_CONTROL !== 'false' &&
+        typeof ctx.kinematics.executeNeuralMotorStep === 'function';
+      if (useNeuralMotor) {
+        let neuralChunksExecuted = 0;
+        const motorTarget = goalPos.offset(0, 1, 0);
+        ctx.kinematics.setActiveMotorTarget?.(motorTarget);
         try {
-          ctx.bot.clearControlStates?.();
-        } catch {}
-        if (ctx.bot.entity.position.distanceTo(goalPos) <= 2.5) {
+          for (let chunkIdx = 0; chunkIdx < 45; chunkIdx++) {
+            if (ctx.abortSignal?.aborted || isAtGoalPlatform(2.5) || ctx.bot.entity.position.y < goalPos.y - 6) {
+              break;
+            }
+            const res = await ctx.kinematics.executeNeuralMotorStep!(
+              `Sprint jump or bridge towards ${goalBlockName}`,
+              motorTarget,
+              8,
+              {
+                allowUseItem: allowBridge,
+                allowPlaceBlock: allowBridge,
+                allowAttack: false,
+                allowDig: false,
+                allowItemDrop: false,
+                neuralAimOnly: true,
+                stopWhenNearPos: { pos: motorTarget, range: 2.2 },
+                abortSignal: ctx.abortSignal,
+              }
+            );
+            if (!res.executed) break;
+            neuralChunksExecuted++;
+            ctx.reportProgress(Math.min(0.95, (chunkIdx + 1) / 45));
+          }
+        } finally {
+          ctx.kinematics.setActiveMotorTarget?.(null);
+          try {
+            ctx.bot.clearControlStates?.();
+          } catch {}
+        }
+
+        if (neuralChunksExecuted > 0) {
+          const reachedGoal = isAtGoalPlatform(2.5);
+          ctx.reportProgress(1.0);
           return {
-            success: true,
-            summary: `Successfully navigated parkour course via 80.8M Action Head to ${goalBlockName}!`,
+            success: reachedGoal,
+            summary: reachedGoal
+              ? `Successfully navigated parkour/bridge course via 211.4M Multi-Modal Action Transformer to ${goalBlockName}!`
+              : `Executed ${neuralChunksExecuted} neural 20Hz motor chunks toward ${goalBlockName} without reaching goal platform.`,
           };
         }
       }
 
-      // Pure sensorimotor parkour navigation via System 1 20Hz continuous steering & sprint-jumping
-      let reached = false;
-      if (ctx.kinematics?.pathfindTo) {
-        reached = await ctx.kinematics.pathfindTo(goalPos.offset(0, 1, 0), 1.4, 25000);
+      // Pre-check ahead for a multi-block ravine/chasm when bridging is allowed so we don't burn 25s blind-pathfinding
+      const hasBridgeMaterial = bridgeMaterials.some((m) =>
+        (ctx.bot.inventory?.items() || []).some((it: any) => it.name === m && it.count > 0)
+      );
+      let gapDetected = false;
+      if (allowBridge && hasBridgeMaterial && typeof ctx.bot.blockAt === 'function') {
+        const startPos = ctx.bot.entity.position;
+        const rayDist = Math.min(20, Math.hypot(goalPos.x - startPos.x, goalPos.z - startPos.z));
+        const ux = rayDist > 0.1 ? (goalPos.x - startPos.x) / rayDist : 0;
+        const uz = rayDist > 0.1 ? (goalPos.z - startPos.z) / rayDist : 0;
+        const scanFloorY = Math.floor(goalPos.y);
+        let consecutiveEmpty = 0;
+        for (let step = 1; step <= Math.floor(rayDist); step++) {
+          const sx = Math.floor(startPos.x + ux * step);
+          const sz = Math.floor(startPos.z + uz * step);
+          const floorBlk = ctx.bot.blockAt(new Vec3(sx, scanFloorY, sz));
+          const belowBlk = ctx.bot.blockAt(new Vec3(sx, scanFloorY - 1, sz));
+          const isOpen = (b: any) => !b || b.name === 'air' || b.name === 'lava' || b.name === 'water';
+          if (isOpen(floorBlk) && isOpen(belowBlk)) {
+            consecutiveEmpty++;
+            if (consecutiveEmpty >= 2) {
+              gapDetected = true;
+              break;
+            }
+          } else {
+            consecutiveEmpty = 0;
+          }
+        }
       }
-      if (reached || ctx.bot.entity.position.distanceTo(goalPos) <= 2.5) {
+
+      // Pure sensorimotor parkour navigation via System 1 20Hz continuous steering & sprint-jumping
+      if (!gapDetected && ctx.kinematics?.pathfindTo) {
+        await ctx.kinematics.pathfindTo(goalPos.offset(0, 1, 0), 1.4, 25000);
+      }
+      if (isAtGoalPlatform(2.5)) {
         return {
           success: true,
           summary: `Successfully navigated parkour/bridge course and reached ${goalBlockName} at (${goalPos.x}, ${goalPos.y}, ${goalPos.z})!`,
@@ -4877,7 +5201,7 @@ export function registerBaseMCPTools(registry: DynamicMCPToolRegistry): void {
           for (let step = 0; step < 18; step++) {
             if (ctx.abortSignal?.aborted) break;
             const cur = ctx.bot.entity.position.floored();
-            if (cur.distanceTo(goalPos) <= 2.2) break;
+            if (isAtGoalPlatform(2.2)) break;
             let dx = Math.sign(goalPos.x - cur.x);
             let dz = Math.sign(goalPos.z - cur.z);
             // Orthogonal stepping prevents impossible diagonal mid-air placements
@@ -4917,7 +5241,7 @@ export function registerBaseMCPTools(registry: DynamicMCPToolRegistry): void {
             }
           }
           await ctx.kinematics.pathfindTo(goalPos.offset(0, 1, 0), 1.4);
-          const reached = ctx.bot.entity.position.distanceTo(goalPos) <= 3.0;
+          const reached = isAtGoalPlatform(2.5);
           return {
             success: reached,
             summary: reached
@@ -4927,9 +5251,10 @@ export function registerBaseMCPTools(registry: DynamicMCPToolRegistry): void {
         }
       }
 
+      const finalReached = isAtGoalPlatform(2.5);
       return {
-        success: ctx.bot.entity.position.distanceTo(goalPos) <= 3.0,
-        summary: `Reached within ${ctx.bot.entity.position.distanceTo(goalPos).toFixed(1)}m of ${goalBlockName}.`,
+        success: finalReached,
+        summary: `Reached within ${ctx.bot.entity.position.distanceTo(goalPos).toFixed(1)}m of ${goalBlockName} (y=${ctx.bot.entity.position.y.toFixed(1)}).`,
       };
     }
   );
@@ -4977,9 +5302,9 @@ export function registerBaseMCPTools(registry: DynamicMCPToolRegistry): void {
       },
     },
     async (args: any, ctx: any) => {
-      const structureType = String(args.structureType || 'cabin').toLowerCase();
-      const mode = (args.mode === 'creative' || structureType.includes('monument') || structureType.includes('statue') || structureType.includes('art') || structureType.includes('pixel') || structureType.includes('smile') || structureType.includes('face')) ? 'creative' : 'shelter';
-      const style = String(args.style || 'oak').toLowerCase();
+      const structureType = (pickStrArg(args.structureType) || 'cabin').toLowerCase();
+      const mode = (pickStrArg(args.mode) === 'creative' || structureType.includes('monument') || structureType.includes('statue') || structureType.includes('art') || structureType.includes('pixel') || structureType.includes('smile') || structureType.includes('face')) ? 'creative' : 'shelter';
+      const style = (pickStrArg(args.style) || 'oak').toLowerCase();
       const width = Math.max(3, Math.min(11, Number(args.width) || 5));
       const length = Math.max(3, Math.min(11, Number(args.length) || 5));
       const height = Math.max(3, Math.min(9, Number(args.height) || 4));
@@ -5006,7 +5331,6 @@ export function registerBaseMCPTools(registry: DynamicMCPToolRegistry): void {
         if (ctx.abortSignal?.aborted) return false;
         const current = ctx.bot.blockAt(pos);
         if (current && (current.name === mat || (current.name !== 'air' && current.name !== 'water' && current.name !== 'lava'))) {
-          totalPlaced++;
           return true;
         }
 
@@ -5099,13 +5423,13 @@ export function registerBaseMCPTools(registry: DynamicMCPToolRegistry): void {
 
       // Phase 4: Roof System
       if (mode === 'shelter') {
-        for (let dx = -1; dx <= width; dx++) {
-          for (let dz = -1; dz <= length; dz++) {
+        for (let dx = 0; dx < width; dx++) {
+          for (let dz = 0; dz < length; dz++) {
             const p = new Vec3(anchorX + dx, groundY + height, anchorZ + dz);
             await placeVoxel(p, plankMat);
           }
         }
-        phasesCompleted.push('Phase 4: Sealed Roof System with Overhang');
+        phasesCompleted.push('Phase 4: Sealed Flush Roof System');
       } else {
         phasesCompleted.push('Phase 4: Open Creative Layout (Roof seal skipped)');
       }
@@ -5114,7 +5438,7 @@ export function registerBaseMCPTools(registry: DynamicMCPToolRegistry): void {
       if (mode === 'shelter') {
         const utilPos = new Vec3(anchorX + 1, groundY + 1, anchorZ + 1);
         await placeVoxel(utilPos, 'crafting_table');
-        const torchPos = new Vec3(anchorX + 2, groundY + 2, anchorZ + 1);
+        const torchPos = new Vec3(anchorX + Math.max(1, width - 2), groundY + 2, anchorZ + 1);
         await placeVoxel(torchPos, 'torch');
         phasesCompleted.push('Phase 5: Interior Utilities (Crafting table & torch lighting)');
       } else {
@@ -5416,8 +5740,30 @@ export function registerBaseMCPTools(registry: DynamicMCPToolRegistry): void {
       },
     },
     async (args, ctx) => {
-      const rawTarget = String(args.targetBlock || args.blockType || args.targetEntity || args.target || 'grass_block').toLowerCase().trim();
-      const target = rawTarget.replace(/(_block|_portal_frame|_frame|_item)$/, '');
+      const pickStr = (v: any): string => {
+        if (typeof v === 'string') return v;
+        if (v && typeof v === 'object') {
+          return String(v.name || v.block || v.blockName || v.type || v.target || '');
+        }
+        return '';
+      };
+      const rawTarget = (
+        pickStr(args.targetBlock) ||
+        pickStr(args.blockType) ||
+        pickStr(args.targetEntity) ||
+        pickStr(args.target)
+      ).toLowerCase().trim();
+      const rawToolArg = pickStr(args.tool).toLowerCase().trim();
+      if (!rawTarget && !rawToolArg) {
+        return { success: false, summary: 'No targetBlock or tool specified for use_tool_on_block.' };
+      }
+      const effectiveRawTarget = rawTarget || 'grass_block';
+      let target = effectiveRawTarget.replace(/(_portal_frame|_frame|_item)$/, '');
+      if (target === 'portal' || target === 'nether_portal' || effectiveRawTarget.includes('portal')) {
+        target = 'obsidian';
+      } else if (!['grass_block', 'hay_block', 'bone_block', 'honey_block', 'slime_block', 'diamond_block', 'iron_block', 'gold_block', 'emerald_block', 'coal_block', 'redstone_block', 'lapis_block'].includes(target)) {
+        target = target.replace(/_block$/, '');
+      }
       const invItems: any[] = ctx.bot.inventory?.items() || [];
 
       const findBestToolByClass = (suffix: string): string | null => {
@@ -5445,7 +5791,7 @@ export function registerBaseMCPTools(registry: DynamicMCPToolRegistry): void {
         return 'iron_shovel';
       };
 
-      const requestedTool = String(args.tool || '').toLowerCase().trim() || inferToolForTarget(target);
+      const requestedTool = rawToolArg || inferToolForTarget(target);
       let resolvedTool = requestedTool;
       if (resolvedTool === 'bonemeal') resolvedTool = 'bone_meal';
       const exactMatch = invItems.find((it: any) => String(it.name || '').toLowerCase() === resolvedTool);
@@ -5508,11 +5854,18 @@ export function registerBaseMCPTools(registry: DynamicMCPToolRegistry): void {
         }
       }
 
+      const entityTargets = ['sheep', 'cow', 'pig', 'wolf', 'chicken', 'animal', 'horse', 'goat', 'cat', 'villager'];
+      const isEntityTarget = entityTargets.some((k) => target.includes(k) || effectiveRawTarget.includes(k));
+
+      if (resolvedTool.endsWith('_sword')) {
+        return {
+          success: false,
+          summary: `Use engage_combat for sword attacks instead of use_tool_on_block.`,
+        };
+      }
+
       await ctx.kinematics.equipItemHumanized(resolvedTool, 'hand');
       await new Promise((r) => setTimeout(r, 100));
-
-      const entityTargets = ['sheep', 'cow', 'pig', 'wolf', 'chicken', 'animal', 'horse', 'goat', 'cat'];
-      const isEntityTarget = entityTargets.some((k) => target.includes(k) || rawTarget.includes(k));
 
       // Specialized Handler 2: Fishing rod cast into water pool
       if (resolvedTool === 'fishing_rod' && !isEntityTarget) {
@@ -5545,7 +5898,7 @@ export function registerBaseMCPTools(registry: DynamicMCPToolRegistry): void {
         let targetSurface = isClutchTarget && botPos
           ? ctx.bot.blockAt(botPos.floored().offset(0, -1, 0))
           : ctx.bot.findBlock({
-              matching: (blk: any) => blk && (blk.name === target || blk.name.includes(target) || blk.name.includes(rawTarget)),
+              matching: (blk: any) => blk && (blk.name === target || blk.name.includes(target) || blk.name.includes(effectiveRawTarget)),
               maxDistance: 16,
             });
         if (targetSurface && targetSurface.name === 'fire') {
@@ -5566,13 +5919,133 @@ export function registerBaseMCPTools(registry: DynamicMCPToolRegistry): void {
             await ctx.kinematics.pathfindTo(targetSurface.position, 2.5);
           }
           await ctx.kinematics.lookAtSmooth?.(targetSurface.position.offset(0.5, 0.9, 0.5), 100);
+          const countInv = (n: string) =>
+            (ctx.bot.inventory?.items?.() || [])
+              .filter((i: any) => String(i.name || '').toLowerCase() === n)
+              .reduce((s: number, i: any) => s + (i.count ?? 1), 0);
+          const probeOffsets = [
+            new Vec3(0, 0, 0),
+            new Vec3(0, 1, 0),
+            new Vec3(1, 0, 0),
+            new Vec3(-1, 0, 0),
+            new Vec3(0, 0, 1),
+            new Vec3(0, 0, -1),
+          ];
+          const probeHas = (names: string[]) =>
+            typeof ctx.bot.blockAt === 'function' &&
+            probeOffsets.some((off) => {
+              const blk = ctx.bot.blockAt(targetSurface.position.plus(off));
+              return blk && names.includes(String(blk.name || '').toLowerCase());
+            });
+          const preWater = countInv('water_bucket');
+          const preBucket = countInv('bucket');
+          const hadFire = probeHas(['fire']);
+          const hadWaterBefore = probeHas(['water']);
           try {
             await ctx.bot.activateBlock(targetSurface).catch(() => {});
             ctx.bot.activateItem?.();
             await new Promise((r) => setTimeout(r, 400));
+            const invChanged = countInv('water_bucket') < preWater || countInv('bucket') > preBucket;
+            const worldChanged =
+              (!hadWaterBefore && probeHas(['water', 'obsidian', 'cobblestone'])) ||
+              (hadFire && !probeHas(['fire']));
+            if (!invChanged && !worldChanged) {
+              return {
+                success: false,
+                summary: `Activated water_bucket near ${targetSurface.name}, but neither water deployment nor bucket consumption occurred on server.`,
+              };
+            }
             return { success: true, summary: `Deployed water_bucket on ${targetSurface.name}!` };
           } catch (e: any) {
             return { success: false, summary: `Could not deploy water_bucket: ${e.message}` };
+          }
+        }
+      }
+
+      // Specialized Handler 4: Lava bucket deployment (place lava beneath/adjacent to target mob or surface)
+      if (resolvedTool === 'lava_bucket') {
+        const botPos = ctx.bot.entity?.position;
+        const matchedMob: any = Object.values(ctx.bot.entities || {})
+          .filter((e: any) => {
+            if (!e || e === ctx.bot.entity || !e.position || e.isValid === false) return false;
+            const en = String(e.name || e.displayName || '').toLowerCase();
+            if (target === 'lava' || target === 'mob' || target === 'hostile') {
+              const et = String(e.type || '').toLowerCase();
+              return et === 'hostile' || et === 'mob';
+            }
+            return en === target || en.includes(target) || en === effectiveRawTarget;
+          })
+          .sort((a: any, b: any) =>
+            botPos ? a.position.distanceTo(botPos) - b.position.distanceTo(botPos) : 0
+          )[0];
+
+        let floorSurface: any = null;
+        if (matchedMob?.position && typeof ctx.bot.blockAt === 'function') {
+          const mp = matchedMob.position.floored();
+          const offsets = [
+            new Vec3(0, -1, 0),
+            new Vec3(1, -1, 0),
+            new Vec3(-1, -1, 0),
+            new Vec3(0, -1, 1),
+            new Vec3(0, -1, -1),
+          ];
+          for (const off of offsets) {
+            const cand = ctx.bot.blockAt(mp.plus(off));
+            const above = ctx.bot.blockAt(mp.plus(off).offset(0, 1, 0));
+            if (
+              cand &&
+              cand.name !== 'air' &&
+              cand.name !== 'lava' &&
+              cand.name !== 'water' &&
+              (!above || above.name === 'air')
+            ) {
+              floorSurface = cand;
+              break;
+            }
+          }
+        }
+        if (!floorSurface && botPos && typeof ctx.bot.blockAt === 'function') {
+          floorSurface =
+            ctx.bot.blockAt(botPos.floored().offset(0, -1, 2)) ||
+            ctx.bot.blockAt(botPos.floored().offset(0, -1, 0));
+        }
+        if (floorSurface && floorSurface.name !== 'air') {
+          if (botPos && botPos.distanceTo(floorSurface.position) > 3.2) {
+            await ctx.kinematics.pathfindTo(floorSurface.position, 2.5);
+          }
+          await ctx.kinematics.lookAtSmooth?.(floorSurface.position.offset(0.5, 1.0, 0.5), 100);
+          const countInv = (n: string) =>
+            (ctx.bot.inventory?.items?.() || [])
+              .filter((i: any) => String(i.name || '').toLowerCase() === n)
+              .reduce((s: number, i: any) => s + (i.count ?? 1), 0);
+          const probeHasLava = () =>
+            typeof ctx.bot.blockAt === 'function' &&
+            [
+              new Vec3(0, 0, 0),
+              new Vec3(0, 1, 0),
+              new Vec3(1, 1, 0),
+              new Vec3(-1, 1, 0),
+              new Vec3(0, 1, 1),
+              new Vec3(0, 1, -1),
+            ].some((off) => String(ctx.bot.blockAt(floorSurface.position.plus(off))?.name || '').toLowerCase() === 'lava');
+          const preLavaBucket = countInv('lava_bucket');
+          const preEmptyBucket = countInv('bucket');
+          const hadLavaBefore = probeHasLava();
+          try {
+            await ctx.bot.activateBlock(floorSurface, new Vec3(0, 1, 0)).catch(() => {});
+            ctx.bot.activateItem?.();
+            await new Promise((r) => setTimeout(r, 250));
+            const invChanged = countInv('lava_bucket') < preLavaBucket || countInv('bucket') > preEmptyBucket;
+            const lavaAppeared = !hadLavaBefore && probeHasLava();
+            if (!invChanged && !lavaAppeared) {
+              return {
+                success: false,
+                summary: `Activated lava_bucket near ${matchedMob?.name || target}, but no lava block or bucket state change occurred.`,
+              };
+            }
+            return { success: true, summary: `Deployed lava_bucket near ${matchedMob?.name || target}!` };
+          } catch (e: any) {
+            return { success: false, summary: `Could not deploy lava_bucket: ${e.message}` };
           }
         }
       }
@@ -5582,10 +6055,10 @@ export function registerBaseMCPTools(registry: DynamicMCPToolRegistry): void {
           .filter((e: any) => {
             if (!e || e === ctx.bot.entity || !e.position || e.isValid === false) return false;
             const en = String(e.name || e.displayName || '').toLowerCase();
-            if (target === 'animal' || rawTarget === 'animal') {
+            if (target === 'animal' || effectiveRawTarget === 'animal') {
               return entityTargets.some((k) => k !== 'animal' && en.includes(k));
             }
-            return en === target || en.includes(target) || en === rawTarget;
+            return en === target || en.includes(target) || en === effectiveRawTarget;
           })
           .sort(
             (a: any, b: any) =>
@@ -5598,7 +6071,48 @@ export function registerBaseMCPTools(registry: DynamicMCPToolRegistry): void {
         if (!ent || ent.position.distanceTo(ctx.bot.entity.position) > 16) return null;
         await ctx.kinematics.pathfindTo(ent.position, 2.2);
         await ctx.kinematics.lookAtSmooth?.(ent.position.offset(0, 0.8, 0), 120);
+        const entName = String(ent.name || ent.displayName || '').toLowerCase();
+        if (entName === 'villager' && typeof ctx.bot.openVillager === 'function') {
+          const villagerWin = await ctx.bot.openVillager(ent);
+          try {
+            const trades = villagerWin?.trades || [];
+            const inv = ctx.bot.inventory?.items?.() || [];
+            const countItem = (n: string) =>
+              inv.filter((i: any) => String(i.name || '').toLowerCase() === n.toLowerCase()).reduce((s: number, i: any) => s + (i.count ?? 1), 0);
+            const affordableIdx = trades.findIndex((t: any) => {
+              if (!t || t.tradeDisabled) return false;
+              const in1 = t.inputItem1;
+              const ok1 = !in1 || countItem(in1.name) >= (in1.count || 1);
+              const in2 = t.hasItem2 && t.inputItem2 ? t.inputItem2 : null;
+              const ok2 = !in2 || countItem(in2.name) >= (in2.count || 1);
+              return ok1 && ok2;
+            });
+            if (affordableIdx < 0) {
+              return { success: false, summary: 'Opened villager trade screen, but no affordable trade matches current inventory.' };
+            }
+            if (typeof ctx.bot.trade === 'function') {
+              await ctx.bot.trade(villagerWin, affordableIdx, 1);
+            }
+            return { success: true, summary: `Completed villager trade #${affordableIdx + 1} with ${entName}!` };
+          } finally {
+            try { villagerWin?.close?.(); } catch {}
+          }
+        }
+        const countInv = (n: string) =>
+          (ctx.bot.inventory?.items?.() || [])
+            .filter((i: any) => String(i.name || '').toLowerCase() === n)
+            .reduce((s: number, i: any) => s + (i.count ?? 1), 0);
+        const preMilk = countInv('milk_bucket') + countInv('mushroom_stew');
+        const preBucket = countInv('bucket');
         await ctx.bot.activateEntity(ent);
+        if (resolvedTool === 'bucket' && (entName === 'cow' || entName === 'mooshroom' || entName === 'goat')) {
+          await new Promise((r) => setTimeout(r, 180));
+          const postMilk = countInv('milk_bucket') + countInv('mushroom_stew');
+          const postBucket = countInv('bucket');
+          if (postMilk <= preMilk && postBucket >= preBucket) {
+            return { success: false, summary: `Activated ${entName} with bucket, but gained no milk_bucket.` };
+          }
+        }
         return {
           success: true,
           summary: `Used ${resolvedTool} on entity ${ent.name || target}!`,
@@ -5614,10 +6128,28 @@ export function registerBaseMCPTools(registry: DynamicMCPToolRegistry): void {
         }
       }
 
-      const b = ctx.bot.findBlock({
-        matching: (blk: any) => blk && (blk.name === target || blk.name.includes(target) || target.includes(blk.name) || blk.name.includes(rawTarget)),
-        maxDistance: 16,
-      });
+      let b: any = null;
+      if (target === 'obsidian' && typeof ctx.bot.findBlocks === 'function') {
+        const obsList = ctx.bot.findBlocks({
+          matching: (blk: any) => blk && blk.name === 'obsidian',
+          maxDistance: 16,
+          count: 32,
+        }) || [];
+        for (const pos of obsList) {
+          const above = ctx.bot.blockAt?.(pos.offset(0, 1, 0));
+          const above2 = ctx.bot.blockAt?.(pos.offset(0, 2, 0));
+          if (above && above.name === 'air' && (!above2 || above2.name === 'air')) {
+            b = ctx.bot.blockAt?.(pos) || null;
+            break;
+          }
+        }
+      }
+      if (!b) {
+        b = ctx.bot.findBlock({
+          matching: (blk: any) => blk && (blk.name === target || blk.name.includes(target) || target.includes(blk.name) || blk.name.includes(effectiveRawTarget)),
+          maxDistance: 16,
+        });
+      }
       if (!b) {
         try {
           const entRes = await tryEntityActivate();
@@ -5628,9 +6160,72 @@ export function registerBaseMCPTools(registry: DynamicMCPToolRegistry): void {
         return { success: false, summary: `Target block or entity ${target} not found within 16m.` };
       }
       await ctx.kinematics.pathfindTo(b.position, 2.5);
-      await ctx.kinematics.lookAtSmooth?.(b.position.offset(0.5, 0.5, 0.5), 120);
+      await ctx.kinematics.lookAtSmooth?.(b.position.offset(0.5, target === 'obsidian' ? 1.0 : 0.5, 0.5), 120);
+      const readStateSnap = (pos: Vec3) => {
+        const cur = ctx.bot.blockAt?.(pos);
+        const above = ctx.bot.blockAt?.(pos.offset(0, 1, 0));
+        const propsObj =
+          typeof cur?.getProperties === 'function'
+            ? cur.getProperties()
+            : (cur?._properties ?? cur?.properties ?? {});
+        return {
+          name: String(cur?.name || ''),
+          aboveName: String(above?.name || ''),
+          propsJson: JSON.stringify(propsObj || {}),
+        };
+      };
+      const countResolvedTool = () =>
+        (ctx.bot.inventory?.items?.() || [])
+          .filter((i: any) => String(i.name || '').toLowerCase() === String(resolvedTool || '').toLowerCase())
+          .reduce((s: number, i: any) => s + (i.count ?? 1), 0);
+      const preSnap = typeof ctx.bot.blockAt === 'function' ? readStateSnap(b.position) : null;
+      const preToolCount = countResolvedTool();
+      const preWindowRef = ctx.bot.currentWindow ?? null;
+      const bLower = String(b.name || '').toLowerCase();
+      const isInteractiveUiBlock =
+        bLower === 'lever' ||
+        bLower.includes('button') ||
+        bLower.includes('door') ||
+        bLower.includes('trapdoor') ||
+        bLower.includes('gate') ||
+        bLower.includes('chest') ||
+        bLower.includes('furnace') ||
+        bLower.includes('anvil') ||
+        bLower.includes('bed') ||
+        ['crafting_table', 'enchanting_table', 'note_block', 'bell', 'jukebox', 'lectern', 'composter', 'cauldron', 'water_cauldron', 'lava_cauldron', 'beacon', 'brewing_stand', 'loom', 'cartography_table', 'grindstone', 'smithing_table', 'stonecutter', 'barrel', 'smoker'].includes(bLower);
+      const changed = (p0: any, p1: any) =>
+        Boolean(p0 && p1 && (p1.name !== p0.name || p1.aboveName !== p0.aboveName || p1.propsJson !== p0.propsJson));
+      const anyDelta = (postSnap: any) =>
+        changed(preSnap, postSnap) ||
+        countResolvedTool() !== preToolCount ||
+        (isInteractiveUiBlock && ctx.bot.currentWindow != null && ctx.bot.currentWindow !== preWindowRef);
       try {
-        await ctx.bot.activateBlock(b);
+        if (target === 'obsidian' || b.name === 'obsidian') {
+          await ctx.bot.activateBlock(b, new Vec3(0, 1, 0));
+        } else {
+          await ctx.bot.activateBlock(b);
+        }
+        if (preSnap) {
+          await new Promise((r) => setTimeout(r, 180));
+          let postSnap = readStateSnap(b.position);
+          if (!anyDelta(postSnap)) {
+            const refreshed = ctx.bot.blockAt?.(b.position) || b;
+            await ctx.bot.lookAt?.(b.position.offset(0.5, target === 'obsidian' ? 1.0 : 0.5, 0.5), true)?.catch(() => {});
+            if (target === 'obsidian' || b.name === 'obsidian') {
+              await ctx.bot.activateBlock(refreshed, new Vec3(0, 1, 0));
+            } else {
+              await ctx.bot.activateBlock(refreshed);
+            }
+            await new Promise((r) => setTimeout(r, 180));
+            postSnap = readStateSnap(b.position);
+          }
+          if (!anyDelta(postSnap)) {
+            return {
+              success: false,
+              summary: `Activated ${b.name} at (${b.position.x}, ${b.position.y}, ${b.position.z}), but no block, inventory, or container state changed.`,
+            };
+          }
+        }
         return { success: true, summary: `Used ${resolvedTool} on ${target}!` };
       } catch (e: any) {
         return { success: false, summary: `Could not use tool on block: ${e.message}` };
@@ -5652,16 +6247,87 @@ export function registerBaseMCPTools(registry: DynamicMCPToolRegistry): void {
     },
     async (args, ctx) => {
       await ctx.kinematics.equipItemHumanized('flint_and_steel', 'hand');
-      const rawTarget = String(args.targetBlock || args.blockType || args.target || 'campfire').toLowerCase().trim();
-      const target = rawTarget.replace(/(_block|_portal_frame|_frame|_item)$/, '');
-      const b = ctx.bot.findBlock({
-        matching: (blk: any) => blk && (blk.name === target || blk.name.includes(target) || target.includes(blk.name) || blk.name.includes(rawTarget)),
-        maxDistance: 16,
-      });
+      const rawTarget = (
+        pickStrArg(args.targetBlock) ||
+        pickStrArg(args.blockType) ||
+        pickStrArg(args.target) ||
+        'campfire'
+      ).toLowerCase().trim();
+      let target = rawTarget.replace(/(_block|_portal_frame|_frame|_item)$/, '');
+      if (target === 'portal' || target === 'nether_portal' || rawTarget.includes('portal')) {
+        target = 'obsidian';
+      }
+      let b: any = null;
+      if (target === 'obsidian' && typeof ctx.bot.findBlocks === 'function') {
+        const obsList = ctx.bot.findBlocks({
+          matching: (blk: any) => blk && blk.name === 'obsidian',
+          maxDistance: 16,
+          count: 32,
+        }) || [];
+        for (const pos of obsList) {
+          const above = ctx.bot.blockAt?.(pos.offset(0, 1, 0));
+          const above2 = ctx.bot.blockAt?.(pos.offset(0, 2, 0));
+          if (above && above.name === 'air' && (!above2 || above2.name === 'air')) {
+            b = ctx.bot.blockAt?.(pos) || null;
+            break;
+          }
+        }
+      }
+      if (!b) {
+        b = ctx.bot.findBlock({
+          matching: (blk: any) => blk && (blk.name === target || blk.name.includes(target) || target.includes(blk.name) || blk.name.includes(rawTarget)),
+          maxDistance: 16,
+        });
+      }
       if (!b) return { success: false, summary: `Target block ${target} not found within 16m.` };
       await ctx.kinematics.pathfindTo(b.position, 2.5);
+      await ctx.kinematics.lookAtSmooth?.(b.position.offset(0.5, target === 'obsidian' ? 1.0 : 0.5, 0.5), 120);
+      const readFireSnap = (pos: Vec3) => {
+        const cur = ctx.bot.blockAt?.(pos);
+        const above = ctx.bot.blockAt?.(pos.offset(0, 1, 0));
+        const propsObj =
+          typeof cur?.getProperties === 'function'
+            ? cur.getProperties()
+            : (cur?._properties ?? cur?.properties ?? {});
+        return {
+          name: String(cur?.name || ''),
+          aboveName: String(above?.name || ''),
+          propsJson: JSON.stringify(propsObj || {}),
+        };
+      };
+      const isFireMutating =
+        b.name === 'obsidian' || b.name === 'campfire' || b.name === 'soul_campfire' || b.name === 'tnt';
+      const preFireSnap =
+        isFireMutating && typeof ctx.bot.blockAt === 'function' ? readFireSnap(b.position) : null;
       try {
-        await ctx.bot.activateBlock(b);
+        if (target === 'obsidian' || b.name === 'obsidian') {
+          await ctx.bot.activateBlock(b, new Vec3(0, 1, 0));
+        } else {
+          await ctx.bot.activateBlock(b);
+        }
+        if (preFireSnap) {
+          await new Promise((r) => setTimeout(r, 180));
+          let postFireSnap = readFireSnap(b.position);
+          const changed = (p0: typeof preFireSnap, p1: typeof preFireSnap) =>
+            p1.name !== p0.name || p1.aboveName !== p0.aboveName || p1.propsJson !== p0.propsJson;
+          if (!changed(preFireSnap, postFireSnap)) {
+            const refreshed = ctx.bot.blockAt?.(b.position) || b;
+            await ctx.bot.lookAt?.(b.position.offset(0.5, target === 'obsidian' ? 1.0 : 0.5, 0.5), true)?.catch(() => {});
+            if (target === 'obsidian' || b.name === 'obsidian') {
+              await ctx.bot.activateBlock(refreshed, new Vec3(0, 1, 0));
+            } else {
+              await ctx.bot.activateBlock(refreshed);
+            }
+            await new Promise((r) => setTimeout(r, 180));
+            postFireSnap = readFireSnap(b.position);
+          }
+          if (!changed(preFireSnap, postFireSnap)) {
+            return {
+              success: false,
+              summary: `Attempted to ignite ${b.name} at (${b.position.x}, ${b.position.y}, ${b.position.z}), but block state did not change.`,
+            };
+          }
+        }
         return { success: true, summary: `Ignited ${target} using flint and steel!` };
       } catch (e: any) {
         return { success: false, summary: `Could not ignite block: ${e.message}` };

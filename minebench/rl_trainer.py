@@ -18,6 +18,7 @@ agent connected to the official Mojang 1.20.4 Headless Server (`server.jar`):
 import argparse
 import json
 import math
+import re
 import shutil
 import sys
 import time
@@ -39,6 +40,7 @@ RESULTS_DIR = ROOT_DIR / "minebench" / "results"
 REPLAY_BUFFER_PATH = RESULTS_DIR / "rl_replay_buffer.jsonl"
 REAL_TRANSITIONS_PATH = RESULTS_DIR / "real_rl_transitions.jsonl"
 GRPO_DATASET_PATH = RESULTS_DIR / "grpo_verified_trajectories.jsonl"
+DPO_PAIRS_PATH = RESULTS_DIR / "dpo_pairs.jsonl"
 RL_METRICS_PATH = RESULTS_DIR / "rl_training_metrics.json"
 
 
@@ -101,12 +103,13 @@ VALID_MCP_TOOLS = {
     "follow_player", "come_here", "navigate_to_coordinates", "gather_resource",
     "explore_or_dig_for_ores", "craft_item", "craft_recipe", "smelt_item",
     "smelt_ores", "equip_armor_or_item", "engage_combat", "give_item_to_player",
-    "store_items_in_chest", "retrieve_items_from_chest", "scan_area_topology",
-    "build_simple_house", "neural_chunk_scan", "collect_dropped_items",
-    "tame_animal", "pillar_up", "eat_food", "shoot_bow", "till_and_farm",
-    "interact_block_or_puzzle", "navigate_parkour_or_bridge", "construct_modular_structure",
-    "triangulate_stronghold_coordinates", "loot_chest", "shear_sheep",
-    "breed_animals", "use_tool_on_block", "light_block_fire",
+    "store_items_in_chest", "manage_chest", "inspect_surroundings", "clear_flat_area",
+    "stop_current_action", "scan_area", "build_simple_house", "neural_chunk_scan",
+    "collect_dropped_items", "tame_animal", "pillar_up", "eat_food", "shoot_bow",
+    "till_and_farm", "interact_block_or_puzzle", "navigate_parkour_or_bridge",
+    "construct_modular_structure", "triangulate_stronghold_coordinates",
+    "loot_chest", "shear_sheep", "breed_animals", "use_tool_on_block",
+    "light_block_fire",
 }
 
 
@@ -125,7 +128,7 @@ def is_valid_tool_for_task(task_id: str, prompt: str, tool_name: str) -> bool:
     if t == "equip_armor_or_item":
         if tid.startswith("omni_food_") or tid.startswith("omni_mob_") or tid.startswith("omni_craft_"):
             return False
-        if not (tid.startswith("omni_equip_") or "equip" in p or "armor" in p or "shield" in p or "wear" in p):
+        if not (tid.startswith(("omni_equip_", "lockstep_surv_")) or "equip" in p or "armor" in p or "shield" in p or "wear" in p):
             return False
 
     # Prevent explore_or_dig_for_ores pollution onto food, mob, shears, lead, or path tasks
@@ -138,6 +141,33 @@ def is_valid_tool_for_task(task_id: str, prompt: str, tool_name: str) -> bool:
         return False
 
     return True
+
+
+REQUIRED_TOOL_ARG_ALIASES = {
+    "gather_resource": ("blockType", "resource", "block", "itemName", "item"),
+    "craft_item": ("itemName", "recipeName", "item"),
+    "smelt_item": ("inputItem", "itemName", "oreType"),
+    "equip_armor_or_item": ("itemName", "item"),
+    "eat_food": ("foodName", "itemName", "food"),
+    "give_item_to_player": ("itemName", "item"),
+}
+
+
+def has_required_args(tool_name: str, tool_args: Dict) -> bool:
+    """Rejects empty/missing required arguments so degenerate calls are excluded from positive GRPO training."""
+    t = (tool_name or "").strip()
+    required = REQUIRED_TOOL_ARG_ALIASES.get(t)
+    if not required:
+        return True
+    if not isinstance(tool_args, dict):
+        return False
+    return any(isinstance(tool_args.get(k), str) and len(tool_args.get(k).strip()) > 0 for k in required)
+
+
+def compact_step_summary(summary: str) -> str:
+    """Strips redundant Current inventory tails from historical step summaries for train/inference parity."""
+    cleaned = re.sub(r"\s*Current inventory:\s*\[[^\]]*\]\.?", "", str(summary or ""), flags=re.IGNORECASE)
+    return re.sub(r"\s+", " ", cleaned).strip()
 
 
 def should_mark_goal_completed(
@@ -201,14 +231,13 @@ def run_minebench_rl_update(epochs: int = 8, is_best: bool = False, loop_idx: in
 
     records: List[Dict] = []
     if REPLAY_BUFFER_PATH.exists():
-        with open(REPLAY_BUFFER_PATH, "r", encoding="utf-8") as f:
-            for line in f:
-                line = line.strip()
-                if line:
-                    try:
-                        records.append(json.loads(line))
-                    except Exception:
-                        pass
+        for line in read_jsonl_tail(REPLAY_BUFFER_PATH, max_lines=4000):
+            line = line.strip()
+            if line:
+                try:
+                    records.append(json.loads(line))
+                except Exception:
+                    pass
 
     step_transitions: List[Dict] = []
     if REAL_TRANSITIONS_PATH.exists():
@@ -364,6 +393,61 @@ def run_minebench_rl_update(epochs: int = 8, is_best: bool = False, loop_idx: in
                     except Exception:
                         pass
 
+    def _infer_domain_from_tid(tid: str) -> str:
+        t = str(tid or "").lower()
+        if t.startswith("omni_tool_"):
+            return "TOOL_AFFORDANCES"
+        if t.startswith("omni_food_"):
+            return "NUTRITION"
+        if t.startswith("omni_equip_"):
+            return "EQUIPMENT"
+        if t.startswith("omni_block_"):
+            return "BLOCK_MINING"
+        if t.startswith("omni_mob_"):
+            return "MOB_INTERACTION"
+        if t.startswith("omni_structure_"):
+            return "STRUCTURE_RAID"
+        if t.startswith("prog_"):
+            return "PROGRESSION_DRAGON"
+        if t.startswith("combat_"):
+            return "COMBAT_TACTICAL"
+        return "SURVIVAL"
+
+    def _normalize_omni_gold_entry(d: Dict, tid: str) -> Dict:
+        if not d.get("domain"):
+            d["domain"] = _infer_domain_from_tid(tid)
+        msgs = list(d.get("messages") or [])
+        if len(msgs) >= 3:
+            sys_c = str(msgs[0].get("content") or "")
+            if "NeuroAgent" not in sys_c or "Use native action tokens" in sys_c or sys_c.strip() in ("", "sys"):
+                msgs[0] = {
+                    "role": "system",
+                    "content": (
+                        "You are NeuroAgent, an autonomous Minecraft AI companion.\n"
+                        f"State: Domain:{d['domain']} HP:20/20 Food:20/20\n"
+                        "Recent Actions: [none]\n"
+                        "Respond ONLY with valid JSON."
+                    ),
+                }
+            u_c = str(msgs[1].get("content") or "").strip()
+            if not u_c.startswith('Player "') and not u_c.startswith("Active Goal:"):
+                msgs[1] = {
+                    "role": "user",
+                    "content": (
+                        f'Player "Trainer" says: "{u_c}"\n'
+                        'Return ONLY a valid JSON object: {"thought":"...", "toolCall":{"name":"...", "arguments":{}}}'
+                    ),
+                }
+            try:
+                parsed_a = json.loads(str(msgs[2].get("content") or "{}"))
+                if isinstance(parsed_a, dict) and "goalCompleted" not in parsed_a:
+                    parsed_a["goalCompleted"] = False
+                    msgs[2] = {"role": "assistant", "content": json.dumps(parsed_a)}
+            except Exception:
+                pass
+            d["messages"] = msgs
+        return d
+
     # Also seed from omniscience_gold_dataset.jsonl if present and not yet in bank
     omni_gold_path = RESULTS_DIR / "omniscience_gold_dataset.jsonl"
     if omni_gold_path.exists():
@@ -372,10 +456,17 @@ def run_minebench_rl_update(epochs: int = 8, is_best: bool = False, loop_idx: in
                 if line.strip():
                     try:
                         d = json.loads(line)
-                        tid = d.get("taskId")
+                        raw_tid = d.get("taskId") or d.get("id")
+                        tid = re.sub(r"^omni_gold_\d+_", "", str(raw_tid or "")).strip()
                         step = int(d.get("step", 0))
                         u_msg, t_name = _extract_tool_and_prompt(d)
+                        if tid.startswith("omni_craft_") or t_name in ("craft_item", "craft_recipe"):
+                            continue
                         if tid and is_valid_tool_for_task(tid, u_msg, t_name):
+                            d["taskId"] = tid
+                            d["provider"] = d.get("provider") or "omniscience_gold"
+                            d["passed"] = False
+                            d = _normalize_omni_gold_entry(d, tid)
                             key = (tid, step)
                             if key not in task_gold_bank:
                                 task_gold_bank[key] = d
@@ -409,21 +500,35 @@ def run_minebench_rl_update(epochs: int = 8, is_best: bool = False, loop_idx: in
     recent_verified: List[Dict] = []
 
     for r_idx, r in enumerate(records):
+        if bool(r.get("isHeldOut", False)):
+            continue
         is_passed = bool(r.get("passed", False))
         score_val = float(r.get("score", 0.0))
         raw_r = float(r.get("rawReward", 0.0))
-        if not is_passed and score_val < 25.0 and raw_r < 25.0:
-            continue
+        provider_r = str(r.get("provider", "local_gpu"))
 
         tid = r.get("taskId")
         prompt = str(r.get("prompt", "Execute task."))
         if not tid:
             continue
 
+        if not is_passed:
+            if provider_r == "open_world_survival":
+                continue
+            tid_s = str(tid)
+            if not (tid_s.startswith("prog_") or tid_s.startswith("build_")):
+                continue
+            if score_val < 25.0 and raw_r < 25.0:
+                continue
+
         exec_tools = r.get("executedTools", [])
+        adv = (raw_r - mean_rew) / std_rew
+        if not is_passed and adv < 0.0:
+            continue
+
         max_valid_step_idx = len(exec_tools) - 1
         if not is_passed:
-            # Distill only verified productive prefixes for partial milestone episodes
+            # Distill only verified productive prefixes for positive-advantage multi-step DAG partial episodes
             max_valid_step_idx = -1
             for s_i, t_entry in enumerate(exec_tools):
                 if bool(t_entry.get("success", False)) and float(t_entry.get("stepReward", 0.0)) > 0.0:
@@ -431,7 +536,6 @@ def run_minebench_rl_update(epochs: int = 8, is_best: bool = False, loop_idx: in
             if max_valid_step_idx < 0:
                 continue
 
-        adv = (raw_r - mean_rew) / std_rew
         is_recent = r_idx >= len(records) - 300
         prior_steps: List[Dict] = []
 
@@ -442,16 +546,30 @@ def run_minebench_rl_update(epochs: int = 8, is_best: bool = False, loop_idx: in
             tool_name = str(tool_entry.get("name", ""))
             tool_args = tool_entry.get("args") or tool_entry.get("arguments") or {}
             step_ok = bool(tool_entry.get("success", True))
-            step_summary = str(tool_entry.get("summary") or f"Executed {tool_name}")
+            step_summary = compact_step_summary(str(tool_entry.get("summary") or f"Executed {tool_name}"))
 
-            # STRICT PURITY: Only teach successful, task-valid tool invocations
-            if not step_ok or not is_valid_tool_for_task(tid, prompt, tool_name):
+            step_reward_val = float(tool_entry.get("stepReward", 0.0) or 0.0)
+
+            # STRICT PURITY: Only teach successful, task-valid, non-empty-arg tool invocations (and >0 stepReward in failed episodes)
+            if (
+                not step_ok
+                or (not is_passed and step_reward_val <= 0.0)
+                or not is_valid_tool_for_task(tid, prompt, tool_name)
+                or not has_required_args(tool_name, tool_args)
+            ):
                 prior_steps.append({"name": tool_name, "args": tool_args, "ok": step_ok, "summary": step_summary})
                 continue
 
+            rec_speaker = str(r.get("speaker") or "Trainer").strip() or "Trainer"
+            clean_prompt = re.sub(
+                rf'^(?:Player\s+")?{re.escape(rec_speaker)}"?\s+says:\s*',
+                "",
+                str(prompt or "").strip(),
+                flags=re.IGNORECASE,
+            ).strip()
             if len(prior_steps) == 0:
                 user_content = (
-                    f'Player "Trainer" says: "{prompt}"\n'
+                    f'Player "{rec_speaker}" says: "{clean_prompt}"\n'
                     'Return ONLY a valid JSON object: {"thought":"...", "toolCall":{"name":"...", "arguments":{}}}'
                 )
             else:
@@ -481,13 +599,34 @@ def run_minebench_rl_update(epochs: int = 8, is_best: bool = False, loop_idx: in
                 step_idx=step_idx,
             )
 
+            real_thought = str(tool_entry.get("thought") or "").strip()
+            assistant_obj: Dict = {
+                "thought": real_thought if real_thought else f"Executing {tool_name} to progress toward objective.",
+                "toolCall": {
+                    "name": tool_name,
+                    "arguments": tool_args,
+                },
+                "goalCompleted": can_mark_goal_completed,
+            }
+            plan_steps = tool_entry.get("planSteps")
+            if step_idx == 0 and isinstance(plan_steps, list) and len(plan_steps) > 0:
+                assistant_obj["planSteps"] = plan_steps
+
+            has_explicit_rew = "stepReward" in tool_entry and tool_entry.get("stepReward") is not None
+
             sample = {
                 "provider": provider_name,
                 "taskId": tid,
                 "domain": r.get("domain"),
+                "workerId": r.get("workerId"),
+                "basePrompt": str(prompt or "").strip(),
+                "passed": is_passed,
                 "advantage": round(adv, 4),
                 "rawReward": raw_r,
+                "stepReward": step_reward_val,
+                "hasExplicitStepReward": has_explicit_rew,
                 "step": step_idx,
+                "priorTools": [ps["name"] for ps in prior_steps],
                 "verifiedFinalStep": can_mark_goal_completed,
                 "messages": [
                     {
@@ -497,23 +636,22 @@ def run_minebench_rl_update(epochs: int = 8, is_best: bool = False, loop_idx: in
                     {"role": "user", "content": user_content},
                     {
                         "role": "assistant",
-                        "content": json.dumps(
-                            {
-                                "thought": f"Executing {tool_name} to progress toward objective.",
-                                "toolCall": {
-                                    "name": tool_name,
-                                    "arguments": tool_args,
-                                },
-                                "goalCompleted": can_mark_goal_completed,
-                            }
-                        ),
+                        "content": json.dumps(assistant_obj),
                     },
                 ],
             }
 
             key = (tid, step_idx)
-            # Stratified Gold Bank: Keep best trajectory per (taskId, step)
-            if key not in task_gold_bank or raw_r >= float(task_gold_bank[key].get("rawReward", 0.0)):
+            # Stratified Gold Bank: Keep best PASSED trajectory per (taskId, step); never let partial fails overwrite gold anchors
+            prev_best = task_gold_bank.get(key)
+            prev_passed = bool(prev_best.get("passed", False)) if prev_best else False
+            prev_is_gold = bool(prev_best and prev_best.get("provider") in ("gold_curriculum", "gold_continuation", "omniscience_gold"))
+            prev_raw = float(prev_best.get("rawReward", 0.0)) if prev_best else -1e9
+            if (
+                prev_best is None
+                or (is_passed and not prev_passed)
+                or (not prev_is_gold and is_passed == prev_passed and raw_r >= prev_raw)
+            ):
                 task_gold_bank[key] = sample
 
             if is_recent:
@@ -521,15 +659,150 @@ def run_minebench_rl_update(epochs: int = 8, is_best: bool = False, loop_idx: in
 
             prior_steps.append({"name": tool_name, "args": tool_args, "ok": step_ok, "summary": step_summary})
 
-    # 3. Assemble clean balanced dataset: canonical gold seeds + task bank anchors + recent verified rollouts
+    # 3. Assemble clean balanced deduplicated dataset: canonical gold seeds + task bank anchors + recent verified rollouts
     bank_samples = list(task_gold_bank.values())
-    combined_dataset = gold_seed_samples + bank_samples + recent_verified[-80:]
+    raw_combined = gold_seed_samples + bank_samples + recent_verified[-80:]
+    seen_grpo = set()
+    combined_dataset: List[Dict] = []
+    for s in raw_combined:
+        msgs = s.get("messages", [])
+        asst_c = msgs[-1].get("content", "") if isinstance(msgs, list) and msgs else ""
+        dedup_key = (s.get("provider"), s.get("taskId"), s.get("step"), asst_c)
+        if dedup_key not in seen_grpo:
+            seen_grpo.add(dedup_key)
+            combined_dataset.append(s)
 
     with open(GRPO_DATASET_PATH, "w", encoding="utf-8") as gf:
         for s in combined_dataset:
             gf.write(json.dumps(s) + "\n")
 
-    print(f"[RL Trainer] Clean Stratified Task Bank: {len(gold_seed_samples)} seeds + {len(task_gold_bank)} task anchors = {len(combined_dataset)} pure samples saved.")
+    # 4. Mine contrastive DPO pairs (strictly verified PASSED winner vs actual FAILED loser on matching prefix/shard)
+    coord_or_worker_sensitive_tools = {
+        "navigate_to_coordinates",
+        "till_and_farm",
+        "engage_combat",
+        "give_item_to_player",
+        "follow_player",
+    }
+    dpo_candidates: Dict[Tuple[str, int], Dict[Tuple[str, str], Dict]] = {}
+    for r in records:
+        if bool(r.get("isHeldOut", False)):
+            continue
+        tid = r.get("taskId")
+        if not tid:
+            continue
+        tid_lower = str(tid).lower()
+        rej_base_prompt = str(r.get("prompt") or "").strip()
+        is_passed = bool(r.get("passed", False))
+        raw_r = float(r.get("rawReward", 0.0))
+        exec_tools = r.get("executedTools", [])
+        for step_idx, tool_entry in enumerate(exec_tools):
+            winner = task_gold_bank.get((tid, step_idx))
+            if not winner or not bool(winner.get("passed", False)):
+                continue
+            winner_raw_r = float(winner.get("rawReward", 0.0))
+            if winner_raw_r < 50.0:
+                continue
+            if bool(winner.get("hasExplicitStepReward", False)):
+                if float(winner.get("stepReward", 0.0)) <= 0.0 and not bool(winner.get("verifiedFinalStep", False)):
+                    continue
+
+            tool_name = str(tool_entry.get("name", ""))
+            tool_args = tool_entry.get("args") or tool_entry.get("arguments") or {}
+            step_ok = bool(tool_entry.get("success", True))
+            rej_has_explicit_rew = "stepReward" in tool_entry and tool_entry.get("stepReward") is not None
+            rej_step_rew = float(tool_entry.get("stepReward", 0.0) or 0.0)
+            is_loser_step = (not step_ok) or (not is_passed) or (rej_has_explicit_rew and rej_step_rew <= 0.0)
+            if not is_loser_step:
+                continue
+
+            if step_idx > 0:
+                rej_prior_tools = [str(pe.get("name", "")) for pe in exec_tools[:step_idx]]
+                if rej_prior_tools != list(winner.get("priorTools") or []):
+                    continue
+
+            try:
+                w_parsed = json.loads(winner["messages"][2]["content"])
+                w_tool = str(w_parsed.get("toolCall", {}).get("name", ""))
+                w_args_json = json.dumps(w_parsed.get("toolCall", {}).get("arguments") or {}, sort_keys=True)
+            except Exception:
+                continue
+
+            winner_domain_lower = str(winner.get("domain") or r.get("domain") or "").lower()
+            is_combat_or_mob_task = (
+                "combat" in tid_lower
+                or tid_lower.startswith("omni_mob_")
+                or "combat" in winner_domain_lower
+                or "mob" in winner_domain_lower
+            )
+            if w_tool == "navigate_to_coordinates" and is_combat_or_mob_task:
+                continue
+
+            if tool_name in coord_or_worker_sensitive_tools or w_tool in coord_or_worker_sensitive_tools:
+                if (
+                    winner.get("workerId") is not None
+                    and r.get("workerId") is not None
+                    and winner.get("workerId") != r.get("workerId")
+                ):
+                    continue
+                winner_base_prompt = str(winner.get("basePrompt") or "").strip()
+                if winner_base_prompt and rej_base_prompt and winner_base_prompt != rej_base_prompt:
+                    continue
+                if step_idx == 0 and len(winner.get("messages", [])) > 1:
+                    rej_speaker = str(r.get("speaker") or "Trainer").strip() or "Trainer"
+                    clean_rej_prompt = re.sub(
+                        rf'^(?:Player\s+")?{re.escape(rej_speaker)}"?\s+says:\s*',
+                        "",
+                        str(rej_base_prompt or "").strip(),
+                        flags=re.IGNORECASE,
+                    ).strip()
+                    expected_rej_user = (
+                        f'Player "{rej_speaker}" says: "{clean_rej_prompt}"\n'
+                        'Return ONLY a valid JSON object: {"thought":"...", "toolCall":{"name":"...", "arguments":{}}}'
+                    )
+                    if expected_rej_user != str(winner["messages"][1].get("content", "")):
+                        continue
+
+            rej_args_json = json.dumps(tool_args if isinstance(tool_args, dict) else {}, sort_keys=True)
+            if tool_name == w_tool and rej_args_json == w_args_json:
+                continue
+
+            rej_thought = str(tool_entry.get("thought") or "").strip() or f"Executing {tool_name}."
+            rejected_content = json.dumps(
+                {
+                    "thought": rej_thought,
+                    "toolCall": {
+                        "name": tool_name,
+                        "arguments": tool_args if isinstance(tool_args, dict) else {},
+                    },
+                    "goalCompleted": False,
+                }
+            )
+            margin = round(winner_raw_r - raw_r, 2)
+            key = (tid, step_idx)
+            sig = (tool_name, rej_args_json)
+            bucket = dpo_candidates.setdefault(key, {})
+            if sig not in bucket or margin > float(bucket[sig].get("margin", 0.0)):
+                bucket[sig] = {
+                    "taskId": tid,
+                    "domain": winner.get("domain") or r.get("domain"),
+                    "step": step_idx,
+                    "margin": margin,
+                    "prompt_messages": winner["messages"][:2],
+                    "chosen": winner["messages"][2]["content"],
+                    "rejected": rejected_content,
+                }
+
+    dpo_pairs: List[Dict] = []
+    for bucket in dpo_candidates.values():
+        top_two = sorted(bucket.values(), key=lambda x: float(x.get("margin", 0.0)), reverse=True)[:2]
+        dpo_pairs.extend(top_two)
+
+    with open(DPO_PAIRS_PATH, "w", encoding="utf-8") as df:
+        for p in dpo_pairs:
+            df.write(json.dumps(p) + "\n")
+
+    print(f"[RL Trainer] Clean Stratified Task Bank: {len(gold_seed_samples)} seeds + {len(task_gold_bank)} task anchors = {len(combined_dataset)} pure samples | DPO pairs: {len(dpo_pairs)}.")
 
     metrics = {
         "device": gpu_name,
@@ -543,6 +816,7 @@ def run_minebench_rl_update(epochs: int = 8, is_best: bool = False, loop_idx: in
         "trainingDurationSeconds": round(elapsed_s, 3),
         "replayEpisodesProcessed": len(records),
         "grpoVerifiedTrajectories": len(combined_dataset),
+        "dpoPairsSaved": len(dpo_pairs),
         "latestCheckpointSaved": str(latest_path),
         "isBestCheckpoint": is_best,
     }

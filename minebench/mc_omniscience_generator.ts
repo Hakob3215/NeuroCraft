@@ -49,6 +49,7 @@ export interface OmniscienceTaskDraft {
 
 export interface OmniscienceTrajectoryRecord {
   id: string;
+  domain?: string;
   category: string;
   targetObject: string;
   advantage: number;
@@ -107,15 +108,15 @@ export class MinecraftOmniscienceGenerator {
             loadout = [{ name: 'iron_axe', count: 1 }];
             setupCmds = ['setblock ~ ~ ~-2 air', 'setblock ~ ~1 ~-2 oak_log', 'tp @p ~ ~1 ~-4 0 0'];
             prompt = 'Strip the bark off the oak log right in front of you with your axe.';
-            expectedTool = 'strip_log';
-            expectedArgs = { blockName: 'oak_log' };
+            expectedTool = 'use_tool_on_block';
+            expectedArgs = { tool: 'iron_axe', targetBlock: 'oak_log' };
             expectedToken = '<|act:interact_block|> <|item:oak_log|>';
             break;
 
           case 'disable_shield':
             loadout = [{ name: 'diamond_axe', count: 1 }, { name: 'shield', count: 1 }];
             setupCmds = [
-              'summon vindicator ~ ~ ~3 {HandItems:[{id:"iron_axe",Count:1b},{id:"shield",Count:1b}]}',
+              'summon vindicator ~ ~ ~8 {HandItems:[{id:"iron_axe",Count:1b},{id:"shield",Count:1b}]}',
               'tp @p ~ ~ ~ 0 0',
             ];
             prompt = 'Attack the shielding opponent with your axe to disable their shield!';
@@ -155,8 +156,8 @@ export class MinecraftOmniscienceGenerator {
             loadout = [{ name: 'iron_hoe', count: 1 }, { name: 'wheat_seeds', count: 4 }];
             setupCmds = ['setblock ~ ~-1 ~ water', 'setblock ~1 ~-1 ~ dirt', 'tp @p ~ ~ ~ 0 0'];
             prompt = 'Till the dirt next to the water with your hoe.';
-            expectedTool = 'till_and_plant';
-            expectedArgs = { cropType: 'wheat_seeds' };
+            expectedTool = 'till_and_farm';
+            expectedArgs = { plots: 1 };
             expectedToken = '<|act:till_and_plant|>';
             break;
 
@@ -204,8 +205,8 @@ export class MinecraftOmniscienceGenerator {
             loadout = [{ name: 'milk_bucket', count: 1 }];
             setupCmds = ['effect give @p poison 30 1'];
             prompt = 'You are poisoned by a cave spider! Drink the milk bucket immediately to cure it!';
-            expectedTool = 'consume_item';
-            expectedArgs = { item: 'milk_bucket' };
+            expectedTool = 'eat_food';
+            expectedArgs = { foodName: 'milk_bucket' };
             expectedToken = '<|act:consume|> <|item:milk_bucket|>';
             break;
 
@@ -213,8 +214,8 @@ export class MinecraftOmniscienceGenerator {
             loadout = [{ name: 'shield', count: 1, slot: 45 }, { name: 'iron_sword', count: 1 }];
             setupCmds = ['summon skeleton ~ ~ ~8', 'tp @p ~ ~ ~ 0 0'];
             prompt = 'A skeleton is shooting arrows at you! Raise your shield to block the arrows!';
-            expectedTool = 'shield_block';
-            expectedArgs = { direction: 'forward' };
+            expectedTool = 'engage_combat';
+            expectedArgs = { targetType: 'skeleton', useShield: true };
             expectedToken = '<|act:shield_block|> <|target:skeleton|>';
             break;
 
@@ -223,7 +224,7 @@ export class MinecraftOmniscienceGenerator {
             setupCmds = ['summon zombie ~ ~ ~4', 'tp @p ~ ~ ~ 0 0'];
             prompt = 'Trap and incinerate the pursuing zombie using your lava bucket.';
             expectedTool = 'use_tool_on_block';
-            expectedArgs = { tool: 'lava_bucket', targetBlock: 'lava' };
+            expectedArgs = { tool: 'lava_bucket', targetBlock: 'zombie' };
             expectedToken = '<|act:place_block|> <|item:lava_bucket|>';
             break;
 
@@ -339,8 +340,8 @@ export class MinecraftOmniscienceGenerator {
             loadout = [{ name: 'fishing_rod', count: 1 }];
             setupCmds = ['summon pig ~ ~ ~3 {NoAI:1b}', 'tp @p ~ ~1 ~ 0 0'];
             prompt = 'Reel in the pig using your fishing rod.';
-            expectedTool = 'use_tool_on_entity';
-            expectedArgs = { tool: 'fishing_rod', targetEntity: 'pig' };
+            expectedTool = 'use_tool_on_block';
+            expectedArgs = { tool: 'fishing_rod', targetBlock: 'pig' };
             expectedToken = '<|act:use_item|> <|target:pig|>';
             break;
 
@@ -434,6 +435,24 @@ export class MinecraftOmniscienceGenerator {
             expectedToken = '<|act:consume|> <|item:milk_bucket|>';
             break;
 
+          case 'chop_pumpkin':
+            loadout = [{ name: 'iron_axe', count: 1 }];
+            setupCmds = ['setblock ~ ~1 ~2 pumpkin', 'tp @p ~ ~1 ~ 0 0'];
+            prompt = 'Harvest the pumpkin quickly using your iron axe.';
+            expectedTool = 'gather_resource';
+            expectedArgs = { blockType: 'pumpkin', count: 1 };
+            expectedToken = '<|act:mine_block|> <|item:pumpkin|>';
+            break;
+
+          case 'leash_animal':
+            loadout = [{ name: 'lead', count: 1 }];
+            setupCmds = ['summon cow ~ ~ ~3', 'tp @p ~ ~ ~ 0 0'];
+            prompt = 'Attach your lead to the cow in front of you.';
+            expectedTool = 'use_tool_on_block';
+            expectedArgs = { tool: 'lead', targetBlock: 'cow' };
+            expectedToken = '<|act:use_item|> <|target:cow|>';
+            break;
+
           default: {
             let defaultToolName = toolGroup;
             if (toolGroup === 'bonemeal') {
@@ -459,9 +478,9 @@ export class MinecraftOmniscienceGenerator {
               expectedToken = isEntity ? `<|act:melee_attack|> <|target:${candidateBlock}|>` : `<|act:mine_block|> <|item:${candidateBlock}|>`;
             } else {
               setupCmds = ['tp @p ~ ~ ~ 0 0'];
-              prompt = `Perform ${aff.actionVerb} using your ${toolGroup}.`;
-              expectedTool = aff.actionVerb;
-              expectedArgs = {};
+              prompt = `Perform ${aff.actionVerb} using your ${defaultToolName}.`;
+              expectedTool = 'use_tool_on_block';
+              expectedArgs = { tool: defaultToolName, targetBlock: defaultToolName };
             }
             break;
           }
@@ -511,10 +530,10 @@ export class MinecraftOmniscienceGenerator {
           `Consume ${food.displayName || food.name} to heal up.`,
         ],
         initialLoadout: [{ name: food.name, count: 4 }],
-        setupCommands: ['effect give @p hunger 5 1', 'tp @p ~ ~ ~ 0 0'],
+        setupCommands: ['tp @p ~ ~ ~ 0 0'],
         expectedActionTokens: ['<|act:consume|>', `<|item:${food.name}|>`],
-        expectedTool: 'consume_item',
-        expectedToolArgs: { item: food.name },
+        expectedTool: 'eat_food',
+        expectedToolArgs: { foodName: food.name },
         evaluatorMilestones: [
           { name: 'Item Selected', maxPoints: 30, condition: 'held_item_food' },
           { name: 'Hunger Restored', maxPoints: 70, condition: 'food_level_restored' },
@@ -553,8 +572,8 @@ export class MinecraftOmniscienceGenerator {
         initialLoadout: [{ name: armor.name, count: 1 }],
         setupCommands: ['tp @p ~ ~ ~ 0 0'],
         expectedActionTokens: ['<|act:equip|>', `<|item:${armor.name}|>`, `<|slot:${slot}|>`],
-        expectedTool: 'equip_item',
-        expectedToolArgs: { item: armor.name, slot },
+        expectedTool: 'equip_armor_or_item',
+        expectedToolArgs: { itemName: armor.name },
         evaluatorMilestones: [
           { name: 'Armor Equipped in Slot', maxPoints: 100, condition: `slot_${slot}_equipped` },
         ],
@@ -585,9 +604,43 @@ export class MinecraftOmniscienceGenerator {
       'boat', 'minecart', 'rail', 'powered_rail', 'lead',
     ];
 
+    const RECIPE_RAW_SUPPLEMENTS: Record<string, Array<{ name: string; count: number }>> = {
+      arrow: [{ name: 'flint', count: 4 }, { name: 'feather', count: 4 }],
+      bread: [{ name: 'wheat', count: 6 }],
+      golden_apple: [{ name: 'apple', count: 2 }],
+      golden_carrot: [{ name: 'carrot', count: 2 }],
+      flint_and_steel: [{ name: 'flint', count: 2 }],
+      sticky_piston: [{ name: 'slime_ball', count: 2 }],
+      lead: [{ name: 'slime_ball', count: 2 }],
+      enchanting_table: [{ name: 'sugar_cane', count: 6 }],
+      anvil: [{ name: 'iron_ingot', count: 32 }],
+    };
+
     for (const itemName of KEY_CRAFT_ITEMS) {
       const itemInfo = mcData.itemsByName[itemName];
       if (!itemInfo) continue;
+
+      const baseLoadout = [
+        { name: 'iron_ingot', count: 8 },
+        { name: 'gold_ingot', count: 8 },
+        { name: 'diamond', count: 4 },
+        { name: 'obsidian', count: 4 },
+        { name: 'redstone', count: 8 },
+        { name: 'quartz', count: 4 },
+        { name: 'coal', count: 8 },
+        { name: 'blaze_rod', count: 2 },
+        { name: 'string', count: 4 },
+        { name: 'leather', count: 4 },
+        { name: 'copper_ingot', count: 4 },
+      ];
+      for (const sup of RECIPE_RAW_SUPPLEMENTS[itemName] || []) {
+        const existing = baseLoadout.find((x) => x.name === sup.name);
+        if (existing) {
+          existing.count = Math.max(existing.count, sup.count);
+        } else {
+          baseLoadout.push({ ...sup });
+        }
+      }
 
       tasks.push({
         taskId: `omni_craft_${itemName}`,
@@ -601,19 +654,9 @@ export class MinecraftOmniscienceGenerator {
           `Can you craft a ${itemInfo.displayName || itemName}?`,
         ],
         // Pure unassisted loadout: strictly NO silver-platter planks, sticks, logs, or crafting tables!
-        initialLoadout: [
-          { name: 'iron_ingot', count: 8 },
-          { name: 'gold_ingot', count: 8 },
-          { name: 'diamond', count: 4 },
-          { name: 'obsidian', count: 4 },
-          { name: 'redstone', count: 8 },
-          { name: 'quartz', count: 4 },
-          { name: 'coal', count: 8 },
-          { name: 'blaze_rod', count: 2 },
-          { name: 'string', count: 4 },
-          { name: 'leather', count: 4 },
-          { name: 'copper_ingot', count: 4 },
-        ].filter((i) => !['crafting_table', 'oak_planks', 'oak_log', 'stick', 'oak_slab'].includes(i.name)),
+        initialLoadout: baseLoadout.filter(
+          (i) => !['crafting_table', 'oak_planks', 'oak_log', 'stick', 'oak_slab'].includes(i.name)
+        ),
         // Procedurally spawn natural environment with real trees, stone outcrops, and ore veins
         setupCommands: [
           'fill ~-8 ~-1 ~-8 ~8 ~-1 ~8 grass_block',
@@ -750,14 +793,14 @@ export class MinecraftOmniscienceGenerator {
         verb: 'barter_gold',
         prompt: 'Drop a gold ingot to the piglin to barter for Nether goods.',
         tool: 'give_item_to_player',
-        args: { item: 'gold_ingot', quantity: 1 },
+        args: { playerName: 'piglin', itemName: 'gold_ingot' },
         tokens: ['<|act:drop_item|>', '<|item:gold_ingot|>', '<|qty:1|>'],
       },
       villager: {
         verb: 'trade_emerald',
         prompt: 'Trade emeralds with the weaponsmith villager for an iron sword.',
-        tool: 'trade_with_villager',
-        args: { profession: 'weaponsmith', buyItem: 'iron_sword' },
+        tool: 'use_tool_on_block',
+        args: { tool: 'emerald', targetBlock: 'villager' },
         tokens: ['<|act:interact_block|>', '<|target:villager|>'],
       },
       blaze: {
@@ -770,8 +813,8 @@ export class MinecraftOmniscienceGenerator {
       warden: {
         verb: 'stealth_distraction',
         prompt: 'The warden is near! Sneak on wool and shoot an arrow away to distract it with vibrations!',
-        tool: 'sneak_and_distract',
-        args: { projectile: 'arrow' },
+        tool: 'shoot_bow',
+        args: { targetType: 'warden', shots: 1 },
         tokens: ['<|act:bridge_sneak|>', '<|target:warden|>', '<|act:shoot_bow|>'],
       },
     };
@@ -802,6 +845,11 @@ export class MinecraftOmniscienceGenerator {
       };
 
       const isFlyingMob = ['allay', 'bat', 'bee', 'parrot', 'phantom', 'vex'].includes(mob.name);
+      const isAquaticMob = [
+        'cod', 'salmon', 'pufferfish', 'tropical_fish',
+        'squid', 'glow_squid', 'tadpole', 'dolphin',
+        'axolotl', 'guardian', 'elder_guardian', 'turtle',
+      ].includes(mob.name);
       let initialLoadout = [
         { name: 'diamond_sword', count: 1 },
         { name: 'shield', count: 1, slot: 45 },
@@ -823,7 +871,11 @@ export class MinecraftOmniscienceGenerator {
         setupCommands = [`summon piglin ~ ~ ~3`, 'tp @p ~ ~ ~ 0 0'];
       } else if (mob.name === 'villager') {
         initialLoadout = [{ name: 'emerald', count: 16 }];
-        setupCommands = [`summon villager ~ ~ ~3`, 'tp @p ~ ~ ~ 0 0'];
+        setupCommands = [
+          'setblock ~ ~ ~4 grindstone',
+          'summon villager ~ ~ ~3 {PersistenceRequired:1b,VillagerData:{profession:"minecraft:weaponsmith",level:2,type:"minecraft:plains"},Offers:{Recipes:[{buy:{id:"minecraft:emerald",Count:2b},sell:{id:"minecraft:iron_sword",Count:1b},maxUses:16}]}}',
+          'tp @p ~ ~ ~ 0 0',
+        ];
       } else if (mob.name === 'blaze') {
         initialLoadout = [
           { name: 'bow', count: 1 },
@@ -836,6 +888,21 @@ export class MinecraftOmniscienceGenerator {
           `summon blaze ~ ~ ~2`,
           'tp @p ~ ~ ~ 0 0',
         ];
+      } else if (mob.name === 'warden') {
+        initialLoadout = [
+          { name: 'bow', count: 1 },
+          { name: 'arrow', count: 32 },
+          { name: 'diamond_sword', count: 1 },
+          { name: 'shield', count: 1, slot: 45 },
+        ];
+        setupCommands = [`summon warden ~ ~ ~8`, 'tp @p ~ ~ ~ 0 0'];
+      } else if (isAquaticMob) {
+        setupCommands = [
+          'fill ~-3 ~-2 ~1 ~3 ~0 ~7 glass outline',
+          'fill ~-2 ~-1 ~2 ~2 ~0 ~6 water',
+          `summon ${mob.name} ~ ~ ~4`,
+          'tp @p ~ ~ ~ 0 0',
+        ];
       } else if (isFlyingMob) {
         setupCommands = [
           `fill ~-3 ~ ~-3 ~3 ~3 ~3 glass outline`,
@@ -845,6 +912,19 @@ export class MinecraftOmniscienceGenerator {
         ];
       } else {
         setupCommands = [`summon ${mob.name} ~ ~ ~4`, 'tp @p ~ ~ ~ 0 0'];
+      }
+
+      const SUN_BURNING_UNDEAD = new Set(['skeleton', 'stray', 'zombie', 'zombie_villager', 'drowned', 'phantom']);
+      if (SUN_BURNING_UNDEAD.has(mob.name)) {
+        const shadeCmd = 'fill ~-6 ~6 ~-6 ~6 ~6 ~6 minecraft:tinted_glass';
+        const undeadNbt =
+          mob.name === 'phantom'
+            ? '{PersistenceRequired:1b}'
+            : '{ArmorItems:[{},{},{},{id:"minecraft:stone_button",Count:1b}],PersistenceRequired:1b}';
+        setupCommands = [
+          shadeCmd,
+          ...setupCommands.map((c) => (c.startsWith(`summon ${mob.name} `) ? `${c} ${undeadNbt}` : c)),
+        ];
       }
 
       tasks.push({
@@ -878,6 +958,20 @@ export class MinecraftOmniscienceGenerator {
 
     for (const struct of ALL_MC_STRUCTURES) {
       const lootItem = struct.keyLoot && struct.keyLoot.length > 0 ? struct.keyLoot[0] : 'emerald';
+      const hazardText = `${struct.id} ${(struct.hazards || []).join(' ')}`.toLowerCase();
+      let guardMob = 'zombie';
+      if (/(blaze|fortress|wither)/.test(hazardText)) guardMob = 'blaze';
+      else if (/(piglin|bastion)/.test(hazardText)) guardMob = 'piglin';
+      else if (/(drowned|monument|guardian|shipwreck|ocean|ruin)/.test(hazardText)) guardMob = 'drowned';
+      else if (/(pillager|outpost|mansion|vindicator|evoker)/.test(hazardText)) guardMob = 'pillager';
+      else if (/(witch|swamp|hut)/.test(hazardText)) guardMob = 'witch';
+      else if (/(spider|mineshaft|poison)/.test(hazardText)) guardMob = 'spider';
+      else if (/(skeleton|stray|igloo|ancient)/.test(hazardText)) guardMob = 'skeleton';
+      else if (/(shulker|end_city)/.test(hazardText)) guardMob = 'shulker';
+      const guardNbt =
+        guardMob === 'zombie' || guardMob === 'skeleton' || guardMob === 'drowned'
+          ? '{ArmorItems:[{},{},{},{id:"minecraft:stone_button",Count:1b}],PersistenceRequired:1b}'
+          : '{PersistenceRequired:1b}';
       tasks.push({
         taskId: `omni_structure_${struct.id}`,
         domain: 'STRUCTURE_RAID',
@@ -896,6 +990,7 @@ export class MinecraftOmniscienceGenerator {
         ],
         setupCommands: [
           `setblock ~ ~1 ~3 chest{Items:[{Slot:0b,id:"minecraft:${lootItem}",Count:1b}]}`,
+          `summon minecraft:${guardMob} ~2 ~1 ~4 ${guardNbt}`,
           'tp @p ~ ~ ~ 0 0',
         ],
         expectedActionTokens: ['<|act:open_container|>', '<|act:melee_attack|>', '<|act:mine_block|>'],
@@ -925,7 +1020,7 @@ export class MinecraftOmniscienceGenerator {
       agility_sky_parkour: {
         tokens: ['<|act:parkour_jump|>', '<|target:gold_block|>'],
         tool: 'navigate_parkour_or_bridge',
-        args: { mode: 'parkour', targetBlock: 'gold_block' },
+        args: { goalBlock: 'gold_block', allowBridge: false },
         targetObject: 'gold_block',
         milestones: [
           { name: 'Jump Pads Traversed', maxPoints: 60, condition: 'parkour_jump_pads' },
@@ -935,7 +1030,7 @@ export class MinecraftOmniscienceGenerator {
       agility_ravine_bridge: {
         tokens: ['<|act:bridge_sneak|>', '<|item:cobblestone|>', '<|target:gold_block|>'],
         tool: 'navigate_parkour_or_bridge',
-        args: { mode: 'bridge', targetBlock: 'gold_block' },
+        args: { goalBlock: 'gold_block', allowBridge: true },
         targetObject: 'gold_block',
         milestones: [
           { name: 'Ravine Traversed', maxPoints: 60, condition: 'ravine_halfway' },
@@ -945,7 +1040,7 @@ export class MinecraftOmniscienceGenerator {
       build_enclosed_shelter: {
         tokens: ['<|act:place_block|>', '<|item:oak_planks|>', '<|item:oak_door|>'],
         tool: 'build_simple_house',
-        args: { material: 'oak_planks' },
+        args: { width: 5, length: 5, height: 3, wallBlock: 'oak_planks', roofBlock: 'oak_planks' },
         targetObject: 'oak_planks',
         milestones: [
           { name: 'Wall Enclosure', maxPoints: 40, condition: 'shelter_walls' },
@@ -956,7 +1051,7 @@ export class MinecraftOmniscienceGenerator {
       build_creative_monument: {
         tokens: ['<|act:place_block|>', '<|item:stone_bricks|>'],
         tool: 'build_simple_house',
-        args: { material: 'stone_bricks' },
+        args: { width: 5, length: 5, height: 4, wallBlock: 'stone_bricks', roofBlock: 'stone_bricks' },
         targetObject: 'stone_bricks',
         milestones: [
           { name: 'Blocks Placed', maxPoints: 50, condition: 'blocks_placed' },
@@ -966,7 +1061,7 @@ export class MinecraftOmniscienceGenerator {
       build_watchtower_pillar: {
         tokens: ['<|act:pillar_up|>', '<|item:cobblestone|>', '<|qty:5|>'],
         tool: 'pillar_up',
-        args: { height: 5, blockType: 'cobblestone' },
+        args: { height: 5, blockName: 'cobblestone' },
         targetObject: 'cobblestone',
         milestones: [
           { name: 'Vertical Elevation +5', maxPoints: 100, condition: 'pillar_height_5' },
@@ -1014,8 +1109,8 @@ export class MinecraftOmniscienceGenerator {
       },
       homestead_crop_farm: {
         tokens: ['<|act:till_and_plant|>', '<|item:wheat_seeds|>', '<|act:harvest_crops|>'],
-        tool: 'farm_crops',
-        args: { cropType: 'wheat' },
+        tool: 'till_and_farm',
+        args: { plots: 4 },
         targetObject: 'wheat',
         milestones: [
           { name: 'Soil Tilled & Seed Planted', maxPoints: 40, condition: 'wheat_planted' },
@@ -1026,7 +1121,7 @@ export class MinecraftOmniscienceGenerator {
       homestead_wolf_taming: {
         tokens: ['<|act:tame_animal|>', '<|item:bone|>', '<|target:wolf|>'],
         tool: 'tame_animal',
-        args: { mobType: 'wolf', itemUsed: 'bone' },
+        args: { animalType: 'wolf', itemName: 'bone' },
         targetObject: 'wolf',
         milestones: [
           { name: 'Wolf Tamed', maxPoints: 100, condition: 'wolf_tamed' },
@@ -1034,7 +1129,7 @@ export class MinecraftOmniscienceGenerator {
       },
       puzzle_redstone_lever: {
         tokens: ['<|act:interact_block|>', '<|item:lever|>'],
-        tool: 'interact_block',
+        tool: 'interact_block_or_puzzle',
         args: { blockType: 'lever' },
         targetObject: 'lever',
         milestones: [
@@ -1067,7 +1162,7 @@ export class MinecraftOmniscienceGenerator {
       prog_tier3_iron_armor: {
         tokens: ['<|act:smelt|>', '<|item:raw_iron|>', '<|act:craft|>', '<|item:iron_chestplate|>', '<|act:equip|>', '<|slot:chest|>'],
         tool: 'craft_recipe',
-        args: { itemName: 'all_armor' },
+        args: { itemName: 'iron_chestplate', count: 1 },
         targetObject: 'iron_chestplate',
         milestones: [
           { name: 'Milestone 1: Raw Harvest (Iron Ore Mined >= 2)', maxPoints: 25, condition: 'dag_raw_harvest' },
@@ -1092,7 +1187,7 @@ export class MinecraftOmniscienceGenerator {
       const meta = CANONICAL_MINEBENCH_META[t.id] || {
         tokens: ['<|act:melee_attack|>'],
         tool: 'engage_combat',
-        args: {},
+        args: { targetType: 'hostile' },
         targetObject: t.id,
         milestones: [{ name: 'Completed', maxPoints: 100, condition: 'completed' }],
       };
@@ -1136,11 +1231,23 @@ export class MinecraftOmniscienceGenerator {
     const records: OmniscienceTrajectoryRecord[] = [];
 
     drafts.forEach((draft, idx) => {
-      const speech = `Executing ${draft.expectedTool.replace(/_/g, ' ')} for ${draft.targetObject}!`;
-      const actionTokensStr = draft.expectedActionTokens.join(' ');
+      // Skip single-step direct craft shortcuts (allowAutoPrereqs=false requires multi-step DAGs)
+      if ((draft.category as string) === 'crafting' || draft.taskId.startsWith('omni_craft_')) {
+        return;
+      }
+      const speech = `Executing ${draft.expectedTool.replace(/_/g, ' ')} for ${draft.targetObject}.`;
+      const groundedSystemPrompt =
+        'You are NeuroAgent, an autonomous Minecraft AI companion.\n' +
+        `State: Domain:${draft.domain || 'SURVIVAL'} HP:20/20 Food:20/20\n` +
+        'Recent Actions: [none]\n' +
+        'Respond ONLY with valid JSON.';
+      const wrappedUserPrompt =
+        `Player "Trainer" says: "${draft.prompt}"\n` +
+        'Return ONLY a valid JSON object: {"thought":"...", "toolCall":{"name":"...", "arguments":{}}}';
 
       records.push({
         id: `omni_gold_${idx}_${draft.taskId}`,
+        domain: draft.domain,
         category: draft.category,
         targetObject: draft.targetObject,
         advantage: 1.0,
@@ -1148,11 +1255,11 @@ export class MinecraftOmniscienceGenerator {
         messages: [
           {
             role: 'system',
-            content: 'You are NeuroAgent, an intelligent Minecraft 1.20.4 companion. Use native action tokens for physical tasks and speak naturally.',
+            content: groundedSystemPrompt,
           },
           {
             role: 'user',
-            content: draft.prompt,
+            content: wrappedUserPrompt,
           },
           {
             role: 'assistant',
@@ -1162,6 +1269,7 @@ export class MinecraftOmniscienceGenerator {
                 name: draft.expectedTool,
                 arguments: draft.expectedToolArgs,
               },
+              goalCompleted: false,
             }),
           },
         ],

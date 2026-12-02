@@ -29,6 +29,11 @@ neural_lab/models/
 minebench/server/
 minebench/servers/
 minebench/server_dragon/
+lockstep_sim/server/
+lockstep_sim/survival_server/
+lockstep_sim/fabric_mod/.gradle/
+lockstep_sim/fabric_mod/build/
+lockstep_sim/fabric_mod/run/
 logs/
 *.jar
 *.log
@@ -37,6 +42,7 @@ logs/
 
 # Training Replay Buffers & Archives
 archive_*/
+v1_archive/
 legacy_baseline/
 scratch/
 *.jsonl

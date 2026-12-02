@@ -1,0 +1,184 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>NeuroCraft — 3D Replay & Audit Viewer</title>
+  <link rel="stylesheet" href="styles.css" />
+  <script type="importmap">
+    {
+      "imports": {
+        "three": "https://unpkg.com/three@0.170.0/build/three.module.js",
+        "three/addons/": "https://unpkg.com/three@0.170.0/examples/jsm/"
+      }
+    }
+  </script>
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">
+      <span class="brand-dot"></span>
+      <h1>NEUROCRAFT</h1>
+      <span class="brand-sub">3D Replay &amp; Audit Viewer</span>
+    </div>
+
+    <div class="episode-header">
+      <span id="epTitle" class="ep-title">Loading replay...</span>
+      <span id="epBadge" class="badge badge-neutral">--</span>
+    </div>
+
+    <div class="toolbar">
+      <div class="seg-group" role="group" aria-label="Camera mode">
+        <button class="seg-btn active" data-cam="free" title="Orbit free camera">Free-Cam</button>
+        <button class="seg-btn" data-cam="follow" title="Third-person follow camera">Follow</button>
+        <button class="seg-btn" data-cam="pov" title="First-person Bot POV">Bot POV</button>
+      </div>
+
+      <div class="xray-group" title="Toggle System 1 neural perception overlays">
+        <span class="xray-label">X-RAY</span>
+        <label class="chip-toggle"><input type="checkbox" id="chkAim" checked /><span>Aim</span></label>
+        <label class="chip-toggle"><input type="checkbox" id="chkVoxels" /><span>15³ Voxels</span></label>
+        <label class="chip-toggle"><input type="checkbox" id="chkRadar" checked /><span>Radar</span></label>
+      </div>
+
+      <a class="repo-link" href="https://github.com/Hakob3215/NeuroCraft" target="_blank" rel="noopener">GitHub ↗</a>
+    </div>
+  </header>
+
+  <main class="workspace">
+    <!-- Left Sidebar: Audit Playlist -->
+    <aside class="sidebar-left">
+      <div class="panel-header">
+        <h2>Audit Playlist</h2>
+        <span id="playlistCount" class="muted">0 replays</span>
+      </div>
+      <div id="playlistContainer" class="playlist-scroll">
+        <div class="empty-state">Loading manifest...</div>
+      </div>
+    </aside>
+
+    <!-- Center: 3D Viewport + Playback Dock -->
+    <section class="viewport-wrap">
+      <div id="canvasHost" class="canvas-host">
+        <div id="povCrosshair" class="crosshair hidden">+</div>
+
+        <div class="hud-topleft">
+          <div class="hud-row">
+            <span class="hud-k">HP</span>
+            <div class="bar-track"><div id="hpFill" class="bar-fill bar-hp" style="width:100%"></div></div>
+            <span id="hpVal" class="hud-v">20.0</span>
+          </div>
+          <div class="hud-row">
+            <span class="hud-k">FOOD</span>
+            <div class="bar-track"><div id="foodFill" class="bar-fill bar-food" style="width:100%"></div></div>
+            <span id="foodVal" class="hud-v">20</span>
+          </div>
+          <div class="hud-meta">
+            <span id="hudHeld">Hand: empty</span>
+            <span id="hudPos">Pos: 0, 0, 0</span>
+          </div>
+        </div>
+
+        <div id="loadingOverlay" class="loading-overlay">
+          <div class="spinner"></div>
+          <span id="loadingText">Decompressing .json.gz replay...</span>
+        </div>
+      </div>
+
+      <div class="playback-dock">
+        <div class="dock-controls">
+          <button id="btnStepBack" class="icon-btn" title="Step back 1 tick (Left Arrow)">⏮</button>
+          <button id="btnPlay" class="icon-btn primary" title="Play / Pause (Space)">▶</button>
+          <button id="btnStepFwd" class="icon-btn" title="Step forward 1 tick (Right Arrow)">⏭</button>
+
+          <div class="speed-group" role="group" aria-label="Playback speed">
+            <button class="spd-btn" data-speed="0.1">0.1×</button>
+            <button class="spd-btn" data-speed="0.25">0.25×</button>
+            <button class="spd-btn" data-speed="0.5">0.5×</button>
+            <button class="spd-btn active" data-speed="1">1×</button>
+            <button class="spd-btn" data-speed="2">2×</button>
+          </div>
+
+          <span id="tickCounter" class="tick-counter">Tick 0 / 0 (0.0s)</span>
+        </div>
+
+        <div class="scrubber-wrap">
+          <input type="range" id="scrubber" min="0" max="100" value="0" step="1" />
+          <div id="scrubberMarkers" class="scrubber-markers"></div>
+        </div>
+      </div>
+    </section>
+
+    <!-- Right Sidebar: Bot Thoughts + System 1 Motor Telemetry -->
+    <aside class="sidebar-right">
+      <div class="panel-header">
+        <h2>Bot Thoughts (System 2)</h2>
+        <span class="tag-sys2">Qwen2.5-1.5B</span>
+      </div>
+      <div id="activeThoughtCard" class="active-thought-card">
+        <div class="thought-subgoal" id="activeSubgoal">—</div>
+        <div class="thought-body" id="activeThoughtText">Select an episode to inspect the bot's reasoning over time.</div>
+        <pre class="thought-json hidden" id="activeToolJson"></pre>
+      </div>
+
+      <div class="panel-subheader">
+        <span>Thought Timeline</span>
+        <span class="muted">click to jump</span>
+      </div>
+      <div id="thoughtsStream" class="thoughts-scroll"></div>
+
+      <div class="motor-panel">
+        <div class="panel-header compact">
+          <h2>Motor Head (System 1)</h2>
+          <span class="tag-sys1">211.4M ACT</span>
+        </div>
+
+        <div class="motor-grid">
+          <div class="stat-box">
+            <span class="stat-lbl">Reward</span>
+            <span id="statRew" class="stat-val">0.00</span>
+          </div>
+          <div class="stat-box">
+            <span class="stat-lbl">Cum. Rew</span>
+            <span id="statCumRew" class="stat-val">0.00</span>
+          </div>
+          <div class="stat-box">
+            <span class="stat-lbl">Critic V(s)</span>
+            <span id="statValV" class="stat-val">0.00</span>
+          </div>
+          <div class="stat-box">
+            <span class="stat-lbl">Tool Gate</span>
+            <span id="statGate" class="stat-val">0%</span>
+          </div>
+        </div>
+
+        <div class="motor-vectors">
+          <div class="vec-item">
+            <span class="vec-lbl">ΔAim</span>
+            <span id="statAimDelta" class="vec-val">0.0° / 0.0°</span>
+          </div>
+          <div class="vec-item">
+            <span class="vec-lbl">Move (vx,vz)</span>
+            <span id="statMoveVec" class="vec-val">0.00, 0.00</span>
+          </div>
+          <div class="vec-item">
+            <span class="vec-lbl">Top Tool</span>
+            <span id="statTopTool" class="vec-val tool-mono">none</span>
+          </div>
+        </div>
+
+        <div class="action-pills" id="actionPills">
+          <span class="pill" data-act="jump">JUMP</span>
+          <span class="pill" data-act="sprint">SPRINT</span>
+          <span class="pill" data-act="sneak">SNEAK</span>
+          <span class="pill" data-act="attack">ATTACK</span>
+          <span class="pill" data-act="use">USE</span>
+          <span class="pill" data-act="dig">DIG</span>
+        </div>
+      </div>
+    </aside>
+  </main>
+
+  <script type="module" src="app.js"></script>
+</body>
+</html>
