@@ -82,14 +82,16 @@ class _EpisodeBuffer:
         self.tool_name = tool_name
 
         # Prefer snapshot's exact integer anchor if provided
+        self.block_palette: List[str] = ["air"]
+        self.block_palette_map: Dict[str, int] = {"air": 0}
+        self.world_blocks_map: Dict[Tuple[int, int, int], int] = {}
+        self.last_snapshot_pos: Tuple[int, int, int] = anchor
+
         if snapshot and isinstance(snapshot.get("anchor"), list) and len(snapshot["anchor"]) == 3:
             self.anchor = (int(snapshot["anchor"][0]), int(snapshot["anchor"][1]), int(snapshot["anchor"][2]))
-            self.block_palette: List[str] = list(snapshot.get("palette", ["air"]))
-            self.world_blocks: List[List[int]] = list(snapshot.get("blocks", []))
+            self.merge_world_snapshot(snapshot)
         else:
             self.anchor = anchor
-            self.block_palette = ["air"]
-            self.world_blocks = []
 
         # Track semantic blocks for per-chunk deltas
         self.initial_blocks: Dict[Tuple[int, int, int], int] = {}
@@ -113,6 +115,41 @@ class _EpisodeBuffer:
             thought=prompt,
             tool_call={"name": tool_name, "arguments": {"goal": arena_type}},
         )
+
+    def merge_world_snapshot(self, snapshot: Dict[str, Any]) -> None:
+        """Stitches a new surface-culled Minecraft block snapshot into the episode's world map."""
+        snap_anc = snapshot.get("anchor")
+        snap_pal = snapshot.get("palette") or []
+        snap_blocks = snapshot.get("blocks") or []
+        if not snap_anc or len(snap_anc) != 3:
+            return
+        sx, sy, sz = int(snap_anc[0]), int(snap_anc[1]), int(snap_anc[2])
+        ax, ay, az = self.anchor
+        ox, oy, oz = sx - ax, sy - ay, sz - az
+        self.last_snapshot_pos = (sx, sy, sz)
+
+        # Map snapshot local palette IDs -> unified episode palette IDs
+        local_to_global: List[int] = [0] * len(snap_pal)
+        for idx, bname in enumerate(snap_pal):
+            gid = self.block_palette_map.get(bname)
+            if gid is None:
+                gid = len(self.block_palette)
+                self.block_palette_map[bname] = gid
+                self.block_palette.append(bname)
+            local_to_global[idx] = gid
+
+        for dx, dy, dz, pid in snap_blocks:
+            if 0 < pid < len(local_to_global):
+                key = (int(dx) + ox, int(dy) + oy, int(dz) + oz)
+                if key not in self.world_blocks_map:
+                    self.world_blocks_map[key] = local_to_global[pid]
+
+    def needs_snapshot(self, bot_pos: List[float], dist_thresh: float = 12.0) -> bool:
+        sx, sy, sz = self.last_snapshot_pos
+        dx = float(bot_pos[0]) - sx
+        dy = float(bot_pos[1]) - sy
+        dz = float(bot_pos[2]) - sz
+        return (dx * dx + dy * dy + dz * dz) >= (dist_thresh * dist_thresh)
 
     def add_thought(
         self,
@@ -272,6 +309,10 @@ class _EpisodeBuffer:
             [k[0], k[1], k[2], v]
             for k, v in sorted(self.initial_blocks.items(), key=lambda kv: (kv[0][1], kv[0][2], kv[0][0]))
         ]
+        world_blocks_list = [
+            [k[0], k[1], k[2], v]
+            for k, v in sorted(self.world_blocks_map.items(), key=lambda kv: (kv[0][1], kv[0][2], kv[0][0]))
+        ]
         return {
             "version": 2,
             "id": replay_id,
@@ -293,7 +334,7 @@ class _EpisodeBuffer:
             "items_discovered": self.items_discovered,
             "biomes_visited": self.biomes_visited,
             "block_palette": self.block_palette,
-            "world_blocks": self.world_blocks,
+            "world_blocks": world_blocks_list,
             "initial_blocks": init_blocks_list,
             "chunks": self.chunks,
             "thoughts_log": self.thoughts_log,
@@ -380,6 +421,15 @@ class ReplayRecorder:
                 slm_tool_call=slm_tool_call,
             )
 
+    def needs_world_snapshot(self, slot_id: int, bot_pos: List[float], dist_thresh: float = 12.0) -> bool:
+        buf = self.active.get(slot_id)
+        return buf is not None and buf.needs_snapshot(bot_pos, dist_thresh=dist_thresh)
+
+    def merge_world_snapshot(self, slot_id: int, snapshot: Dict[str, Any]) -> None:
+        buf = self.active.get(slot_id)
+        if buf is not None:
+            buf.merge_world_snapshot(snapshot)
+
     def finish_episode(self, slot_id: int) -> None:
         buf = self.active.pop(slot_id, None)
         if buf is not None and len(buf.chunks) >= 3:
@@ -398,7 +448,7 @@ class ReplayRecorder:
             def _surv_rank(b: _EpisodeBuffer) -> float:
                 land_bonus = 10.0 if any("ocean" not in bm and "river" not in bm for bm in b.biomes_visited) else 0.0
                 tree_bonus = 8.0 if any("log" in p or "leaves" in p for p in b.block_palette) else 0.0
-                return land_bonus + tree_bonus + b.total_blocks_mined * 1.5 + len(b.biomes_visited) * 2.0 + len(b.world_blocks) * 0.001
+                return land_bonus + tree_bonus + b.total_blocks_mined * 1.5 + len(b.biomes_visited) * 2.0 + len(b.world_blocks_map) * 0.001
 
             ranked = sorted(self.completed, key=_surv_rank, reverse=True)
             for buf in ranked[: min(3, max_per_category)]:
@@ -494,7 +544,7 @@ class ReplayRecorder:
                     "size_kb": size_kb,
                 }
             )
-            print(f"  [Replay] Saved {fname} ({size_kb:.1f} KB | {len(buf.world_blocks)} blocks | {buf.tick_cursor} ticks | {meta_cat}/{outcome})")
+            print(f"  [Replay] Saved {fname} ({size_kb:.1f} KB | {len(buf.world_blocks_map)} blocks | {buf.tick_cursor} ticks | {meta_cat}/{outcome})")
 
         # Order nicely: combat -> parkour -> survival
         cat_order = {"combat": 0, "parkour": 1, "survival": 2}

@@ -645,6 +645,9 @@ def train_lockstep_survival(
                         )
                         if int(o.get("blocks_mined", 0)) > 0:
                             recorder.log_thought(i, "system1", bot_goals[i], f"Mined {int(o['blocks_mined'])} block(s) (V={float(vals_cpu[i]):+.2f}).")
+                        if not o["done"] and recorder.needs_world_snapshot(i, o.get("bot_pos", [0.0, 0.0, 0.0]), dist_thresh=12.0):
+                            snap = env.snapshot_world(i, radius=24, y_min=-8, y_max=20)
+                            recorder.merge_world_snapshot(i, snap)
                         if o["done"]:
                             recorder.finish_episode(i)
 
