@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
+import { createAuthenticBotMesh, createAuthenticMobMesh, updateBotHeldItem } from './mc_entities.js';
 
 const MC_TEX_BASE = 'https://cdn.jsdelivr.net/gh/InventivetalentDev/minecraft-assets@1.20.4/assets/minecraft/textures/block';
 
@@ -372,257 +373,9 @@ function getBlockMaterial(blockName) {
 }
 
 // ============================================================
-// Crisp Pixel-Art Procedural Faces for Bot & Mobs
+// Authentic Minecraft 1.20.4 UV-Mapped Entities (mc_entities.js)
 // ============================================================
-function makePixelFaceTexture(bg, pixels) {
-  const c = document.createElement('canvas');
-  c.width = 8; c.height = 8;
-  const ctx = c.getContext('2d');
-  ctx.fillStyle = bg;
-  ctx.fillRect(0, 0, 8, 8);
-  for (const [x, y, w, h, col] of pixels) {
-    ctx.fillStyle = col;
-    ctx.fillRect(x, y, w, h);
-  }
-  const tex = new THREE.CanvasTexture(c);
-  tex.magFilter = THREE.NearestFilter;
-  tex.minFilter = THREE.NearestFilter;
-  tex.colorSpace = THREE.SRGBColorSpace;
-  return tex;
-}
-
-const FACE_TEXTURES = {
-  bot: makePixelFaceTexture('#d8a984', [
-    [0, 0, 8, 2, '#2d1f16'], [0, 2, 1, 1, '#2d1f16'], [7, 2, 1, 1, '#2d1f16'],
-    [1, 3, 2, 1, '#ffffff'], [2, 3, 1, 1, '#0284c7'],
-    [5, 3, 2, 1, '#ffffff'], [5, 3, 1, 1, '#0284c7'],
-    [3, 4, 2, 1, '#b88463'], [2, 6, 4, 1, '#7c4e36'],
-  ]),
-  zombie: makePixelFaceTexture('#4f8342', [
-    [0, 0, 8, 1, '#3c6831'],
-    [1, 3, 2, 1, '#182414'], [5, 3, 2, 1, '#182414'],
-    [3, 4, 2, 1, '#3b6430'], [2, 6, 4, 1, '#2d4e24'],
-  ]),
-  skeleton: makePixelFaceTexture('#d8d8d8', [
-    [1, 3, 2, 1, '#262626'], [5, 3, 2, 1, '#262626'],
-    [3, 4, 2, 1, '#525252'], [1, 6, 6, 1, '#262626'],
-  ]),
-  creeper: makePixelFaceTexture('#4ab53c', [
-    [0, 0, 2, 2, '#3d9931'], [6, 1, 2, 2, '#5ed14e'], [1, 5, 2, 2, '#3b9630'],
-    [1, 2, 2, 2, '#111111'], [5, 2, 2, 2, '#111111'],
-    [3, 4, 2, 2, '#111111'], [2, 5, 1, 3, '#111111'], [5, 5, 1, 3, '#111111'],
-  ]),
-  spider: makePixelFaceTexture('#262228', [
-    [1, 2, 2, 1, '#ef4444'], [5, 2, 2, 1, '#ef4444'],
-    [2, 4, 1, 1, '#dc2626'], [5, 4, 1, 1, '#dc2626'],
-    [3, 5, 2, 2, '#141216'],
-  ]),
-  pvp: makePixelFaceTexture('#cfa07b', [
-    [0, 0, 8, 2, '#7f1d1d'],
-    [1, 3, 2, 1, '#ffffff'], [2, 3, 1, 1, '#b91c1c'],
-    [5, 3, 2, 1, '#ffffff'], [5, 3, 1, 1, '#b91c1c'],
-    [2, 6, 4, 1, '#7f1d1d'],
-  ]),
-};
-
-function makeHeadMaterials(faceTex, sideHex) {
-  const side = new THREE.MeshLambertMaterial({ color: sideHex });
-  const front = new THREE.MeshLambertMaterial({ map: faceTex });
-  return [side, side, side, side, front, side];
-}
-
-function createBotMesh() {
-  const g = new THREE.Group();
-  const shirtMat = new THREE.MeshLambertMaterial({ color: 0x06b6d4 });
-  const pantsMat = new THREE.MeshLambertMaterial({ color: 0x293b8f });
-  const skinMat = new THREE.MeshLambertMaterial({ color: 0xd8a984 });
-
-  const leftLeg = new THREE.Mesh(new THREE.BoxGeometry(0.24, 0.72, 0.24), pantsMat);
-  leftLeg.position.set(-0.13, 0.36, 0);
-  const rightLeg = new THREE.Mesh(new THREE.BoxGeometry(0.24, 0.72, 0.24), pantsMat);
-  rightLeg.position.set(0.13, 0.36, 0);
-
-  const torso = new THREE.Mesh(new THREE.BoxGeometry(0.52, 0.68, 0.26), shirtMat);
-  torso.position.y = 1.06;
-
-  const headPivot = new THREE.Group();
-  headPivot.position.y = 1.62;
-  const head = new THREE.Mesh(new THREE.BoxGeometry(0.46, 0.46, 0.46), makeHeadMaterials(FACE_TEXTURES.bot, 0x2d1f16));
-  headPivot.add(head);
-
-  const leftArm = new THREE.Mesh(new THREE.BoxGeometry(0.2, 0.66, 0.2), skinMat);
-  leftArm.position.set(-0.36, 1.06, 0);
-
-  const armPivot = new THREE.Group();
-  armPivot.position.set(0.36, 1.32, 0);
-  const rightArm = new THREE.Mesh(new THREE.BoxGeometry(0.2, 0.66, 0.2), skinMat);
-  rightArm.position.y = -0.26;
-  const swordBlade = new THREE.Mesh(
-    new THREE.BoxGeometry(0.07, 0.09, 0.78),
-    new THREE.MeshLambertMaterial({ color: 0xdbeafe })
-  );
-  swordBlade.position.set(0, -0.48, 0.38);
-  const swordGuard = new THREE.Mesh(
-    new THREE.BoxGeometry(0.24, 0.08, 0.08),
-    new THREE.MeshLambertMaterial({ color: 0x52525b })
-  );
-  swordGuard.position.set(0, -0.48, 0.04);
-  armPivot.add(rightArm, swordBlade, swordGuard);
-
-  g.add(leftLeg, rightLeg, torso, headPivot, leftArm, armPivot);
-  g.userData = { headPivot, armPivot, leftLeg, rightLeg };
-  return g;
-}
-
-function createMobMesh(type, arenaType = '') {
-  const g = new THREE.Group();
-
-  if (type.includes('experience_orb')) {
-    const orb = new THREE.Mesh(
-      new THREE.BoxGeometry(0.22, 0.22, 0.22),
-      new THREE.MeshBasicMaterial({ color: 0xa3e635, transparent: true, opacity: 0.9 })
-    );
-    orb.position.y = 0.25;
-    g.add(orb);
-    g.userData = { isOrb: true };
-    return g;
-  }
-  if (type.includes('arrow')) {
-    const arr = new THREE.Mesh(
-      new THREE.BoxGeometry(0.07, 0.07, 0.62),
-      new THREE.MeshBasicMaterial({ color: 0xfef08a })
-    );
-    g.add(arr);
-    g.userData = { isProjectile: true };
-    return g;
-  }
-  if (type.includes('item')) {
-    const it = new THREE.Mesh(
-      new THREE.BoxGeometry(0.3, 0.3, 0.3),
-      new THREE.MeshLambertMaterial({ color: 0xfacc15, emissive: 0xca8a04, emissiveIntensity: 0.35 })
-    );
-    it.position.y = 0.28;
-    g.add(it);
-    g.userData = { isItem: true };
-    return g;
-  }
-  if (type.includes('cod') || type.includes('salmon') || type.includes('fish')) {
-    const fish = new THREE.Mesh(
-      new THREE.BoxGeometry(0.22, 0.24, 0.56),
-      new THREE.MeshLambertMaterial({ color: type.includes('salmon') ? 0xc2544a : 0xb59b78 })
-    );
-    fish.position.y = 0.2;
-    g.add(fish);
-    g.userData = { isPassive: true };
-    return g;
-  }
-  if (type.includes('squid')) {
-    const body = new THREE.Mesh(
-      new THREE.BoxGeometry(0.56, 0.7, 0.56),
-      new THREE.MeshLambertMaterial({ color: 0x2a4066 })
-    );
-    body.position.y = 0.55;
-    g.add(body);
-    g.userData = { isPassive: true };
-    return g;
-  }
-  if (type.includes('dolphin')) {
-    const body = new THREE.Mesh(
-      new THREE.BoxGeometry(0.52, 0.44, 1.35),
-      new THREE.MeshLambertMaterial({ color: 0x9db4c8 })
-    );
-    body.position.y = 0.35;
-    g.add(body);
-    g.userData = { isPassive: true };
-    return g;
-  }
-
-  if (type.includes('spider')) {
-    const bodyMat = new THREE.MeshLambertMaterial({ color: 0x262228 });
-    const abdomen = new THREE.Mesh(new THREE.BoxGeometry(0.76, 0.46, 0.86), bodyMat);
-    abdomen.position.set(0, 0.42, -0.35);
-    const head = new THREE.Mesh(new THREE.BoxGeometry(0.56, 0.44, 0.56), makeHeadMaterials(FACE_TEXTURES.spider, 0x262228));
-    head.position.set(0, 0.42, 0.34);
-    g.add(abdomen, head);
-    for (let side of [-1, 1]) {
-      for (let k = 0; k < 4; k++) {
-        const leg = new THREE.Mesh(new THREE.BoxGeometry(0.68, 0.1, 0.1), bodyMat);
-        leg.position.set(side * 0.52, 0.26, -0.32 + k * 0.22);
-        leg.rotation.z = side * -0.45;
-        g.add(leg);
-      }
-    }
-    g.userData = { bodyMat };
-    return g;
-  }
-
-  if (type.includes('creeper')) {
-    const bodyMat = new THREE.MeshLambertMaterial({ color: 0x4ab53c });
-    const feet = new THREE.Mesh(new THREE.BoxGeometry(0.54, 0.42, 0.54), bodyMat);
-    feet.position.y = 0.21;
-    const torso = new THREE.Mesh(new THREE.BoxGeometry(0.46, 0.84, 0.28), bodyMat);
-    torso.position.y = 0.84;
-    const head = new THREE.Mesh(new THREE.BoxGeometry(0.48, 0.48, 0.48), makeHeadMaterials(FACE_TEXTURES.creeper, 0x4ab53c));
-    head.position.y = 1.5;
-    g.add(feet, torso, head);
-    g.userData = { bodyMat, baseColor: 0x4ab53c, isCreeper: true };
-    return g;
-  }
-
-  if (type.includes('skeleton')) {
-    const boneMat = new THREE.MeshLambertMaterial({ color: 0xd8d8d8 });
-    const lLeg = new THREE.Mesh(new THREE.BoxGeometry(0.14, 0.74, 0.14), boneMat); lLeg.position.set(-0.12, 0.37, 0);
-    const rLeg = new THREE.Mesh(new THREE.BoxGeometry(0.14, 0.74, 0.14), boneMat); rLeg.position.set(0.12, 0.37, 0);
-    const torso = new THREE.Mesh(new THREE.BoxGeometry(0.46, 0.68, 0.22), boneMat); torso.position.y = 1.08;
-    const head = new THREE.Mesh(new THREE.BoxGeometry(0.46, 0.46, 0.46), makeHeadMaterials(FACE_TEXTURES.skeleton, 0xd8d8d8)); head.position.y = 1.65;
-    const rArm = new THREE.Mesh(new THREE.BoxGeometry(0.14, 0.14, 0.68), boneMat); rArm.position.set(0.32, 1.28, 0.26);
-    const bow = new THREE.Mesh(new THREE.BoxGeometry(0.08, 0.62, 0.12), new THREE.MeshLambertMaterial({ color: 0x7c4a21 })); bow.position.set(0.32, 1.28, 0.56);
-    g.add(lLeg, rLeg, torso, head, rArm, bow);
-    g.userData = { bodyMat: boneMat };
-    return g;
-  }
-
-  if (type.includes('zombie') && arenaType !== 'pvp_duel_melee') {
-    const shirtMat = new THREE.MeshLambertMaterial({ color: 0x0e939a });
-    const pantsMat = new THREE.MeshLambertMaterial({ color: 0x3b338a });
-    const greenMat = new THREE.MeshLambertMaterial({ color: 0x4f8342 });
-    const legs = new THREE.Mesh(new THREE.BoxGeometry(0.5, 0.72, 0.24), pantsMat); legs.position.y = 0.36;
-    const torso = new THREE.Mesh(new THREE.BoxGeometry(0.52, 0.68, 0.26), shirtMat); torso.position.y = 1.06;
-    const head = new THREE.Mesh(new THREE.BoxGeometry(0.46, 0.46, 0.46), makeHeadMaterials(FACE_TEXTURES.zombie, 0x4f8342)); head.position.y = 1.62;
-    const lArm = new THREE.Mesh(new THREE.BoxGeometry(0.2, 0.2, 0.66), greenMat); lArm.position.set(-0.36, 1.26, 0.28);
-    const rArm = new THREE.Mesh(new THREE.BoxGeometry(0.2, 0.2, 0.66), greenMat); rArm.position.set(0.36, 1.26, 0.28);
-    g.add(legs, torso, head, lArm, rArm);
-    g.userData = { bodyMat: shirtMat };
-    return g;
-  }
-
-  if (arenaType === 'pvp_duel_melee' || type.includes('player') || type.includes('vindicator') || type.includes('pillager')) {
-    // Armored 1v1 PvP sparring opponent (iron armor + iron sword)
-    const ironMat = new THREE.MeshLambertMaterial({ color: 0xcbd5e1 });
-    const trimMat = new THREE.MeshLambertMaterial({ color: 0xb91c1c });
-    const legs = new THREE.Mesh(new THREE.BoxGeometry(0.52, 0.72, 0.26), ironMat); legs.position.y = 0.36;
-    const torso = new THREE.Mesh(new THREE.BoxGeometry(0.56, 0.68, 0.3), ironMat); torso.position.y = 1.06;
-    const cape = new THREE.Mesh(new THREE.BoxGeometry(0.46, 0.62, 0.06), trimMat); cape.position.set(0, 1.04, -0.18);
-    const head = new THREE.Mesh(new THREE.BoxGeometry(0.46, 0.46, 0.46), makeHeadMaterials(FACE_TEXTURES.pvp, 0x94a3b8)); head.position.y = 1.62;
-    const sword = new THREE.Mesh(new THREE.BoxGeometry(0.07, 0.09, 0.76), new THREE.MeshLambertMaterial({ color: 0xe2e8f0 }));
-    sword.position.set(0.38, 1.02, 0.38);
-    g.add(legs, torso, cape, head, sword);
-    g.userData = { bodyMat: ironMat };
-    return g;
-  }
-
-  // Generic neutral entity fallback (small translucent marker)
-  const neutral = new THREE.Mesh(
-    new THREE.BoxGeometry(0.45, 0.45, 0.45),
-    new THREE.MeshLambertMaterial({ color: 0x94a3b8 })
-  );
-  neutral.position.y = 0.25;
-  g.add(neutral);
-  g.userData = { bodyMat: neutral.material };
-  return g;
-}
-
-const botMesh = createBotMesh();
+const botMesh = createAuthenticBotMesh();
 entityGroup.add(botMesh);
 
 // X-Ray overlays (OFF by default for clean showcase)
@@ -923,10 +676,12 @@ function applyFrame(tFloat) {
   botMesh.position.set(bx, by, bz);
   botMesh.rotation.y = (-yawDeg * Math.PI) / 180;
   botMesh.userData.headPivot.rotation.x = (pitchDeg * Math.PI) / 180;
-  botMesh.userData.headPivot.position.y = sneaking ? 1.44 : 1.62;
-  botMesh.userData.armPivot.rotation.x = attacking ? -1.15 : -stride * 0.6;
+  botMesh.userData.headPivot.position.y = sneaking ? 1.38 : 1.5;
+  botMesh.userData.armPivot.rotation.x = attacking ? -1.25 : -stride * 0.6;
+  if (botMesh.userData.leftArmPivot) botMesh.userData.leftArmPivot.rotation.x = stride * 0.6;
   botMesh.userData.leftLeg.rotation.x = stride;
   botMesh.userData.rightLeg.rotation.x = -stride;
+  updateBotHeldItem(botMesh, held);
   botMesh.visible = camMode !== 'pov';
 
   // Sync mobs
@@ -937,22 +692,33 @@ function applyFrame(tFloat) {
     seenIds.add(id);
     let m = mobMeshes.get(id);
     if (!m) {
-      m = createMobMesh(String(e0[1]), currentReplay.arena_type || '');
+      m = createAuthenticMobMesh(String(e0[1]), currentReplay.arena_type || '');
       mobMeshes.set(id, m);
       entityGroup.add(m);
     }
     const e1 = entMap1.get(id) || e0;
-    m.position.set(
-      e0[2] + (e1[2] - e0[2]) * alpha,
-      e0[3] + (e1[3] - e0[3]) * alpha,
-      e0[4] + (e1[4] - e0[4]) * alpha
-    );
+    const ex = e0[2] + (e1[2] - e0[2]) * alpha;
+    const ey = e0[3] + (e1[3] - e0[3]) * alpha;
+    const ez = e0[4] + (e1[4] - e0[4]) * alpha;
+    m.position.set(ex, ey, ez);
     m.rotation.y = (-e0[5] * Math.PI) / 180;
+    const mSpdSq = (e1[2] - e0[2]) ** 2 + (e1[4] - e0[4]) ** 2;
+    if (m.userData.leftLeg && m.userData.rightLeg) {
+      const mStride = mSpdSq > 0.0004 ? Math.sin(clamped * 0.7 + id) * 0.55 : 0;
+      m.userData.leftLeg.rotation.x = mStride;
+      m.userData.rightLeg.rotation.x = -mStride;
+      if (!m.userData.zombieArms && m.userData.armPivot) {
+        m.userData.armPivot.rotation.x = -mStride * 0.5;
+        if (m.userData.leftArmPivot) m.userData.leftArmPivot.rotation.x = mStride * 0.5;
+      }
+    }
     if (m.userData.isCreeper) {
       const fuse = Number(e0[8] || 0);
       const s = 1.0 + fuse * 0.25;
       m.scale.set(s, s, s);
-      m.userData.bodyMat.color.setHex(fuse > 0.15 && Math.floor(clamped * 2) % 2 === 0 ? 0xffffff : m.userData.baseColor);
+      const flash = fuse > 0.15 && Math.floor(clamped * 2) % 2 === 0;
+      m.userData.bodyMat.emissive.setHex(flash ? 0xffffff : 0x000000);
+      m.userData.bodyMat.emissiveIntensity = flash ? 0.85 : 0.0;
     }
   }
   for (const [id, m] of mobMeshes.entries()) {
