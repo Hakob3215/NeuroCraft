@@ -609,12 +609,17 @@ resize();
 async function fetchGzipJson(url) {
   const res = await fetch(url);
   if (!res.ok) throw new Error(`HTTP ${res.status} fetching ${url}`);
-  if (url.endsWith('.gz')) {
+  const buf = await res.arrayBuffer();
+  const bytes = new Uint8Array(buf);
+  const isGzip = bytes.length >= 2 && bytes[0] === 0x1f && bytes[1] === 0x8b;
+  if (isGzip) {
     const ds = new DecompressionStream('gzip');
-    const text = await new Response(res.body.pipeThrough(ds)).text();
+    const stream = new Blob([buf]).stream().pipeThrough(ds);
+    const text = await new Response(stream).text();
     return JSON.parse(text);
   }
-  return res.json();
+  const text = new TextDecoder('utf-8').decode(bytes);
+  return JSON.parse(text);
 }
 
 function yawPitchToDir(yRotDeg, xRotDeg) {
