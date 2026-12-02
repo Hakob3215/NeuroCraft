@@ -478,7 +478,8 @@ def train_lockstep_survival(
         from neural_lab.replay_recorder import ReplayRecorder
         recorder = ReplayRecorder(Path(record_replays), mode="survival", max_chunks_per_episode=90)
         for i, o in enumerate(obs):
-            recorder.start_episode(i, o, prompt=bot_goals[i], tool_name="gather_resource")
+            snap = env.snapshot_world(i, radius=24, y_min=-8, y_max=20)
+            recorder.start_episode(i, o, prompt=bot_goals[i], tool_name="gather_resource", snapshot=snap)
     t_start = time.perf_counter()
 
     chunks_collected = 0
@@ -731,7 +732,8 @@ def train_lockstep_survival(
                     obs = env.reset_survival(reset_ids, reset_goals)
                     if recorder is not None:
                         for rid in reset_ids:
-                            recorder.start_episode(rid, obs[rid], prompt=bot_goals[rid], tool_name="gather_resource")
+                            snap = env.snapshot_world(rid, radius=24, y_min=-8, y_max=20)
+                            recorder.start_episode(rid, obs[rid], prompt=bot_goals[rid], tool_name="gather_resource", snapshot=snap)
 
                 chunks_collected += num_bots
 

@@ -1,6 +1,7 @@
 package com.neurocraft.lockstep;
 
 import com.google.gson.*;
+import net.minecraft.core.BlockPos;
 import net.minecraft.core.registries.BuiltInRegistries;
 import net.minecraft.resources.ResourceLocation;
 import net.minecraft.server.MinecraftServer;
@@ -9,6 +10,7 @@ import net.minecraft.world.entity.Entity;
 import net.minecraft.world.entity.LivingEntity;
 import net.minecraft.world.entity.monster.Creeper;
 import net.minecraft.world.item.ItemStack;
+import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.phys.AABB;
 
 import java.io.*;
@@ -17,8 +19,10 @@ import java.net.ServerSocket;
 import java.net.Socket;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
 
 /**
  * Synchronous localhost TCP JSON-lines RPC bridge between Python batched PPO trainer
@@ -187,6 +191,18 @@ public class LockstepBridge {
                     JsonObject resp = new JsonObject();
                     resp.addProperty("status", "OK");
                     resp.addProperty("result", result);
+                    writer.write(resp.toString());
+                    writer.newLine();
+                    writer.flush();
+                } else if ("SNAPSHOT".equals(cmd)) {
+                    int slotId = req.has("slot_id") ? req.get("slot_id").getAsInt() : 0;
+                    int radius = req.has("radius") ? req.get("radius").getAsInt() : 22;
+                    int yMin = req.has("y_min") ? req.get("y_min").getAsInt() : -8;
+                    int yMax = req.has("y_max") ? req.get("y_max").getAsInt() : 18;
+                    LockstepBotActor bot = survivalMode
+                        ? survivalManager.getSlots().get(slotId).bot
+                        : arenaManager.getArenas().get(slotId).bot;
+                    JsonObject resp = encodeWorldSnapshot(server.overworld(), bot, radius, yMin, yMax);
                     writer.write(resp.toString());
                     writer.newLine();
                     writer.flush();
@@ -462,6 +478,71 @@ public class LockstepBridge {
             recordFrames = false;
         }
         return arr;
+    }
+
+    private static JsonObject encodeWorldSnapshot(ServerLevel level, LockstepBotActor bot, int radius, int yMin, int yMax) {
+        int bx = (int) Math.floor(bot.getX());
+        int by = (int) Math.floor(bot.getY());
+        int bz = (int) Math.floor(bot.getZ());
+
+        Map<String, Integer> paletteMap = new HashMap<>();
+        JsonArray paletteArr = new JsonArray();
+        paletteArr.add("air");
+        JsonArray blocksArr = new JsonArray();
+
+        BlockPos.MutableBlockPos p = new BlockPos.MutableBlockPos();
+        BlockPos.MutableBlockPos np = new BlockPos.MutableBlockPos();
+        int[][] dirs = {{1,0,0},{-1,0,0},{0,1,0},{0,-1,0},{0,0,1},{0,0,-1}};
+
+        for (int dy = yMin; dy <= yMax; dy++) {
+            int wy = by + dy;
+            for (int dz = -radius; dz <= radius; dz++) {
+                int wz = bz + dz;
+                for (int dx = -radius; dx <= radius; dx++) {
+                    int wx = bx + dx;
+                    p.set(wx, wy, wz);
+                    BlockState st = level.getBlockState(p);
+                    if (st.isAir()) continue;
+
+                    // Cull completely occluded opaque underground blocks
+                    if (st.canOcclude()) {
+                        boolean exposed = false;
+                        for (int[] d : dirs) {
+                            np.set(wx + d[0], wy + d[1], wz + d[2]);
+                            if (!level.getBlockState(np).canOcclude()) {
+                                exposed = true;
+                                break;
+                            }
+                        }
+                        if (!exposed) continue;
+                    }
+
+                    ResourceLocation key = BuiltInRegistries.BLOCK.getKey(st.getBlock());
+                    String name = key != null ? key.getPath().toLowerCase(Locale.ROOT) : "stone";
+                    Integer pid = paletteMap.get(name);
+                    if (pid == null) {
+                        pid = paletteArr.size();
+                        paletteMap.put(name, pid);
+                        paletteArr.add(name);
+                    }
+                    JsonArray row = new JsonArray(4);
+                    row.add(dx);
+                    row.add(dy);
+                    row.add(dz);
+                    row.add(pid);
+                    blocksArr.add(row);
+                }
+            }
+        }
+
+        JsonObject resp = new JsonObject();
+        resp.addProperty("status", "OK");
+        JsonArray anc = new JsonArray(3);
+        anc.add(bx); anc.add(by); anc.add(bz);
+        resp.add("anchor", anc);
+        resp.add("palette", paletteArr);
+        resp.add("blocks", blocksArr);
+        return resp;
     }
 
     private void closeQuietly() {

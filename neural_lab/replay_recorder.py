@@ -1,14 +1,15 @@
 """
 NeuroCraft Lightweight Replay Recorder (.json.gz)
 =================================================
-Records compact, gzipped 3D episode replays from Lockstep Gym & Lockstep Survival
-for the static Three.js Web Demo & Audit Viewer (`web_demo/`).
+Records compact, gzipped 3D Minecraft 1.20.4 episode replays from Lockstep Gym
+and Lockstep Open-World Survival for the static Three.js Web Demo (`web_demo/`).
 
 Each replay stores:
   - anchor [ax, ay, az]: integer world origin so all coordinates stay near (0,0,0)
-  - initial_blocks: [[x, y, z, semantic_id], ...] stitched from 15x15x15 observations
+  - block_palette + world_blocks: wide surface-culled real Minecraft block snapshot
+    (e.g. 49x29x49) with real block names ("grass_block", "oak_log", "stone_bricks", ...)
   - chunks: per-8-tick neural telemetry (actions, reward, Critic V(s), tool gate,
-    RLE semantic voxels for X-Ray overlay, 16x12 entity radar, block_deltas,
+    RLE 15x15x15 semantic voxels for X-Ray overlay, 16x12 entity radar, block_deltas,
     and 8 per-tick 20Hz physics frames with bot + nearby entity poses & creeper fuse)
   - thoughts_log: timestamped System 2 thoughts, subgoals, and slm_toolCall JSON
 """
@@ -20,21 +21,16 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
 
-ARENA_TITLES: Dict[str, str] = {
-    "combat_zombie_skirmish": "Zombie Skirmish",
-    "combat_skeleton_duel": "Skeleton Duel",
-    "combat_creeper_kiting": "Creeper Kiting",
-    "combat_spider_swarm": "Spider Swarm",
-    "pvp_duel_melee": "PvP Melee Duel",
-    "agility_sky_parkour": "Sky Parkour",
-    "agility_ravine_bridge": "Ravine Bridge",
-    "open_world_survival": "Open-World Survival",
-}
-
-ZERO_PCT_AUDIT_ARENAS = {
-    "combat_creeper_kiting",
-    "agility_ravine_bridge",
-    "combat_skeleton_duel",
+ARENA_META: Dict[str, Tuple[str, str, str]] = {
+    # arena_type -> (showcase_category, display_title, short_desc)
+    "combat_zombie_skirmish": ("combat", "Zombie Skirmish", "1v1 sword & shield melee encounter"),
+    "combat_spider_swarm": ("combat", "Spider Swarm", "Multi-target melee combat against spiders"),
+    "pvp_duel_melee": ("combat", "PvP Melee Duel", "Armored 1v1 duel with strafing & shield timing"),
+    "combat_skeleton_duel": ("combat", "Skeleton Archer Duel", "Closing distance while blocking incoming arrows"),
+    "combat_creeper_kiting": ("combat", "Creeper Kiting", "Spacing & melee strikes against an explosive creeper"),
+    "agility_sky_parkour": ("parkour", "Sky Parkour", "Sprint-jumping across suspended stone brick islands"),
+    "agility_ravine_bridge": ("parkour", "Ravine Bridging", "Sneak-bridging across a chasm to the emerald platform"),
+    "open_world_survival": ("survival", "Open-World Survival", "Autonomous Overworld exploration, mining & planning"),
 }
 
 
@@ -64,6 +60,10 @@ def _round_nested(arr: Any, ndigits: int = 3) -> Any:
     return arr
 
 
+def _nice_biome(b: str) -> str:
+    return b.replace("minecraft:", "").replace("_", " ").title()
+
+
 class _EpisodeBuffer:
     def __init__(
         self,
@@ -73,15 +73,25 @@ class _EpisodeBuffer:
         prompt: str,
         anchor: Tuple[int, int, int],
         tool_name: str,
+        snapshot: Optional[Dict[str, Any]] = None,
     ):
         self.slot_id = slot_id
         self.arena_type = arena_type
         self.mode = mode
         self.prompt = prompt
-        self.anchor = anchor
         self.tool_name = tool_name
 
-        # World-space (relative to anchor) block tracking
+        # Prefer snapshot's exact integer anchor if provided
+        if snapshot and isinstance(snapshot.get("anchor"), list) and len(snapshot["anchor"]) == 3:
+            self.anchor = (int(snapshot["anchor"][0]), int(snapshot["anchor"][1]), int(snapshot["anchor"][2]))
+            self.block_palette: List[str] = list(snapshot.get("palette", ["air"]))
+            self.world_blocks: List[List[int]] = list(snapshot.get("blocks", []))
+        else:
+            self.anchor = anchor
+            self.block_palette = ["air"]
+            self.world_blocks = []
+
+        # Track semantic blocks for per-chunk deltas
         self.initial_blocks: Dict[Tuple[int, int, int], int] = {}
         self.current_blocks: Dict[Tuple[int, int, int], int] = {}
 
@@ -96,12 +106,11 @@ class _EpisodeBuffer:
         self.items_discovered: List[str] = []
         self.biomes_visited: List[str] = []
 
-        # Seed initial System 2 thought at tick 0
         self.add_thought(
             tick=0,
             source="system2",
             subgoal=prompt,
-            thought=f"Objective received: {prompt}",
+            thought=prompt,
             tool_call={"name": tool_name, "arguments": {"goal": arena_type}},
         )
 
@@ -124,7 +133,6 @@ class _EpisodeBuffer:
             entry["toolCall"] = tool_call
         if result:
             entry["result"] = result
-        # Avoid back-to-back exact duplicate thoughts
         if self.thoughts_log:
             prev = self.thoughts_log[-1]
             if (
@@ -137,10 +145,6 @@ class _EpisodeBuffer:
         self.thoughts_log.append(entry)
 
     def ingest_voxels(self, bot_pos: List[float], voxels: List[int]) -> List[List[int]]:
-        """
-        Stitches 15x15x15 semantic voxels (dx=-7..7, dy=-3..11, dz=-7..7 around floor(bot_pos))
-        into initial_blocks (first seen) and returns per-chunk block_deltas.
-        """
         ax, ay, az = self.anchor
         bx = math.floor(bot_pos[0])
         by = math.floor(bot_pos[1])
@@ -202,7 +206,6 @@ class _EpisodeBuffer:
             if bname and bname not in self.biomes_visited:
                 self.biomes_visited.append(bname)
 
-        # Convert tick_frames to anchor-relative coordinates
         raw_frames = obs_after.get("tick_frames") or []
         rel_frames: List[Dict[str, Any]] = []
         for fr in raw_frames:
@@ -219,7 +222,6 @@ class _EpisodeBuffer:
                 rel_ents.append(row)
             rel_frames.append({"b": b, "e": rel_ents})
 
-        # Fallback if tick_frames wasn't sent: synthesize 1 keyframe from bot_pos
         if not rel_frames:
             prop = obs_after.get("proprio24", [0.0] * 24)
             rel_frames.append(
@@ -239,7 +241,6 @@ class _EpisodeBuffer:
                 }
             )
 
-        # Compact non-zero entity radar rows
         radar_compact = []
         for row in obs_after.get("entities", []):
             if any(abs(float(v)) > 1e-4 for v in row):
@@ -266,15 +267,16 @@ class _EpisodeBuffer:
         self.chunks.append(chunk_entry)
         self.tick_cursor += max(1, len(rel_frames))
 
-    def to_payload(self, replay_id: str, category: str, title: str, summary: str) -> Dict[str, Any]:
+    def to_payload(self, replay_id: str, category: str, outcome: str, title: str, summary: str) -> Dict[str, Any]:
         init_blocks_list = [
             [k[0], k[1], k[2], v]
             for k, v in sorted(self.initial_blocks.items(), key=lambda kv: (kv[0][1], kv[0][2], kv[0][0]))
         ]
         return {
-            "version": 1,
+            "version": 2,
             "id": replay_id,
             "category": category,
+            "outcome": outcome,
             "title": title,
             "summary": summary,
             "arena_type": self.arena_type,
@@ -290,6 +292,8 @@ class _EpisodeBuffer:
             "anchor": list(self.anchor),
             "items_discovered": self.items_discovered,
             "biomes_visited": self.biomes_visited,
+            "block_palette": self.block_palette,
+            "world_blocks": self.world_blocks,
             "initial_blocks": init_blocks_list,
             "chunks": self.chunks,
             "thoughts_log": self.thoughts_log,
@@ -298,8 +302,8 @@ class _EpisodeBuffer:
 
 class ReplayRecorder:
     """
-    Collects episodes from Lockstep Gym or Survival and curates a balanced
-    Audit Playlist (top_wins, near_misses, failure_cases, survival) as .json.gz files.
+    Collects episodes from Lockstep Gym or Survival and exports a clean,
+    visitor-friendly showcase playlist (combat, parkour, survival) as .json.gz files.
     """
 
     def __init__(self, output_dir: Path, mode: str = "gym", max_chunks_per_episode: int = 120):
@@ -315,6 +319,7 @@ class ReplayRecorder:
         obs: Dict[str, Any],
         prompt: str,
         tool_name: str = "engage_combat",
+        snapshot: Optional[Dict[str, Any]] = None,
     ) -> None:
         pos = obs.get("bot_pos", [0.0, 64.0, 0.0])
         anchor = (math.floor(pos[0]), math.floor(pos[1]), math.floor(pos[2]))
@@ -325,6 +330,7 @@ class ReplayRecorder:
             prompt=prompt,
             anchor=anchor,
             tool_name=tool_name,
+            snapshot=snapshot,
         )
         buf.ingest_voxels(pos, obs.get("voxels", []))
         self.active[slot_id] = buf
@@ -384,107 +390,84 @@ class ReplayRecorder:
             self.finish_episode(slot_id)
 
     def save_curated_playlist(self, max_per_category: int = 4) -> List[Dict[str, Any]]:
-        """
-        Selects the most informative episodes for each Audit Playlist category,
-        writes compact .json.gz files, and merges into manifest.json.
-        """
         self.output_dir.mkdir(parents=True, exist_ok=True)
         selected: List[Tuple[str, _EpisodeBuffer]] = []
 
         if self.mode == "survival":
-            # Rank survival episodes by (items_discovered + blocks_mined/20 + total_reward)
-            ranked = sorted(
-                self.completed,
-                key=lambda b: (len(b.items_discovered) * 3.0 + b.total_blocks_mined * 0.2 + b.total_reward),
-                reverse=True,
-            )
+            # Prefer surface-biome episodes (not underwater ocean) with richer scenery & mining
+            def _surv_rank(b: _EpisodeBuffer) -> float:
+                land_bonus = 10.0 if any("ocean" not in bm and "river" not in bm for bm in b.biomes_visited) else 0.0
+                tree_bonus = 8.0 if any("log" in p or "leaves" in p for p in b.block_palette) else 0.0
+                return land_bonus + tree_bonus + b.total_blocks_mined * 1.5 + len(b.biomes_visited) * 2.0 + len(b.world_blocks) * 0.001
+
+            ranked = sorted(self.completed, key=_surv_rank, reverse=True)
             for buf in ranked[: min(3, max_per_category)]:
                 selected.append(("survival", buf))
         else:
-            wins = [b for b in self.completed if b.passed]
-            losses = [b for b in self.completed if not b.passed]
+            # Pick the best representative episode for each distinct arena (preferring wins!)
+            arena_order = [
+                "combat_zombie_skirmish",
+                "combat_spider_swarm",
+                "pvp_duel_melee",
+                "combat_skeleton_duel",
+                "combat_creeper_kiting",
+                "agility_sky_parkour",
+                "agility_ravine_bridge",
+            ]
+            for atype in arena_order:
+                cands = [b for b in self.completed if b.arena_type == atype]
+                if not cands:
+                    continue
+                wins = [b for b in cands if b.passed]
+                cat = ARENA_META.get(atype, ("combat", atype, ""))[0]
+                if wins:
+                    best = max(wins, key=lambda b: (b.total_reward, b.total_damage))
+                    selected.append((cat, best))
+                else:
+                    best = max(
+                        cands,
+                        key=lambda b: (b.total_blocks_placed * 5.0 + b.total_damage * 2.0 + b.total_reward + len(b.chunks) * 0.05),
+                    )
+                    selected.append((cat, best))
 
-            # 1. Top Wins — prioritize diverse arenas, highest reward
-            wins_sorted = sorted(wins, key=lambda b: (b.total_reward, b.total_damage), reverse=True)
-            seen_win_arenas = set()
-            win_picks: List[_EpisodeBuffer] = []
-            for b in wins_sorted:
-                if b.arena_type not in seen_win_arenas:
-                    win_picks.append(b)
-                    seen_win_arenas.add(b.arena_type)
-                    if len(win_picks) >= max_per_category:
-                        break
-            for b in wins_sorted:
-                if len(win_picks) >= max_per_category:
-                    break
-                if b not in win_picks:
-                    win_picks.append(b)
-            for b in win_picks:
-                selected.append(("top_wins", b))
-
-            # 2. 0% Failure Cases — audit creeper, ravine_bridge, skeleton
-            audit_picks: List[_EpisodeBuffer] = []
-            for target_arena in ("combat_creeper_kiting", "agility_ravine_bridge", "combat_skeleton_duel"):
-                cands = [b for b in losses if b.arena_type == target_arena]
-                if cands:
-                    # Pick the most interesting (most blocks placed / damage / duration)
-                    best = max(cands, key=lambda b: (b.total_blocks_placed * 5.0 + b.total_damage + b.total_reward + len(b.chunks) * 0.05))
-                    audit_picks.append(best)
-            for b in audit_picks[:max_per_category]:
-                selected.append(("failure_cases", b))
-
-            # 3. Near Misses — non-audit losses with highest damage/progress
-            picked_set = set(win_picks) | set(audit_picks)
-            near_cands = [b for b in losses if b not in picked_set]
-            near_sorted = sorted(
-                near_cands,
-                key=lambda b: (b.total_damage * 2.0 + b.total_blocks_placed * 3.0 + b.total_reward),
-                reverse=True,
-            )
-            seen_near_arenas = set()
-            near_picks: List[_EpisodeBuffer] = []
-            for b in near_sorted:
-                if b.arena_type not in seen_near_arenas:
-                    near_picks.append(b)
-                    seen_near_arenas.add(b.arena_type)
-                    if len(near_picks) >= min(3, max_per_category):
-                        break
-            for b in near_picks:
-                selected.append(("near_misses", b))
-
-        # Load existing manifest to preserve other mode's entries
         manifest_path = self.output_dir / "manifest.json"
         existing_entries: List[Dict[str, Any]] = []
         if manifest_path.exists():
             try:
                 old = json.loads(manifest_path.read_text(encoding="utf-8"))
-                existing_entries = [e for e in old.get("replays", []) if e.get("mode") != self.mode]
+                # Remove old files from this mode so replays/ stays clean
+                for e in old.get("replays", []):
+                    if e.get("mode") == self.mode:
+                        old_f = self.output_dir.parent / e.get("file", "")
+                        if old_f.exists():
+                            old_f.unlink(missing_ok=True)
+                    else:
+                        existing_entries.append(e)
             except Exception:
                 existing_entries = []
 
         new_entries: List[Dict[str, Any]] = []
-        cat_counts: Dict[str, int] = {}
+        surv_idx = 0
         for cat, buf in selected:
-            cat_counts[cat] = cat_counts.get(cat, 0) + 1
-            idx = cat_counts[cat]
-            replay_id = f"{cat}_{buf.arena_type}_{idx:02d}"
-            fname = f"{replay_id}.json.gz"
-            nice_arena = ARENA_TITLES.get(buf.arena_type, buf.arena_type)
-            if cat == "top_wins":
-                title = f"{nice_arena} — Win #{idx}"
-                summary = f"Passed in {buf.tick_cursor} ticks ({buf.tick_cursor/20.0:.1f}s) | Reward {buf.total_reward:+.2f} | Dmg {buf.total_damage:.1f}"
-            elif cat == "failure_cases":
-                title = f"{nice_arena} — 0% Audit"
-                summary = f"Audit failure ({buf.tick_cursor} ticks) | Reward {buf.total_reward:+.2f} | Dmg {buf.total_damage:.1f} | Placed {buf.total_blocks_placed}"
-            elif cat == "near_misses":
-                title = f"{nice_arena} — Near Miss"
-                summary = f"Close attempt ({buf.tick_cursor} ticks) | Reward {buf.total_reward:+.2f} | Dmg {buf.total_damage:.1f}"
+            meta_cat, nice_name, short_desc = ARENA_META.get(buf.arena_type, (cat, buf.arena_type, ""))
+            if cat == "survival":
+                surv_idx += 1
+                replay_id = f"survival_{surv_idx:02d}"
+                biome_label = " & ".join(_nice_biome(b) for b in buf.biomes_visited[:2]) if buf.biomes_visited else "Overworld"
+                title = f"{biome_label} Survival"
+                outcome = "survival"
+                summary = f"Autonomous exploration & mining ({buf.tick_cursor / 20.0:.0f}s) · {buf.total_blocks_mined} blocks mined"
             else:
-                items_str = ", ".join(buf.items_discovered[:4]) if buf.items_discovered else "exploring"
-                title = f"Open-World Survival #{idx}"
-                summary = f"{buf.tick_cursor} ticks ({buf.tick_cursor/20.0:.1f}s) | Mined {buf.total_blocks_mined} | Items: {items_str}"
+                replay_id = f"{meta_cat}_{buf.arena_type}"
+                title = nice_name
+                outcome = "victory" if buf.passed else "attempt"
+                if buf.passed:
+                    summary = f"{short_desc} · Cleared in {buf.tick_cursor / 20.0:.1f}s"
+                else:
+                    summary = f"{short_desc} · {buf.tick_cursor / 20.0:.1f}s live run"
 
-            payload = buf.to_payload(replay_id, cat, title, summary)
+            fname = f"{replay_id}.json.gz"
+            payload = buf.to_payload(replay_id, meta_cat, outcome, title, summary)
             gz_path = self.output_dir / fname
             raw_bytes = json.dumps(payload, separators=(",", ":")).encode("utf-8")
             with gzip.open(gz_path, "wb", compresslevel=9) as gz:
@@ -494,7 +477,8 @@ class ReplayRecorder:
             new_entries.append(
                 {
                     "id": replay_id,
-                    "category": cat,
+                    "category": meta_cat,
+                    "outcome": outcome,
                     "mode": buf.mode,
                     "arena_type": buf.arena_type,
                     "title": title,
@@ -510,11 +494,13 @@ class ReplayRecorder:
                     "size_kb": size_kb,
                 }
             )
-            print(f"  [Replay] Saved {fname} ({size_kb:.1f} KB | {buf.tick_cursor} ticks | {cat})")
+            print(f"  [Replay] Saved {fname} ({size_kb:.1f} KB | {len(buf.world_blocks)} blocks | {buf.tick_cursor} ticks | {meta_cat}/{outcome})")
 
-        all_entries = existing_entries + new_entries
+        # Order nicely: combat -> parkour -> survival
+        cat_order = {"combat": 0, "parkour": 1, "survival": 2}
+        all_entries = sorted(existing_entries + new_entries, key=lambda e: (cat_order.get(e.get("category", ""), 9), 0 if e.get("passed") else 1, e.get("title", "")))
         manifest = {
-            "version": 1,
+            "version": 2,
             "replays": all_entries,
         }
         manifest_path.write_text(json.dumps(manifest, indent=2), encoding="utf-8")

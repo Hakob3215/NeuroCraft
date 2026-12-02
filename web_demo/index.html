@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>NeuroCraft — 3D Replay & Audit Viewer</title>
+  <title>NeuroCraft — Autonomous Minecraft AI</title>
   <link rel="stylesheet" href="styles.css" />
   <script type="importmap">
     {
@@ -17,56 +17,55 @@
 <body>
   <header class="topbar">
     <div class="brand">
-      <span class="brand-dot"></span>
+      <span class="brand-cube" aria-hidden="true"></span>
       <h1>NEUROCRAFT</h1>
-      <span class="brand-sub">3D Replay &amp; Audit Viewer</span>
+      <span class="brand-sub">Autonomous Minecraft AI</span>
     </div>
 
     <div class="episode-header">
-      <span id="epTitle" class="ep-title">Loading replay...</span>
+      <span id="epTitle" class="ep-title">Loading scenario...</span>
       <span id="epBadge" class="badge badge-neutral">--</span>
     </div>
 
     <div class="toolbar">
       <div class="seg-group" role="group" aria-label="Camera mode">
-        <button class="seg-btn active" data-cam="free" title="Orbit free camera">Free-Cam</button>
-        <button class="seg-btn" data-cam="follow" title="Third-person follow camera">Follow</button>
-        <button class="seg-btn" data-cam="pov" title="First-person Bot POV">Bot POV</button>
+        <button class="seg-btn active" data-cam="free" title="Orbit freely around the scene">Free-Cam</button>
+        <button class="seg-btn" data-cam="follow" title="Follow behind the agent">Follow</button>
+        <button class="seg-btn" data-cam="pov" title="First-person agent POV">Bot POV</button>
       </div>
 
-      <div class="xray-group" title="Toggle System 1 neural perception overlays">
-        <span class="xray-label">X-RAY</span>
-        <label class="chip-toggle"><input type="checkbox" id="chkAim" checked /><span>Aim</span></label>
-        <label class="chip-toggle"><input type="checkbox" id="chkVoxels" /><span>15³ Voxels</span></label>
-        <label class="chip-toggle"><input type="checkbox" id="chkRadar" checked /><span>Radar</span></label>
-      </div>
+      <button id="btnInspector" class="inspector-toggle" type="button" aria-expanded="false" title="Toggle System 2 thoughts, System 1 motor telemetry, and 3D X-Ray overlays">
+        <span class="ins-dot"></span>
+        Neural Inspector
+      </button>
 
       <a class="repo-link" href="https://github.com/Hakob3215/NeuroCraft" target="_blank" rel="noopener">GitHub ↗</a>
     </div>
   </header>
 
-  <main class="workspace">
-    <!-- Left Sidebar: Audit Playlist -->
+  <main id="workspace" class="workspace">
+    <!-- Left Sidebar: Visitor-Friendly Scenarios -->
     <aside class="sidebar-left">
       <div class="panel-header">
-        <h2>Audit Playlist</h2>
-        <span id="playlistCount" class="muted">0 replays</span>
+        <h2>Scenarios</h2>
+        <span id="playlistCount" class="muted">0 clips</span>
       </div>
       <div id="playlistContainer" class="playlist-scroll">
-        <div class="empty-state">Loading manifest...</div>
+        <div class="empty-state">Loading scenarios...</div>
       </div>
     </aside>
 
-    <!-- Center: 3D Viewport + Playback Dock -->
+    <!-- Centerpiece: Full 3D Minecraft Viewport + Playback Dock -->
     <section class="viewport-wrap">
       <div id="canvasHost" class="canvas-host">
         <div id="povCrosshair" class="crosshair hidden">+</div>
 
+        <!-- Clean Minecraft-style compact HUD -->
         <div class="hud-topleft">
           <div class="hud-row">
             <span class="hud-k">HP</span>
             <div class="bar-track"><div id="hpFill" class="bar-fill bar-hp" style="width:100%"></div></div>
-            <span id="hpVal" class="hud-v">20.0</span>
+            <span id="hpVal" class="hud-v">20</span>
           </div>
           <div class="hud-row">
             <span class="hud-k">FOOD</span>
@@ -74,32 +73,36 @@
             <span id="foodVal" class="hud-v">20</span>
           </div>
           <div class="hud-meta">
-            <span id="hudHeld">Hand: empty</span>
-            <span id="hudPos">Pos: 0, 0, 0</span>
+            <span id="hudHeld">Held: empty</span>
           </div>
+        </div>
+
+        <!-- Plain-English Agent Thought Bubble (visible in clean showcase mode) -->
+        <div id="thoughtBubble" class="thought-bubble">
+          <div class="tb-label">Agent Thought</div>
+          <div id="tbText" class="tb-text">Initializing...</div>
         </div>
 
         <div id="loadingOverlay" class="loading-overlay">
           <div class="spinner"></div>
-          <span id="loadingText">Decompressing .json.gz replay...</span>
+          <span id="loadingText">Loading Minecraft world...</span>
         </div>
       </div>
 
       <div class="playback-dock">
         <div class="dock-controls">
           <button id="btnStepBack" class="icon-btn" title="Step back 1 tick (Left Arrow)">⏮</button>
-          <button id="btnPlay" class="icon-btn primary" title="Play / Pause (Space)">▶</button>
+          <button id="btnPlay" class="icon-btn primary" title="Play / Pause (Space)">⏸</button>
           <button id="btnStepFwd" class="icon-btn" title="Step forward 1 tick (Right Arrow)">⏭</button>
 
           <div class="speed-group" role="group" aria-label="Playback speed">
-            <button class="spd-btn" data-speed="0.1">0.1×</button>
             <button class="spd-btn" data-speed="0.25">0.25×</button>
             <button class="spd-btn" data-speed="0.5">0.5×</button>
             <button class="spd-btn active" data-speed="1">1×</button>
             <button class="spd-btn" data-speed="2">2×</button>
           </div>
 
-          <span id="tickCounter" class="tick-counter">Tick 0 / 0 (0.0s)</span>
+          <span id="tickCounter" class="tick-counter">0.0s / 0.0s</span>
         </div>
 
         <div class="scrubber-wrap">
@@ -109,28 +112,36 @@
       </div>
     </section>
 
-    <!-- Right Sidebar: Bot Thoughts + System 1 Motor Telemetry -->
-    <aside class="sidebar-right">
+    <!-- Right Drawer: Optional Neural Inspector / X-Ray (Collapsed by default) -->
+    <aside id="inspectorDrawer" class="sidebar-right">
       <div class="panel-header">
-        <h2>Bot Thoughts (System 2)</h2>
-        <span class="tag-sys2">Qwen2.5-1.5B</span>
+        <h2>Neural Inspector &amp; X-Ray</h2>
+        <button id="btnCloseInspector" class="close-btn" title="Close Neural Inspector">✕</button>
       </div>
-      <div id="activeThoughtCard" class="active-thought-card">
-        <div class="thought-subgoal" id="activeSubgoal">—</div>
-        <div class="thought-body" id="activeThoughtText">Select an episode to inspect the bot's reasoning over time.</div>
-        <pre class="thought-json hidden" id="activeToolJson"></pre>
+
+      <div class="xray-bar">
+        <span class="xray-label">3D X-RAY</span>
+        <label class="chip-toggle"><input type="checkbox" id="chkAim" /><span>Aim Vector</span></label>
+        <label class="chip-toggle"><input type="checkbox" id="chkVoxels" /><span>15³ Voxels</span></label>
+        <label class="chip-toggle"><input type="checkbox" id="chkRadar" /><span>Entity Radar</span></label>
       </div>
 
       <div class="panel-subheader">
-        <span>Thought Timeline</span>
+        <span>System 2 · Qwen2.5-1.5B</span>
         <span class="muted">click to jump</span>
       </div>
+      <div id="activeThoughtCard" class="active-thought-card">
+        <div class="thought-subgoal" id="activeSubgoal">—</div>
+        <div class="thought-body" id="activeThoughtText">Select a scenario to inspect System 2 reasoning.</div>
+        <pre class="thought-json hidden" id="activeToolJson"></pre>
+      </div>
+
       <div id="thoughtsStream" class="thoughts-scroll"></div>
 
       <div class="motor-panel">
         <div class="panel-header compact">
-          <h2>Motor Head (System 1)</h2>
-          <span class="tag-sys1">211.4M ACT</span>
+          <h2>System 1 · 211.4M Motor</h2>
+          <span id="hudPos" class="muted mono">0, 0, 0</span>
         </div>
 
         <div class="motor-grid">
@@ -158,7 +169,7 @@
             <span id="statAimDelta" class="vec-val">0.0° / 0.0°</span>
           </div>
           <div class="vec-item">
-            <span class="vec-lbl">Move (vx,vz)</span>
+            <span class="vec-lbl">Move (vx, vz)</span>
             <span id="statMoveVec" class="vec-val">0.00, 0.00</span>
           </div>
           <div class="vec-item">
