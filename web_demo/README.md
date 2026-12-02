@@ -1,5 +1,7 @@
 # NeuroCraft — Static 3D Replay & Audit Viewer (`web_demo/`)
 
+**Live Demo:** https://hakob3215.github.io/NeuroCraft/
+
 Zero-backend Three.js replay viewer for inspecting NeuroCraft's System 2 (`Qwen2.5-Coder-1.5B`) thoughts and System 1 (`211.4M` Multi-Modal Action Transformer) 20Hz motor trajectories directly in the browser or on GitHub Pages.
 
 ## Features
