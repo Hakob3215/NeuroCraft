@@ -110,7 +110,7 @@ const actionPills = Array.from(document.querySelectorAll('#actionPills .pill'));
 // Three.js scene — real daytime Minecraft sky & lighting
 const scene = new THREE.Scene();
 scene.background = new THREE.Color(0x78a7ff);
-scene.fog = new THREE.Fog(0xa6c8ff, 28, 68);
+scene.fog = new THREE.Fog(0xa6c8ff, 34, 84);
 
 const camera = new THREE.PerspectiveCamera(68, 1, 0.1, 220);
 camera.position.set(12, 10, -10);
@@ -578,6 +578,8 @@ const radarLinesGroup = new THREE.Group();
 xrayGroup.add(radarLinesGroup);
 
 let worldMeshes = [];
+let worldMeshBuilt = false;
+let lastDeltaSig = '';
 let voxelXrayMesh = null;
 const mobMeshes = new Map();
 
@@ -899,12 +901,21 @@ function applyFrame(tFloat) {
     }
   }
 
-  // World block updates on chunk boundary
+  // World block updates on chunk boundary (only rebuild large meshes if deltas changed)
   const chunkIdx = f0.chunkIdx;
   const chunk = currentReplay.chunks[chunkIdx];
   if (chunkIdx !== lastRenderedChunkIdx) {
     lastRenderedChunkIdx = chunkIdx;
-    rebuildWorldMeshes(getWorldMapAtChunk(chunkIdx));
+    let deltaCount = 0;
+    for (let ci = 0; ci <= chunkIdx && ci < currentReplay.chunks.length; ci++) {
+      deltaCount += (currentReplay.chunks[ci].block_deltas || []).length;
+    }
+    const sig = `${currentReplay.id}:${deltaCount}`;
+    if (!worldMeshBuilt || sig !== lastDeltaSig) {
+      worldMeshBuilt = true;
+      lastDeltaSig = sig;
+      rebuildWorldMeshes(getWorldMapAtChunk(chunkIdx));
+    }
     rebuildVoxelXray(chunk, [bx, by, bz]);
   }
 
@@ -989,6 +1000,8 @@ async function loadReplay(entry) {
     mobMeshes.clear();
 
     lastRenderedChunkIdx = -1;
+    worldMeshBuilt = false;
+    lastDeltaSig = '';
     activeThoughtIndex = -1;
     playhead = 0;
     scrubber.max = String(Math.max(0, flatTicks.length - 1));
@@ -1145,8 +1158,9 @@ function animate(now) {
   const dt = Math.min(0.1, (now - lastAnimTime) / 1000);
   lastAnimTime = now;
 
-  // Drift clouds gently
-  cloudGroup.position.x = ((cloudGroup.position.x + dt * 0.45 + 40) % 80) - 40;
+  // Drift clouds gently around the bot's current area
+  const cloudDrift = ((now * 0.00045) % 80) - 40;
+  cloudGroup.position.set(botMesh.position.x + cloudDrift, botMesh.position.y, botMesh.position.z);
 
   if (isPlaying && flatTicks.length > 1) {
     playhead += dt * 20.0 * playbackSpeed;

@@ -128,7 +128,7 @@
       "size_kb": 5.0
     },
     {
-      "id": "survival_01",
+      "id": "survival_02",
       "category": "survival",
       "outcome": "survival",
       "mode": "survival",
@@ -142,8 +142,8 @@
       "total_blocks_placed": 0,
       "duration_ticks": 512,
       "thoughts_count": 5,
-      "file": "replays/survival_01.json.gz",
-      "size_kb": 67.9
+      "file": "replays/survival_02.json.gz",
+      "size_kb": 87.6
     },
     {
       "id": "survival_03",
@@ -152,34 +152,34 @@
       "mode": "survival",
       "arena_type": "open_world_survival",
       "title": "Forest Survival",
-      "summary": "Autonomous exploration & mining (26s) \u00b7 0 blocks mined",
+      "summary": "Autonomous exploration & mining (26s) \u00b7 2 blocks mined",
       "passed": false,
       "total_reward": -0.32,
       "total_damage": 0.0,
-      "total_blocks_mined": 0,
+      "total_blocks_mined": 2,
       "total_blocks_placed": 0,
       "duration_ticks": 512,
-      "thoughts_count": 2,
+      "thoughts_count": 5,
       "file": "replays/survival_03.json.gz",
-      "size_kb": 55.7
+      "size_kb": 75.1
     },
     {
-      "id": "survival_02",
+      "id": "survival_01",
       "category": "survival",
       "outcome": "survival",
       "mode": "survival",
       "arena_type": "open_world_survival",
-      "title": "Ocean Survival",
-      "summary": "Autonomous exploration & mining (26s) \u00b7 4 blocks mined",
+      "title": "Ocean & Plains Survival",
+      "summary": "Autonomous exploration & mining (26s) \u00b7 7 blocks mined",
       "passed": false,
-      "total_reward": -0.32,
+      "total_reward": 0.68,
       "total_damage": 0.0,
-      "total_blocks_mined": 4,
+      "total_blocks_mined": 7,
       "total_blocks_placed": 0,
       "duration_ticks": 512,
       "thoughts_count": 9,
-      "file": "replays/survival_02.json.gz",
-      "size_kb": 148.7
+      "file": "replays/survival_01.json.gz",
+      "size_kb": 273.9
     }
   ]
 }
