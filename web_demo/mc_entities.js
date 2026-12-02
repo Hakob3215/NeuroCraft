@@ -70,23 +70,104 @@ function makeMcBox(w, h, d, u, v, texW, texH, mat, inflate = 0) {
   return new THREE.Mesh(geo, mat);
 }
 
+const extrudedItemCache = new Map();
+
+/**
+ * Builds a real 1-pixel-thick 3D extruded Minecraft item mesh from a 16x16 item PNG
+ * (or a miniature 3D block cube for held blocks), positioned & angled cleanly in the
+ * character's right hand (+Z forward).
+ */
 function makeHeldItemSprite(itemName) {
   const clean = (itemName || '').replace(/^minecraft:/, '');
+  const isBlock = clean.includes('cobblestone') || clean.includes('stone') || clean.includes('planks')
+    || clean.includes('log') || clean.includes('dirt') || clean.includes('sand')
+    || clean.includes('crafting_table') || clean.includes('furnace');
+
+  if (isBlock) {
+    const cube = new THREE.Mesh(
+      new THREE.BoxGeometry(0.36, 0.36, 0.36),
+      new THREE.MeshLambertMaterial({ map: loadNearestTexture(`block/${clean}.png`) })
+    );
+    cube.position.set(0, -10.5 * PX, 3.5 * PX);
+    cube.rotation.set(0.35, 0.65, 0.2);
+    return cube;
+  }
+
   let rel = 'item/iron_sword.png';
   if (clean.includes('bow')) rel = 'item/bow.png';
-  else if (clean.includes('sword')) rel = `item/${clean}.png`;
-  else if (clean.includes('pickaxe') || clean.includes('axe') || clean.includes('shovel')) rel = `item/${clean}.png`;
-  else if (clean.includes('cobblestone') || clean.includes('stone') || clean.includes('planks') || clean.includes('log')) rel = `block/${clean}.png`;
+  else if (clean.includes('sword') || clean.includes('pickaxe') || clean.includes('axe') || clean.includes('shovel')) {
+    rel = `item/${clean}.png`;
+  }
 
-  const mat = new THREE.MeshBasicMaterial({
-    map: loadNearestTexture(rel, 0xdbeafe),
-    alphaTest: 0.4,
-    side: THREE.DoubleSide,
-  });
-  const mesh = new THREE.Mesh(new THREE.PlaneGeometry(0.68, 0.68), mat);
-  mesh.position.set(0, -0.52, 0.28);
-  mesh.rotation.set(Math.PI * 0.2, Math.PI * 0.5, 0);
-  return mesh;
+  const holder = new THREE.Group();
+  // Position right in the bottom of the right hand, pointing forward (+Z)
+  holder.position.set(0, -10 * PX, 2.5 * PX);
+  // In Minecraft item PNGs, handle is bottom-left (0,0) and tip is top-right (1,1).
+  // Rotating Y by -PI/2 maps +X -> +Z (forward); Z tilt aims the 45° diagonal blade forward & slightly up.
+  holder.rotation.set(0, -Math.PI / 2, -0.22);
+
+  if (extrudedItemCache.has(rel)) {
+    holder.add(extrudedItemCache.get(rel).clone());
+    return holder;
+  }
+
+  // Fallback plane while PNG loads, then swap to true 3D 1-pixel-thick extruded voxel item
+  const fallbackPlane = new THREE.Mesh(
+    new THREE.PlaneGeometry(0.72, 0.72),
+    new THREE.MeshBasicMaterial({ map: loadNearestTexture(rel), alphaTest: 0.4, side: THREE.DoubleSide })
+  );
+  fallbackPlane.position.set(0.24, 0.24, 0);
+  holder.add(fallbackPlane);
+
+  const img = new Image();
+  img.crossOrigin = 'anonymous';
+  img.onload = () => {
+    const w = img.width || 16;
+    const h = img.height || 16;
+    const c = document.createElement('canvas');
+    c.width = w; c.height = h;
+    const ctx = c.getContext('2d');
+    ctx.drawImage(img, 0, 0);
+    const data = ctx.getImageData(0, 0, w, h).data;
+
+    const pxSize = 0.72 / w;
+    const depth = pxSize; // 1 pixel thick, just like Minecraft!
+    const opaque = [];
+    for (let y = 0; y < h; y++) {
+      for (let x = 0; x < w; x++) {
+        const idx = (y * w + x) * 4;
+        if (data[idx + 3] > 128) {
+          opaque.push([x, y, data[idx], data[idx + 1], data[idx + 2]]);
+        }
+      }
+    }
+    if (!opaque.length) return;
+
+    const boxGeo = new THREE.BoxGeometry(pxSize, pxSize, depth);
+    const mat = new THREE.MeshLambertMaterial({ color: 0xffffff });
+    const inst = new THREE.InstancedMesh(boxGeo, mat, opaque.length);
+    const dummy = new THREE.Object3D();
+    const col = new THREE.Color();
+    // Anchor handle (bottom-left around pixel (3, h-4)) near origin (0,0,0)
+    const ox = 3.0;
+    const oy = h - 3.5;
+    for (let i = 0; i < opaque.length; i++) {
+      const [x, y, r, g, b] = opaque[i];
+      dummy.position.set((x - ox) * pxSize, (oy - y) * pxSize, 0);
+      dummy.updateMatrix();
+      inst.setMatrixAt(i, dummy.matrix);
+      col.setRGB(r / 255, g / 255, b / 255, THREE.SRGBColorSpace);
+      inst.setColorAt(i, col);
+    }
+    inst.instanceMatrix.needsUpdate = true;
+    if (inst.instanceColor) inst.instanceColor.needsUpdate = true;
+
+    extrudedItemCache.set(rel, inst);
+    holder.remove(fallbackPlane);
+    holder.add(inst.clone());
+  };
+  img.src = `${MC_ASSETS_BASE}/${rel}`;
+  return holder;
 }
 
 /**
