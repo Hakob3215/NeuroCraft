@@ -253,6 +253,9 @@ class FabricLockstepEnv:
         resp = self._rpc({"cmd": "TOOL_SURVIVAL", "bot_id": bot_id, "tool_name": tool_name, "target_item": target_item})
         return str(resp.get("result", ""))
 
+    def snapshot_world(self, slot_id: int, radius: int = 22, y_min: int = -8, y_max: int = 18) -> Dict[str, Any]:
+        return self._rpc({"cmd": "SNAPSHOT", "slot_id": slot_id, "radius": radius, "y_min": y_min, "y_max": y_max})
+
     def close(self) -> None:
         try:
             if self.wfile is not None and self.sock is not None:
@@ -648,7 +651,8 @@ def train_lockstep_bulk(
         recorder = ReplayRecorder(Path(record_replays), mode="gym")
         for i, o in enumerate(obs):
             atype = o["arena_type"]
-            recorder.start_episode(i, o, prompt=ARENA_PROMPTS.get(atype, atype), tool_name=o.get("tool_name", ARENA_TOOLS.get(atype, "engage_combat")))
+            snap = env.snapshot_world(i, radius=18, y_min=-6, y_max=14)
+            recorder.start_episode(i, o, prompt=ARENA_PROMPTS.get(atype, atype), tool_name=o.get("tool_name", ARENA_TOOLS.get(atype, "engage_combat")), snapshot=snap)
     t_start = time.perf_counter()
 
     # Load cumulative chunk offset from lockstep_history.jsonl so curves are continuous across runs
@@ -810,7 +814,8 @@ def train_lockstep_bulk(
                         for rid in reset_ids:
                             o_r = obs[rid]
                             atype = o_r["arena_type"]
-                            recorder.start_episode(rid, o_r, prompt=ARENA_PROMPTS.get(atype, atype), tool_name=o_r.get("tool_name", ARENA_TOOLS.get(atype, "engage_combat")))
+                            snap = env.snapshot_world(rid, radius=18, y_min=-6, y_max=14)
+                            recorder.start_episode(rid, o_r, prompt=ARENA_PROMPTS.get(atype, atype), tool_name=o_r.get("tool_name", ARENA_TOOLS.get(atype, "engage_combat")), snapshot=snap)
 
                 chunks_collected += num_arenas
 
