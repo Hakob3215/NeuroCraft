@@ -227,8 +227,11 @@ class FabricLockstepEnv:
         resp = self._rpc({"cmd": "RESET", "arena_ids": arena_ids, "arena_types": arena_types})
         return resp["obs"]
 
-    def step_chunks(self, actions: List[List[List[float]]], ticks: int = CHUNK_SIZE) -> List[Dict[str, Any]]:
-        resp = self._rpc({"cmd": "STEP", "ticks": ticks, "actions": actions})
+    def step_chunks(self, actions: List[List[List[float]]], ticks: int = CHUNK_SIZE, record: bool = False) -> List[Dict[str, Any]]:
+        payload: Dict[str, Any] = {"cmd": "STEP", "ticks": ticks, "actions": actions}
+        if record:
+            payload["record"] = True
+        resp = self._rpc(payload)
         return resp["obs"]
 
     def init_survival(self, num_bots: int, macro_goals: List[str], stall_chunks: int = 4000) -> List[Dict[str, Any]]:
@@ -239,8 +242,11 @@ class FabricLockstepEnv:
         resp = self._rpc({"cmd": "RESET_SURVIVAL", "bot_ids": bot_ids, "macro_goals": macro_goals})
         return resp["obs"]
 
-    def step_survival(self, actions: List[List[List[float]]], ticks: int = CHUNK_SIZE) -> List[Dict[str, Any]]:
-        resp = self._rpc({"cmd": "STEP_SURVIVAL", "ticks": ticks, "actions": actions})
+    def step_survival(self, actions: List[List[List[float]]], ticks: int = CHUNK_SIZE, record: bool = False) -> List[Dict[str, Any]]:
+        payload: Dict[str, Any] = {"cmd": "STEP_SURVIVAL", "ticks": ticks, "actions": actions}
+        if record:
+            payload["record"] = True
+        resp = self._rpc(payload)
         return resp["obs"]
 
     def tool_survival(self, bot_id: int, tool_name: str, target_item: str = "") -> str:
@@ -585,6 +591,7 @@ def train_lockstep_bulk(
     port: int = 25600,
     max_minutes: Optional[float] = None,
     bench_only: bool = False,
+    record_replays: Optional[str] = None,
 ) -> Dict[str, Any]:
     device = "cuda:0" if torch.cuda.is_available() else "cpu"
     dtype = torch.bfloat16 if device.startswith("cuda") else torch.float32
@@ -635,6 +642,13 @@ def train_lockstep_bulk(
     rot_cursor = num_arenas
 
     obs = env.init_arenas(arena_types)
+    recorder = None
+    if record_replays:
+        from neural_lab.replay_recorder import ReplayRecorder
+        recorder = ReplayRecorder(Path(record_replays), mode="gym")
+        for i, o in enumerate(obs):
+            atype = o["arena_type"]
+            recorder.start_episode(i, o, prompt=ARENA_PROMPTS.get(atype, atype), tool_name=o.get("tool_name", ARENA_TOOLS.get(atype, "engage_combat")))
     t_start = time.perf_counter()
 
     # Load cumulative chunk offset from lockstep_history.jsonl so curves are continuous across runs
@@ -709,9 +723,35 @@ def train_lockstep_bulk(
                     for i in range(num_arenas)
                 ]
 
-                next_obs = env.step_chunks(actions_payload, ticks=CHUNK_SIZE)
+                next_obs = env.step_chunks(actions_payload, ticks=CHUNK_SIZE, record=(recorder is not None))
                 rewards = torch.tensor([float(o["reward"]) for o in next_obs], dtype=torch.float32, device=device)
                 dones = torch.tensor([1.0 if o["done"] else 0.0 for o in next_obs], dtype=torch.float32, device=device)
+
+                if recorder is not None:
+                    vals_cpu = old_val.detach().cpu().tolist()
+                    gates_cpu = _out["tool_gate_prob"].detach().cpu().tolist()
+                    top_tools_cpu = torch.argmax(_out["tool_logits"], dim=-1).detach().cpu().tolist()
+                    for i, o in enumerate(next_obs):
+                        t_idx = int(top_tools_cpu[i])
+                        t_name = CANONICAL_MOTOR_TOOLS[t_idx] if 0 <= t_idx < len(CANONICAL_MOTOR_TOOLS) else "none"
+                        recorder.record_step(
+                            slot_id=i,
+                            obs_after=o,
+                            actions_chunk=actions_payload[i],
+                            value_v=float(vals_cpu[i]),
+                            tool_gate_prob=float(gates_cpu[i]),
+                            top_tool=t_name,
+                        )
+                        dmg = float(o.get("damage_dealt", 0.0))
+                        bp = int(o.get("blocks_placed", 0))
+                        if dmg > 0.0:
+                            recorder.log_thought(i, "system1", ARENA_PROMPTS.get(o["arena_type"], ""), f"Landed hit for {dmg:.1f} damage (V={float(vals_cpu[i]):+.2f}, tool={t_name}).")
+                        if bp > 0:
+                            recorder.log_thought(i, "system1", ARENA_PROMPTS.get(o["arena_type"], ""), f"Placed {bp} block(s) across gap (V={float(vals_cpu[i]):+.2f}).")
+                        if o["done"]:
+                            verdict = "Episode PASSED — goal achieved!" if o["passed"] else "Episode ended (timeout/defeat)."
+                            recorder.log_thought(i, "system2", ARENA_PROMPTS.get(o["arena_type"], ""), verdict)
+                            recorder.finish_episode(i)
 
                 buf_lat.append(lat_t)
                 buf_prop.append(prop_t)
@@ -766,6 +806,11 @@ def train_lockstep_bulk(
                 obs = next_obs
                 if reset_ids:
                     obs = env.reset_arenas(reset_ids, reset_types)
+                    if recorder is not None:
+                        for rid in reset_ids:
+                            o_r = obs[rid]
+                            atype = o_r["arena_type"]
+                            recorder.start_episode(rid, o_r, prompt=ARENA_PROMPTS.get(atype, atype), tool_name=o_r.get("tool_name", ARENA_TOOLS.get(atype, "engage_combat")))
 
                 chunks_collected += num_arenas
 
@@ -849,6 +894,9 @@ def train_lockstep_bulk(
     finally:
         env.close()
 
+    if recorder is not None:
+        recorder.save_curated_playlist(max_per_category=4)
+
     total_time = max(1e-4, time.perf_counter() - t_start)
     if not bench_only:
         torch.save(model.state_dict(), ckpt_path)
@@ -909,6 +957,7 @@ if __name__ == "__main__":
     parser.add_argument("--lr", type=float, default=2e-5, help="Learning rate")
     parser.add_argument("--port", type=int, default=25600, help="Localhost lockstep RPC port")
     parser.add_argument("--bench-only", action="store_true", help="Benchmark throughput without saving weights or history")
+    parser.add_argument("--record-replays", type=str, default=None, help="Directory to export curated .json.gz replays (e.g. web_demo/replays)")
     args = parser.parse_args()
     train_lockstep_bulk(
         num_arenas=args.arenas,
@@ -921,4 +970,5 @@ if __name__ == "__main__":
         port=args.port,
         max_minutes=args.minutes,
         bench_only=args.bench_only,
+        record_replays=args.record_replays,
     )

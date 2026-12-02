@@ -29,6 +29,7 @@ sys.path.insert(0, str(ROOT_DIR))
 from neural_lab.action_head import (
     AIM_STD_MAX,
     AIM_STD_MIN,
+    CANONICAL_MOTOR_TOOLS,
     CHUNK_SIZE,
     LATENT_DIM,
     MOVE_STD_MAX,
@@ -379,7 +380,12 @@ class LiveSurvivalSLM:
                         tool_name = canon
                         tool_args = {"itemName": titem} if titem else {}
                         gui_call = (canon, titem)
-            meta = {"messages": msg_lists[i], "tool_name": tool_name, "tool_args": tool_args}
+            thought_txt = ""
+            if obj is not None:
+                thought_txt = str(obj.get("thought") or obj.get("subgoal") or "").strip()
+            if not thought_txt:
+                thought_txt = reply.strip().replace("\n", " ")[:180]
+            meta = {"messages": msg_lists[i], "tool_name": tool_name, "tool_args": tool_args, "thought": thought_txt}
             results.append((hs[i], gui_call, meta))
         return results
 
@@ -404,6 +410,8 @@ def train_lockstep_survival(
     port: int = 25601,
     max_minutes: Optional[float] = None,
     live_slm: bool = False,
+    bench_only: bool = False,
+    record_replays: Optional[str] = None,
 ) -> Dict[str, Any]:
     device = "cuda:0" if torch.cuda.is_available() else "cpu"
     dtype = torch.bfloat16 if device.startswith("cuda") else torch.float32
@@ -465,6 +473,12 @@ def train_lockstep_survival(
     bot_goals = [SURVIVAL_MACRO_GOALS[i % len(SURVIVAL_MACRO_GOALS)] for i in range(num_bots)]
     per_bot_latents = [latents_map[g] for g in bot_goals]
     obs = env.init_survival(num_bots=num_bots, macro_goals=bot_goals, stall_chunks=stall_chunks)
+    recorder = None
+    if record_replays:
+        from neural_lab.replay_recorder import ReplayRecorder
+        recorder = ReplayRecorder(Path(record_replays), mode="survival", max_chunks_per_episode=90)
+        for i, o in enumerate(obs):
+            recorder.start_episode(i, o, prompt=bot_goals[i], tool_name="gather_resource")
     t_start = time.perf_counter()
 
     chunks_collected = 0
@@ -530,21 +544,32 @@ def train_lockstep_survival(
                         per_bot_latents[bi] = h_new.to(device)
                         last_plan_meta[bi] = meta
                         active_plan_tools[bi] = meta.get("tool_name", "gather_resource")
+                        res = ""
                         if gui_call is not None:
                             res = env.tool_survival(bi, gui_call[0], gui_call[1])
                             last_tool_results[bi] = res
                             if res.startswith(("CRAFTED:", "SMELTED:", "EQUIPPED")):
                                 gui_ops_succeeded += 1
                                 gui_fired_mask[bi] = 1.0
-                                _append_verified_slm_trajectory(
-                                    meta["messages"],
-                                    gui_call[0],
-                                    meta.get("tool_args", {"itemName": gui_call[1]}),
-                                    bot_goals[bi],
-                                    reward_val=25.0 if res.startswith(("CRAFTED:", "SMELTED:")) else 15.0,
-                                    step_idx=gui_ops_succeeded,
-                                    target_tag=gui_call[1] or "gear",
-                                )
+                                if not bench_only:
+                                    _append_verified_slm_trajectory(
+                                        meta["messages"],
+                                        gui_call[0],
+                                        meta.get("tool_args", {"itemName": gui_call[1]}),
+                                        bot_goals[bi],
+                                        reward_val=25.0 if res.startswith(("CRAFTED:", "SMELTED:")) else 15.0,
+                                        step_idx=gui_ops_succeeded,
+                                        target_tag=gui_call[1] or "gear",
+                                    )
+                        if recorder is not None:
+                            recorder.log_thought(
+                                slot_id=bi,
+                                source="system2",
+                                subgoal=bot_goals[bi],
+                                thought=meta.get("thought") or f"Selected {meta.get('tool_name')}",
+                                tool_call={"name": meta.get("tool_name", "gather_resource"), "arguments": meta.get("tool_args", {})},
+                                result=res,
+                            )
 
                 lat_t, prop_t, vox_t, ent_t, tool_t = obs_list_to_tensors(
                     obs, latents_map, device, per_slot_latents=per_bot_latents
@@ -595,9 +620,32 @@ def train_lockstep_survival(
                     for i in range(num_bots)
                 ]
 
-                next_obs = env.step_survival(actions_payload, ticks=CHUNK_SIZE)
+                next_obs = env.step_survival(actions_payload, ticks=CHUNK_SIZE, record=(recorder is not None))
                 rewards = torch.tensor([float(o["reward"]) for o in next_obs], dtype=torch.float32, device=device)
                 dones = torch.tensor([1.0 if o["done"] else 0.0 for o in next_obs], dtype=torch.float32, device=device)
+
+                if recorder is not None:
+                    vals_cpu = old_val.detach().cpu().tolist()
+                    gates_cpu = _out["tool_gate_prob"].detach().cpu().tolist()
+                    top_tools_cpu = torch.argmax(_out["tool_logits"], dim=-1).detach().cpu().tolist()
+                    for i, o in enumerate(next_obs):
+                        t_idx = int(top_tools_cpu[i])
+                        t_name = CANONICAL_MOTOR_TOOLS[t_idx] if 0 <= t_idx < len(CANONICAL_MOTOR_TOOLS) else "none"
+                        pm = last_plan_meta[i]
+                        recorder.record_step(
+                            slot_id=i,
+                            obs_after=o,
+                            actions_chunk=actions_payload[i],
+                            value_v=float(vals_cpu[i]),
+                            tool_gate_prob=float(gates_cpu[i]),
+                            top_tool=t_name,
+                            thought=(pm.get("thought", "") if pm else ""),
+                            slm_tool_call=({"name": pm.get("tool_name", ""), "arguments": pm.get("tool_args", {})} if pm else None),
+                        )
+                        if int(o.get("blocks_mined", 0)) > 0:
+                            recorder.log_thought(i, "system1", bot_goals[i], f"Mined {int(o['blocks_mined'])} block(s) (V={float(vals_cpu[i]):+.2f}).")
+                        if o["done"]:
+                            recorder.finish_episode(i)
 
                 buf_lat.append(lat_t)
                 buf_prop.append(prop_t)
@@ -681,6 +729,9 @@ def train_lockstep_survival(
                 obs = next_obs
                 if reset_ids:
                     obs = env.reset_survival(reset_ids, reset_goals)
+                    if recorder is not None:
+                        for rid in reset_ids:
+                            recorder.start_episode(rid, obs[rid], prompt=bot_goals[rid], tool_name="gather_resource")
 
                 chunks_collected += num_bots
 
@@ -688,55 +739,58 @@ def train_lockstep_survival(
             rollout_cps = (steps_this_rollout * num_bots) / rollout_dt
             rollout_tps = rollout_cps * CHUNK_SIZE
 
-            if live_planner is not None:
-                live_planner.offload()
-            if kl_anchor_model is not None and device.startswith("cuda"):
-                kl_anchor_model.to(device=device, dtype=dtype)
+            if not bench_only:
+                if live_planner is not None:
+                    live_planner.offload()
+                if kl_anchor_model is not None and device.startswith("cuda"):
+                    kl_anchor_model.to(device=device, dtype=dtype)
 
-            ppo_stats = run_ppo_rollout_update(
-                model=model,
-                optimizer=optimizer,
-                buf_lat=buf_lat,
-                buf_prop=buf_prop,
-                buf_vox=buf_vox,
-                buf_ent=buf_ent,
-                buf_aim=buf_aim,
-                buf_move=buf_move,
-                buf_disc=buf_disc,
-                buf_ext=buf_ext,
-                buf_tool=buf_tool,
-                buf_old_logp=buf_old_logp,
-                buf_old_val=buf_old_val,
-                buf_rew=buf_rew,
-                buf_done=buf_done,
-                final_obs=obs,
-                latents_map=latents_map,
-                device=device,
-                dtype=dtype,
-                ppo_epochs=ppo_epochs,
-                batch_size=batch_size,
-                gold_tensors=gold_tensors,
-                gold_ratio=gold_ratio,
-                bench_only=False,
-                per_slot_latents=per_bot_latents,
-                gamma=gamma,
-                adv_std_floor=0.10,
-                kl_anchor_model=kl_anchor_model,
-                kl_anchor_weight=kl_anchor_weight,
-                buf_gate=buf_gate,
-            )
-            if kl_anchor_model is not None and device.startswith("cuda"):
-                kl_anchor_model.to("cpu")
-                torch.cuda.empty_cache()
-            if live_planner is not None:
-                live_planner.reload()
-            ppo_updates += 1
-            mean_rew = ppo_stats["mean_rew"]
-            last_ev = ppo_stats["explained_var"]
-            last_clip = ppo_stats["clip_frac"]
-            last_val_loss = ppo_stats["val_loss"]
-            last_gold_err = ppo_stats["gold_aim_err"]
-            last_onpol_err = ppo_stats["onpol_aim_err"]
+                ppo_stats = run_ppo_rollout_update(
+                    model=model,
+                    optimizer=optimizer,
+                    buf_lat=buf_lat,
+                    buf_prop=buf_prop,
+                    buf_vox=buf_vox,
+                    buf_ent=buf_ent,
+                    buf_aim=buf_aim,
+                    buf_move=buf_move,
+                    buf_disc=buf_disc,
+                    buf_ext=buf_ext,
+                    buf_tool=buf_tool,
+                    buf_old_logp=buf_old_logp,
+                    buf_old_val=buf_old_val,
+                    buf_rew=buf_rew,
+                    buf_done=buf_done,
+                    final_obs=obs,
+                    latents_map=latents_map,
+                    device=device,
+                    dtype=dtype,
+                    ppo_epochs=ppo_epochs,
+                    batch_size=batch_size,
+                    gold_tensors=gold_tensors,
+                    gold_ratio=gold_ratio,
+                    bench_only=False,
+                    per_slot_latents=per_bot_latents,
+                    gamma=gamma,
+                    adv_std_floor=0.10,
+                    kl_anchor_model=kl_anchor_model,
+                    kl_anchor_weight=kl_anchor_weight,
+                    buf_gate=buf_gate,
+                )
+                if kl_anchor_model is not None and device.startswith("cuda"):
+                    kl_anchor_model.to("cpu")
+                    torch.cuda.empty_cache()
+                if live_planner is not None:
+                    live_planner.reload()
+                ppo_updates += 1
+                mean_rew = ppo_stats["mean_rew"]
+                last_ev = ppo_stats["explained_var"]
+                last_clip = ppo_stats["clip_frac"]
+                last_val_loss = ppo_stats["val_loss"]
+                last_gold_err = ppo_stats["gold_aim_err"]
+                last_onpol_err = ppo_stats["onpol_aim_err"]
+            else:
+                mean_rew = float(torch.stack(buf_rew).mean().item()) if buf_rew else 0.0
 
             aim_s, move_s = model.get_action_stds()
             elapsed_now = max(1e-4, time.perf_counter() - t_start)
@@ -774,9 +828,14 @@ def train_lockstep_survival(
     finally:
         env.close()
 
+    if recorder is not None:
+        recorder.flush_active_as_completed()
+        recorder.save_curated_playlist(max_per_category=3)
+
     total_time = max(1e-4, time.perf_counter() - t_start)
-    torch.save(model.state_dict(), ckpt_path)
-    print(f"[Survival] Saved updated 211.4M ActionHead weights to {ckpt_path}")
+    if not bench_only:
+        torch.save(model.state_dict(), ckpt_path)
+        print(f"[Survival] Saved updated 211.4M ActionHead weights to {ckpt_path}")
 
     peak_vram = torch.cuda.max_memory_allocated() / (1024 * 1024) if torch.cuda.is_available() else 0.0
     metrics = {
@@ -827,6 +886,8 @@ if __name__ == "__main__":
     parser.add_argument("--stall-chunks", type=int, default=4000, help="Stall guard horizon in chunks")
     parser.add_argument("--port", type=int, default=25601, help="Lockstep survival RPC port")
     parser.add_argument("--live-slm", action="store_true", help="Enable periodic batched BF16 System 2 SLM planning & GUI tool execution")
+    parser.add_argument("--bench-only", action="store_true", help="Run evaluation/recording without PPO updates or overwriting weights")
+    parser.add_argument("--record-replays", type=str, default=None, help="Directory to export curated .json.gz replays (e.g. web_demo/replays)")
     args = parser.parse_args()
     train_lockstep_survival(
         num_bots=args.bots,
@@ -843,4 +904,6 @@ if __name__ == "__main__":
         port=args.port,
         max_minutes=args.minutes,
         live_slm=args.live_slm,
+        bench_only=args.bench_only,
+        record_replays=args.record_replays,
     )

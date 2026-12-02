@@ -1,8 +1,15 @@
 package com.neurocraft.lockstep;
 
 import com.google.gson.*;
+import net.minecraft.core.registries.BuiltInRegistries;
+import net.minecraft.resources.ResourceLocation;
 import net.minecraft.server.MinecraftServer;
 import net.minecraft.server.level.ServerLevel;
+import net.minecraft.world.entity.Entity;
+import net.minecraft.world.entity.LivingEntity;
+import net.minecraft.world.entity.monster.Creeper;
+import net.minecraft.world.item.ItemStack;
+import net.minecraft.world.phys.AABB;
 
 import java.io.*;
 import java.net.InetAddress;
@@ -11,6 +18,7 @@ import java.net.Socket;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Locale;
 
 /**
  * Synchronous localhost TCP JSON-lines RPC bridge between Python batched PPO trainer
@@ -33,6 +41,8 @@ public class LockstepBridge {
     private int ticksRemainingInChunk = 0;
     private int currentTickInChunk = 0;
     private double[][][] pendingActions; // [slot][tick][10 or 12]
+    private boolean recordFrames = false;
+    private List<List<JsonObject>> chunkTickFrames = null;
 
     private LockstepBridge() {}
 
@@ -122,6 +132,8 @@ public class LockstepBridge {
                     int n = actionsArr.size();
                     int ticks = req.has("ticks") ? req.get("ticks").getAsInt() : 8;
                     pendingActions = parsePendingActions(actionsArr, n, ticks, 10);
+                    recordFrames = req.has("record") && req.get("record").getAsBoolean();
+                    initChunkTickBuffers(n, ticks);
                     for (ArenaManager.ArenaSlot slot : arenaManager.getArenas()) {
                         slot.bot.resetChunkCounters();
                         slot.bot.captureTick0AimFrame();
@@ -157,6 +169,8 @@ public class LockstepBridge {
                     int n = actionsArr.size();
                     int ticks = req.has("ticks") ? req.get("ticks").getAsInt() : 8;
                     pendingActions = parsePendingActions(actionsArr, n, ticks, 12);
+                    recordFrames = req.has("record") && req.get("record").getAsBoolean();
+                    initChunkTickBuffers(n, ticks);
                     for (SurvivalManager.SurvivalSlot slot : survivalManager.getSlots()) {
                         slot.bot.resetChunkCounters();
                         slot.bot.captureTick0AimFrame();
@@ -239,8 +253,100 @@ public class LockstepBridge {
 
     public void onPostTick(MinecraftServer server) {
         if (!stepPending || ticksRemainingInChunk <= 0) return;
+        if (recordFrames && chunkTickFrames != null && pendingActions != null) {
+            int t = currentTickInChunk;
+            ServerLevel level = server.overworld();
+            if (survivalMode) {
+                List<SurvivalManager.SurvivalSlot> slots = survivalManager.getSlots();
+                for (int i = 0; i < Math.min(slots.size(), chunkTickFrames.size()); i++) {
+                    SurvivalManager.SurvivalSlot slot = slots.get(i);
+                    double[] a = (i < pendingActions.length && t < pendingActions[i].length) ? pendingActions[i][t] : null;
+                    chunkTickFrames.get(i).add(captureTickFrame(level, slot.bot, a));
+                }
+            } else {
+                List<ArenaManager.ArenaSlot> arenas = arenaManager.getArenas();
+                for (int i = 0; i < Math.min(arenas.size(), chunkTickFrames.size()); i++) {
+                    ArenaManager.ArenaSlot slot = arenas.get(i);
+                    double[] a = (i < pendingActions.length && t < pendingActions[i].length) ? pendingActions[i][t] : null;
+                    chunkTickFrames.get(i).add(captureTickFrame(level, slot.bot, a));
+                }
+            }
+        }
         currentTickInChunk++;
         ticksRemainingInChunk--;
+    }
+
+    private void initChunkTickBuffers(int n, int ticks) {
+        if (!recordFrames) {
+            chunkTickFrames = null;
+            return;
+        }
+        chunkTickFrames = new ArrayList<>(n);
+        for (int i = 0; i < n; i++) {
+            chunkTickFrames.add(new ArrayList<>(ticks));
+        }
+    }
+
+    private static double r3(double v) { return Math.round(v * 1000.0) / 1000.0; }
+    private static double r2(double v) { return Math.round(v * 100.0) / 100.0; }
+    private static double r1(double v) { return Math.round(v * 10.0) / 10.0; }
+
+    private static JsonObject captureTickFrame(ServerLevel level, LockstepBotActor bot, double[] action) {
+        JsonObject f = new JsonObject();
+        int flags = 0;
+        if (bot.isCrouching() || (action != null && action.length > 6 && action[6] >= 0.5)) flags |= 1;
+        if (bot.isSprinting() || (action != null && action.length > 5 && action[5] >= 0.5)) flags |= 2;
+        if (action != null && action.length > 7 && action[7] >= 0.5) flags |= 4;
+        if (action != null && action.length > 8 && action[8] >= 0.5) flags |= 8;
+        if (action != null && action.length > 10 && action[10] >= 0.5) flags |= 16;
+        if (bot.onGround()) flags |= 32;
+        if (bot.isUsingItem()) flags |= 64;
+
+        ItemStack heldStack = bot.getMainHandItem();
+        ResourceLocation heldKey = BuiltInRegistries.ITEM.getKey(heldStack.getItem());
+        String held = (heldStack.isEmpty() || heldKey == null) ? "" : heldKey.getPath().toLowerCase(Locale.ROOT);
+
+        JsonArray b = new JsonArray(9);
+        b.add(r3(bot.getX()));
+        b.add(r3(bot.getY()));
+        b.add(r3(bot.getZ()));
+        b.add(r2(bot.getYRot()));
+        b.add(r2(bot.getXRot()));
+        b.add(r1(bot.getHealth()));
+        b.add(bot.getFoodData().getFoodLevel());
+        b.add(flags);
+        b.add(held);
+        f.add("b", b);
+
+        AABB box = bot.getBoundingBox().inflate(22.0, 12.0, 22.0);
+        List<Entity> nearby = level.getEntities(bot, box, e -> e.isAlive() && e != bot);
+        nearby.sort((a, c) -> Double.compare(a.distanceToSqr(bot), c.distanceToSqr(bot)));
+        JsonArray ents = new JsonArray();
+        int cap = Math.min(16, nearby.size());
+        for (int i = 0; i < cap; i++) {
+            Entity e = nearby.get(i);
+            ResourceLocation ek = BuiltInRegistries.ENTITY_TYPE.getKey(e.getType());
+            String etype = ek != null ? ek.getPath().toLowerCase(Locale.ROOT) : "entity";
+            double hp = 0.0, maxHp = 0.0;
+            if (e instanceof LivingEntity le) {
+                hp = le.getHealth();
+                maxHp = le.getMaxHealth();
+            }
+            double fuse = (e instanceof Creeper cr) ? cr.getSwelling(0.0f) : 0.0;
+            JsonArray row = new JsonArray(9);
+            row.add(e.getId());
+            row.add(etype);
+            row.add(r3(e.getX()));
+            row.add(r3(e.getY()));
+            row.add(r3(e.getZ()));
+            row.add(r2(e.getYRot()));
+            row.add(r1(hp));
+            row.add(r1(maxHp));
+            row.add(r2(fuse));
+            ents.add(row);
+        }
+        f.add("e", ents);
+        return f;
     }
 
     private void sendObsOnlyResponse(MinecraftServer server, String status) throws IOException {
@@ -270,6 +376,12 @@ public class LockstepBridge {
     }
 
     private static void appendSensoryFields(JsonObject o, ServerLevel level, LockstepBotActor bot, net.minecraft.world.phys.Vec3 goalPos) {
+        JsonArray posArr = new JsonArray(3);
+        posArr.add(r3(bot.getX()));
+        posArr.add(r3(bot.getY()));
+        posArr.add(r3(bot.getZ()));
+        o.add("bot_pos", posArr);
+
         float[] proprio = StateEncoder.extractProprioception(level, bot, goalPos);
         JsonArray pArr = new JsonArray(24);
         for (float fv : proprio) pArr.add(fv);
@@ -292,7 +404,9 @@ public class LockstepBridge {
 
     private JsonArray encodeAllArenas(ServerLevel level, boolean evaluateReward) {
         JsonArray arr = new JsonArray();
-        for (ArenaManager.ArenaSlot slot : arenaManager.getArenas()) {
+        List<ArenaManager.ArenaSlot> slots = arenaManager.getArenas();
+        for (int i = 0; i < slots.size(); i++) {
+            ArenaManager.ArenaSlot slot = slots.get(i);
             double reward = evaluateReward ? arenaManager.evaluateChunkAndUpdateDone(slot) : 0.0;
             JsonObject o = new JsonObject();
             o.addProperty("arena_id", slot.id);
@@ -304,14 +418,25 @@ public class LockstepBridge {
             o.addProperty("damage_dealt", slot.bot.chunkDamageDealt);
             o.addProperty("blocks_placed", slot.bot.chunkBlocksPlaced);
             appendSensoryFields(o, level, slot.bot, slot.goalPos);
+            if (evaluateReward && recordFrames && chunkTickFrames != null && i < chunkTickFrames.size()) {
+                JsonArray tf = new JsonArray();
+                for (JsonObject fr : chunkTickFrames.get(i)) tf.add(fr);
+                o.add("tick_frames", tf);
+            }
             arr.add(o);
+        }
+        if (evaluateReward) {
+            chunkTickFrames = null;
+            recordFrames = false;
         }
         return arr;
     }
 
     private JsonArray encodeAllSurvival(ServerLevel level, boolean evaluateReward) {
         JsonArray arr = new JsonArray();
-        for (SurvivalManager.SurvivalSlot slot : survivalManager.getSlots()) {
+        List<SurvivalManager.SurvivalSlot> slots = survivalManager.getSlots();
+        for (int i = 0; i < slots.size(); i++) {
+            SurvivalManager.SurvivalSlot slot = slots.get(i);
             double reward = evaluateReward ? survivalManager.evaluateChunkAndUpdateDone(slot) : 0.0;
             JsonObject o = new JsonObject();
             o.addProperty("bot_id", slot.id);
@@ -325,7 +450,16 @@ public class LockstepBridge {
             o.addProperty("blocks_mined", slot.bot.chunkBlocksMined);
             o.add("survival", survivalManager.encodeSurvivalSummary(slot));
             appendSensoryFields(o, level, slot.bot, null);
+            if (evaluateReward && recordFrames && chunkTickFrames != null && i < chunkTickFrames.size()) {
+                JsonArray tf = new JsonArray();
+                for (JsonObject fr : chunkTickFrames.get(i)) tf.add(fr);
+                o.add("tick_frames", tf);
+            }
             arr.add(o);
+        }
+        if (evaluateReward) {
+            chunkTickFrames = null;
+            recordFrames = false;
         }
         return arr;
     }
