@@ -474,9 +474,19 @@ function createBotMesh() {
   return g;
 }
 
-function createMobMesh(type) {
+function createMobMesh(type, arenaType = '') {
   const g = new THREE.Group();
 
+  if (type.includes('experience_orb')) {
+    const orb = new THREE.Mesh(
+      new THREE.BoxGeometry(0.22, 0.22, 0.22),
+      new THREE.MeshBasicMaterial({ color: 0xa3e635, transparent: true, opacity: 0.9 })
+    );
+    orb.position.y = 0.25;
+    g.add(orb);
+    g.userData = { isOrb: true };
+    return g;
+  }
   if (type.includes('arrow')) {
     const arr = new THREE.Mesh(
       new THREE.BoxGeometry(0.07, 0.07, 0.62),
@@ -494,6 +504,36 @@ function createMobMesh(type) {
     it.position.y = 0.28;
     g.add(it);
     g.userData = { isItem: true };
+    return g;
+  }
+  if (type.includes('cod') || type.includes('salmon') || type.includes('fish')) {
+    const fish = new THREE.Mesh(
+      new THREE.BoxGeometry(0.22, 0.24, 0.56),
+      new THREE.MeshLambertMaterial({ color: type.includes('salmon') ? 0xc2544a : 0xb59b78 })
+    );
+    fish.position.y = 0.2;
+    g.add(fish);
+    g.userData = { isPassive: true };
+    return g;
+  }
+  if (type.includes('squid')) {
+    const body = new THREE.Mesh(
+      new THREE.BoxGeometry(0.56, 0.7, 0.56),
+      new THREE.MeshLambertMaterial({ color: 0x2a4066 })
+    );
+    body.position.y = 0.55;
+    g.add(body);
+    g.userData = { isPassive: true };
+    return g;
+  }
+  if (type.includes('dolphin')) {
+    const body = new THREE.Mesh(
+      new THREE.BoxGeometry(0.52, 0.44, 1.35),
+      new THREE.MeshLambertMaterial({ color: 0x9db4c8 })
+    );
+    body.position.y = 0.35;
+    g.add(body);
+    g.userData = { isPassive: true };
     return g;
   }
 
@@ -542,7 +582,7 @@ function createMobMesh(type) {
     return g;
   }
 
-  if (type.includes('zombie')) {
+  if (type.includes('zombie') && arenaType !== 'pvp_duel_melee') {
     const shirtMat = new THREE.MeshLambertMaterial({ color: 0x0e939a });
     const pantsMat = new THREE.MeshLambertMaterial({ color: 0x3b338a });
     const greenMat = new THREE.MeshLambertMaterial({ color: 0x4f8342 });
@@ -556,13 +596,29 @@ function createMobMesh(type) {
     return g;
   }
 
-  // PvP opponent / default humanoid
-  const armorMat = new THREE.MeshLambertMaterial({ color: 0xb91c1c });
-  const legs = new THREE.Mesh(new THREE.BoxGeometry(0.5, 0.72, 0.24), new THREE.MeshLambertMaterial({ color: 0x475569 })); legs.position.y = 0.36;
-  const torso = new THREE.Mesh(new THREE.BoxGeometry(0.54, 0.68, 0.28), armorMat); torso.position.y = 1.06;
-  const head = new THREE.Mesh(new THREE.BoxGeometry(0.46, 0.46, 0.46), makeHeadMaterials(FACE_TEXTURES.pvp, 0x7f1d1d)); head.position.y = 1.62;
-  g.add(legs, torso, head);
-  g.userData = { bodyMat: armorMat };
+  if (arenaType === 'pvp_duel_melee' || type.includes('player') || type.includes('vindicator') || type.includes('pillager')) {
+    // Armored 1v1 PvP sparring opponent (iron armor + iron sword)
+    const ironMat = new THREE.MeshLambertMaterial({ color: 0xcbd5e1 });
+    const trimMat = new THREE.MeshLambertMaterial({ color: 0xb91c1c });
+    const legs = new THREE.Mesh(new THREE.BoxGeometry(0.52, 0.72, 0.26), ironMat); legs.position.y = 0.36;
+    const torso = new THREE.Mesh(new THREE.BoxGeometry(0.56, 0.68, 0.3), ironMat); torso.position.y = 1.06;
+    const cape = new THREE.Mesh(new THREE.BoxGeometry(0.46, 0.62, 0.06), trimMat); cape.position.set(0, 1.04, -0.18);
+    const head = new THREE.Mesh(new THREE.BoxGeometry(0.46, 0.46, 0.46), makeHeadMaterials(FACE_TEXTURES.pvp, 0x94a3b8)); head.position.y = 1.62;
+    const sword = new THREE.Mesh(new THREE.BoxGeometry(0.07, 0.09, 0.76), new THREE.MeshLambertMaterial({ color: 0xe2e8f0 }));
+    sword.position.set(0.38, 1.02, 0.38);
+    g.add(legs, torso, cape, head, sword);
+    g.userData = { bodyMat: ironMat };
+    return g;
+  }
+
+  // Generic neutral entity fallback (small translucent marker)
+  const neutral = new THREE.Mesh(
+    new THREE.BoxGeometry(0.45, 0.45, 0.45),
+    new THREE.MeshLambertMaterial({ color: 0x94a3b8 })
+  );
+  neutral.position.y = 0.25;
+  g.add(neutral);
+  g.userData = { bodyMat: neutral.material };
   return g;
 }
 
@@ -881,7 +937,7 @@ function applyFrame(tFloat) {
     seenIds.add(id);
     let m = mobMeshes.get(id);
     if (!m) {
-      m = createMobMesh(String(e0[1]));
+      m = createMobMesh(String(e0[1]), currentReplay.arena_type || '');
       mobMeshes.set(id, m);
       entityGroup.add(m);
     }
