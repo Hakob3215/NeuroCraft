@@ -52,6 +52,7 @@ public class ArenaManager {
         public double episodeDamageDealt = 0.0;
         public double episodeDamageTaken = 0.0;
         public int episodeKills = 0;
+        public int initialMobCount = 0;
         public boolean done = false;
         public boolean passed = false;
 
@@ -181,6 +182,7 @@ public class ArenaManager {
         s.episodeDamageDealt = 0.0;
         s.episodeDamageTaken = 0.0;
         s.episodeKills = 0;
+        s.initialMobCount = 0;
 
         int ox = s.originX;
         int oy = s.originY;
@@ -227,10 +229,15 @@ public class ArenaManager {
     }
 
     private void buildArenaWalls(int ox, int oy, int oz) {
-        fill(ox - 10, oy, oz - 10, ox + 10, oy + 3, oz - 10, Blocks.STONE_BRICKS);
-        fill(ox - 10, oy, oz + 10, ox + 10, oy + 3, oz + 10, Blocks.STONE_BRICKS);
-        fill(ox - 10, oy, oz - 10, ox - 10, oy + 3, oz + 10, Blocks.STONE_BRICKS);
-        fill(ox + 10, oy, oz - 10, ox + 10, oy + 3, oz + 10, Blocks.STONE_BRICKS);
+        fill(ox - 10, oy, oz - 10, ox + 10, oy + 4, oz - 10, Blocks.STONE_BRICKS);
+        fill(ox - 10, oy, oz + 10, ox + 10, oy + 4, oz + 10, Blocks.STONE_BRICKS);
+        fill(ox - 10, oy, oz - 10, ox - 10, oy + 4, oz + 10, Blocks.STONE_BRICKS);
+        fill(ox + 10, oy, oz - 10, ox + 10, oy + 4, oz + 10, Blocks.STONE_BRICKS);
+        // 1-block inward lip at oy+4 stops spiders from climbing out while keeping sky/camera open
+        fill(ox - 9, oy + 4, oz - 9, ox + 9, oy + 4, oz - 9, Blocks.STONE_BRICKS);
+        fill(ox - 9, oy + 4, oz + 9, ox + 9, oy + 4, oz + 9, Blocks.STONE_BRICKS);
+        fill(ox - 9, oy + 4, oz - 9, ox - 9, oy + 4, oz + 9, Blocks.STONE_BRICKS);
+        fill(ox + 9, oy + 4, oz - 9, ox + 9, oy + 4, oz + 9, Blocks.STONE_BRICKS);
     }
 
     private void setupZombieArena(ArenaSlot s) {
@@ -247,6 +254,7 @@ public class ArenaManager {
 
         int count = s.difficulty >= 3 ? 2 : 1;
         double totalHp = 0.0;
+        int spawned = 0;
         for (int i = 0; i < count; i++) {
             Zombie z = EntityType.ZOMBIE.create(level);
             if (z != null) {
@@ -258,9 +266,11 @@ public class ArenaManager {
                 z.setTarget(s.bot);
                 level.addFreshEntity(z);
                 totalHp += z.getHealth();
+                spawned++;
             }
         }
         s.totalMobHpStart = totalHp;
+        s.initialMobCount = spawned;
     }
 
     private void setupSkeletonArena(ArenaSlot s) {
@@ -277,6 +287,7 @@ public class ArenaManager {
 
         int count = s.difficulty >= 3 ? 2 : 1;
         double totalHp = 0.0;
+        int spawned = 0;
         for (int i = 0; i < count; i++) {
             Skeleton sk = EntityType.SKELETON.create(level);
             if (sk != null) {
@@ -289,9 +300,11 @@ public class ArenaManager {
                 sk.setTarget(s.bot);
                 level.addFreshEntity(sk);
                 totalHp += sk.getHealth();
+                spawned++;
             }
         }
         s.totalMobHpStart = totalHp;
+        s.initialMobCount = spawned;
     }
 
     private void setupCreeperArena(ArenaSlot s) {
@@ -307,6 +320,7 @@ public class ArenaManager {
 
         int count = s.difficulty >= 3 ? 2 : 1;
         double totalHp = 0.0;
+        int spawned = 0;
         for (int i = 0; i < count; i++) {
             Creeper c = EntityType.CREEPER.create(level);
             if (c != null) {
@@ -317,9 +331,11 @@ public class ArenaManager {
                 c.setTarget(s.bot);
                 level.addFreshEntity(c);
                 totalHp += c.getHealth();
+                spawned++;
             }
         }
         s.totalMobHpStart = totalHp;
+        s.initialMobCount = spawned;
     }
 
     private void setupSpiderArena(ArenaSlot s) {
@@ -335,6 +351,7 @@ public class ArenaManager {
 
         int count = s.difficulty == 0 ? 1 : (s.difficulty == 1 ? 2 : (s.difficulty == 2 ? 3 : 4));
         double totalHp = 0;
+        int spawned = 0;
         for (int i = 0; i < count; i++) {
             Spider sp = EntityType.SPIDER.create(level);
             if (sp != null) {
@@ -346,9 +363,11 @@ public class ArenaManager {
                 sp.setTarget(s.bot);
                 level.addFreshEntity(sp);
                 totalHp += sp.getHealth();
+                spawned++;
             }
         }
         s.totalMobHpStart = totalHp;
+        s.initialMobCount = spawned;
     }
 
     private void setupPvpArena(ArenaSlot s) {
@@ -378,6 +397,7 @@ public class ArenaManager {
             opp.setTarget(s.bot);
             level.addFreshEntity(opp);
             s.totalMobHpStart = opp.getHealth();
+            s.initialMobCount = 1;
         }
     }
 
@@ -515,7 +535,7 @@ public class ArenaManager {
                 s.done = true;
                 // Require real bot kills & damage (scales cleanly with curriculum difficulty)
                 double minDmg = Math.max(4.0, s.totalMobHpStart * 0.5);
-                boolean genuineWin = s.episodeKills > 0 && s.episodeDamageDealt >= minDmg;
+                boolean genuineWin = s.initialMobCount > 0 && s.episodeKills >= s.initialMobCount && s.episodeDamageDealt >= minDmg;
                 s.passed = genuineWin;
                 return genuineWin ? (reward + 4.0) : (reward - 1.5);
             }
