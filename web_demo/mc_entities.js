@@ -44,13 +44,30 @@ export async function initEntityRegistry() {
   return prismarineEntities;
 }
 
-function loadNearestTexture(relPath) {
+function loadNearestTexture(relPath, onImageReady = null) {
   const cleanPath = (TEXTURE_ALIASES[relPath] || relPath).replace(/^\/+/, '');
   const fullRel = cleanPath.endsWith('.png') ? cleanPath : `${cleanPath}.png`;
   const withPrefix = fullRel.startsWith('textures/') ? fullRel : `textures/${fullRel}`;
-  if (entityTexCache.has(withPrefix)) return entityTexCache.get(withPrefix);
 
-  const tex = texLoader.load(`${MC_ASSETS_BASE}/${withPrefix}`);
+  let tex = entityTexCache.get(withPrefix);
+  if (tex) {
+    if (onImageReady && tex.image && tex.image.width > 0) {
+      onImageReady(tex.image.width, tex.image.height);
+    } else if (onImageReady) {
+      tex.userData.waiters = tex.userData.waiters || [];
+      tex.userData.waiters.push(onImageReady);
+    }
+    return tex;
+  }
+
+  tex = texLoader.load(`${MC_ASSETS_BASE}/${withPrefix}`, (loadedTex) => {
+    const iw = loadedTex.image?.width || 64;
+    const ih = loadedTex.image?.height || 64;
+    const waiters = loadedTex.userData.waiters || [];
+    loadedTex.userData.waiters = [];
+    for (const fn of waiters) fn(iw, ih);
+  });
+  tex.userData = { waiters: onImageReady ? [onImageReady] : [] };
   tex.magFilter = THREE.NearestFilter;
   tex.minFilter = THREE.NearestFilter;
   tex.generateMipmaps = false;
@@ -116,10 +133,30 @@ function buildFromPrismarineDef(def, textureOverride = null, { extraArmor = fals
   if (!geom || !Array.isArray(geom.bones)) return null;
 
   const texW = geom.texturewidth || 64;
-  const texH = geom.textureheight || 32;
+  const texH = geom.textureheight || 64;
   const rawTex = textureOverride || def.textures?.default || 'textures/entity/zombie/zombie';
+  const createdGeos = [];
+  let uvFixed = false;
+  const rescaleUvs = (actualW, actualH) => {
+    if (uvFixed || !createdGeos.length) return;
+    uvFixed = true;
+    if (actualW !== texW || actualH !== texH) {
+      const sx = texW / actualW;
+      const sy = texH / actualH;
+      for (const geo of createdGeos) {
+        const uv = geo.attributes.uv;
+        for (let i = 0; i < uv.count; i++) {
+          const u = uv.getX(i) * sx;
+          const v = 1.0 - (1.0 - uv.getY(i)) * sy;
+          uv.setXY(i, u, v);
+        }
+        uv.needsUpdate = true;
+      }
+    }
+  };
+  const tex = loadNearestTexture(rawTex, rescaleUvs);
   const mat = new THREE.MeshLambertMaterial({
-    map: loadNearestTexture(rawTex),
+    map: tex,
     alphaTest: 0.1,
     transparent: true,
     side: THREE.DoubleSide,
@@ -176,6 +213,7 @@ function buildFromPrismarineDef(def, textureOverride = null, { extraArmor = fals
       const inflate = c.inflate || 0;
       const mirror = c.mirror !== undefined ? Boolean(c.mirror) : Boolean(b.mirror);
       const mesh = makeMcBox(sx, sy, sz, u, v, texW, texH, mat, inflate, mirror);
+      createdGeos.push(mesh.geometry);
 
       // Center of cube relative to bone pivot
       const cx = (ox + sx * 0.5) * PX - px;
@@ -184,6 +222,11 @@ function buildFromPrismarineDef(def, textureOverride = null, { extraArmor = fals
       mesh.position.set(cx, cy, cz);
       g.add(mesh);
     }
+  }
+
+  // If the texture was already cached before Pass 2 populated createdGeos, apply UV rescale now!
+  if (tex.image && tex.image.width > 0) {
+    rescaleUvs(tex.image.width, tex.image.height);
   }
 
   // Optional Iron Armor overlay (for PvP Duel armored opponent)
@@ -244,8 +287,14 @@ function makeHeldItemMesh(itemName, inBedrockFlippedFrame = false) {
   const holder = new THREE.Group();
   // In Bedrock-flipped frame (rotated PI on Y), forward is -Z!
   const zSign = inBedrockFlippedFrame ? -1 : 1;
-  holder.position.set(0, -10 * PX, zSign * 2.5 * PX);
-  holder.rotation.set(0, inBedrockFlippedFrame ? Math.PI / 2 : -Math.PI / 2, -0.22);
+  if (clean.includes('bow')) {
+    // Bow held upright in front of hand, curved wooden limbs facing forward (-Z in Bedrock frame)
+    holder.position.set(0, -9 * PX, zSign * 4 * PX);
+    holder.rotation.set(0, inBedrockFlippedFrame ? -Math.PI / 2 : Math.PI / 2, 0.78);
+  } else {
+    holder.position.set(0, -10 * PX, zSign * 2.5 * PX);
+    holder.rotation.set(0, inBedrockFlippedFrame ? Math.PI / 2 : -Math.PI / 2, -0.22);
+  }
 
   if (!clean || clean === 'empty') return holder;
 
@@ -403,6 +452,18 @@ export function createAuthenticMobMesh(type, arenaType = '') {
         mesh.userData.isCreeper = true;
       }
       if (cleanType === 'spider' || cleanType === 'cave_spider') {
+        // Apply Mojang SpiderModel.setupAnim() leg rest angles (legs are flat in base JSON!)
+        const yFans = [-0.785, 0.785, -0.392, 0.392, 0.392, -0.392, 0.785, -0.785];
+        for (let i = 0; i < 8; i++) {
+          const leg = mesh.userData.bones[`leg${i}`];
+          if (!leg) continue;
+          const isLeft = (i % 2 === 1); // leg0,2,4,6 are -X; leg1,3,5,7 are +X
+          leg.rotation.order = 'YXZ';
+          leg.rotation.z = isLeft ? -0.58 : 0.58;
+          leg.rotation.y = yFans[i];
+          leg.userData.baseRotY = leg.rotation.y;
+          leg.userData.baseRotZ = leg.rotation.z;
+        }
         // Add glowing red spider_eyes.png overlay to head bone
         const headBone = mesh.userData.bones.head;
         if (headBone) {
