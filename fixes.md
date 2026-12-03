@@ -1,0 +1,30 @@
+# NeuroCraft v3 Train-Audit-Fix Log (`2026-12-03`)
+
+This log records every systemic defect, architectural fix, and verification run performed during Testing Mode before launching the bulk training run until `07:30 AM`.
+
+---
+
+## Baseline State
+- Branch: `feat/v3-three-brain-refactor` (head `c159dea`)
+- Workspace reset cleanly to v3 Loop 0 (`reset_agent.bat --no-pause`), old v2 checkpoints/results archived in `archive_v2_final/`.
+- Hardware envelope: RTX 5060 Laptop GPU (`<= 6,144 MiB` VRAM ceiling).
+
+---
+
+## Probe 1A Audit & Fixes (Lockstep BC + Gym + Survival + Transfer)
+1. **Offline BC Teacher `proprio20` & `target_rel_pos` Decoding Bug (`neural_lab/pretrain_motor_bc.py`)**
+   - **Symptom:** Offline BC recorder completed 13/13 episodes with `episodes_passed: 0` even at `difficulty=0`.
+   - **Root Cause:** `_teacher_policy_step` decoded yaw/pitch using `atan2(proprio20[2], proprio20[3])` and read `onGround` from `proprio20[6]` and `target_rel_pos` with `* 32.0`/`* 48.0` scales. In `StateEncoder.java` (`v3`), `proprio20[3]` is `mfYaw / PI`, `proprio20[4]` is `mfPitch / (PI/2)`, `proprio20[8]` is `onGround`, `target_rel_pos` uses `(16, 8, 16, 32)`, and `entities` uses `(32, 16, 32, 32)`.
+   - **Fix:** Updated `_teacher_policy_step` in `neural_lab/pretrain_motor_bc.py` to decode `cur_yrot = 180.0 - prop[3] * 180.0`, `cur_xrot = -prop[4] * 90.0`, `on_ground = prop[8] > 0.5`, and exact `StateEncoder.java` scales.
+2. **BPTT PPO Clip Fraction (`neural_lab/train_lockstep_motor.py`)**
+   - **Symptom:** `clip_frac` reached `0.3177` at `lr=3e-4` during 1-tick BPTT PPO updates.
+   - **Fix:** Reduced default `lr` from `3e-4` to `1.5e-4` for smoother policy ratio updates.
+
+## Probe 1B Audit & Fixes (`server.jar` Iteration #1)
+- **Telemetry:** Daemon booted at `2,049.9 MiB` VRAM (`Qwen/Qwen2.5-3B-Instruct` 4-bit NF4 + `RecurrentMotorPolicy`), 3 sharded workers + 3 DQN opponents + `NeuroAgent_Surv` completed 84/84 tasks in 24.3m (`20/84 = 23.8%` pass rate, `33.6/100` mean score, `2/12 = 16.7%` held-out), zero daemon or server gameplay errors.
+3. **Stage-2 QLoRA Gate Non-JSON Stdout (`minebench/slm_trainer.py`, `minebench/train_loop.ts`)**
+   - **Symptom:** `train_loop.ts` logged `SLM note: Unexpected token 'S', "[SLM Traine"... is not valid JSON` when `slm_trainer.py` exited early at the `< 500` Stage-2 trajectory gate.
+   - **Fix:** Emitted `print(json.dumps(res))` on the final line of `slm_trainer.py` for `skipped_stage2_gate` / `skipped`, and updated `train_loop.ts` to parse it cleanly without marking `slmUpdated = true`.
+4. **Checkpoint Log Label Mismatch (`minebench/train_loop.ts`)**
+   - **Symptom:** Console summary printed `motor_policy_v3_latest.pt` / `motor_policy_v3_best.pt` instead of the canonical v3 filenames `motor_policy_latest.pt` / `motor_policy_best.pt`.
+   - **Fix:** Updated log labels in `minebench/train_loop.ts` to match `motor_policy_latest.pt` and `motor_policy_best.pt`.

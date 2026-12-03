@@ -389,14 +389,18 @@ def train_slm_qlora(
             f"[SLM Trainer] Stage-2 offline gate active: {total_avail} < min_trajectories={min_trajectories} "
             "(Brain 3 stays frozen in Stage 1; pass --force to override)."
         )
-        return {
+        res = {
             "status": "skipped_stage2_gate",
             "available": total_avail,
             "min_trajectories": int(min_trajectories),
         }
+        print(json.dumps(res))
+        return res
     if not trajectories and not dpo_pairs:
         print("[SLM Trainer] WARNING: No verified trajectories or DPO pairs found to train on. Skipping.")
-        return {"status": "skipped", "reason": "no_trajectories"}
+        res = {"status": "skipped", "reason": "no_trajectories"}
+        print(json.dumps(res))
+        return res
 
     print("=" * 74)
     print("  NEUROCRAFT SYSTEM 2 SLM HYBRID DPO+NLL QLoRA TRAINER ('MINECRAFT SAVANT')")

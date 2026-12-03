@@ -70,10 +70,9 @@ def _teacher_policy_step(
     """
     arena_type = str(obs.get("arena_type", "combat_zombie_skirmish"))
     prop = obs.get("proprio20") or [0.0] * 20
-    mf_yaw_rad = math.atan2(float(prop[2]), float(prop[3]))
-    mf_pitch_rad = math.atan2(float(prop[4]), float(prop[5]))
-    cur_yrot = 180.0 - math.degrees(mf_yaw_rad)
-    cur_xrot = -math.degrees(mf_pitch_rad)
+    # StateEncoder: prop[3] = mfYaw / PI, prop[4] = mfPitch / (PI/2), prop[8] = onGround, prop[12] = attackReady
+    cur_yrot = 180.0 - float(prop[3]) * 180.0
+    cur_xrot = -float(prop[4]) * 90.0
 
     goal = obs.get("goal_spec") or {}
     rel = goal.get("target_rel_pos") or [0.0, 0.0, 0.0, 0.0, 0.0]
@@ -92,10 +91,10 @@ def _teacher_policy_step(
     hotbar_slot = -1
 
     dx, dy, dz, dist_norm, valid = (
-        float(rel[0]) * 32.0,
-        float(rel[1]) * 32.0,
-        float(rel[2]) * 32.0,
-        float(rel[3]) * 48.0,
+        float(rel[0]) * 16.0,
+        float(rel[1]) * 8.0,
+        float(rel[2]) * 16.0,
+        float(rel[3]) * 32.0,
         float(rel[4]),
     )
     desired_yrot = cur_yrot
@@ -116,16 +115,16 @@ def _teacher_policy_step(
         desired_xrot = 10.0
         move_z = 1.0
         sprint = True
-        on_ground = float(prop[6]) > 0.5
+        on_ground = float(prop[8]) > 0.5
         jump = on_ground and (tick_idx % 7 in (2, 3))
     else:
         # Combat / PvP: orient toward nearest entity (ents[0]) and time 1.9+ attacks
         if len(ents) > 0 and float(ents[0][3]) > 0.0:
             ex, ey, ez, edist = (
                 float(ents[0][0]) * 32.0,
-                float(ents[0][1]) * 32.0,
+                float(ents[0][1]) * 16.0,
                 float(ents[0][2]) * 32.0,
-                float(ents[0][3]) * 48.0,
+                float(ents[0][3]) * 32.0,
             )
             desired_yrot = math.degrees(math.atan2(-ex, ez))
             horiz = max(0.2, math.hypot(ex, ez))

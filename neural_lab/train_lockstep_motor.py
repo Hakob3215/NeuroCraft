@@ -663,7 +663,7 @@ def train_lockstep_motor(
     seq_len: int = 16,
     ppo_epochs: int = 3,
     minibatch_envs: int = 4,
-    lr: float = 3e-4,
+    lr: float = 1.5e-4,
     init_difficulty: int = 0,
     port: int = 25600,
     max_minutes: Optional[float] = None,
@@ -1070,7 +1070,7 @@ if __name__ == "__main__":
     parser.add_argument("--seq-len", type=int, default=16)
     parser.add_argument("--ppo-epochs", type=int, default=3)
     parser.add_argument("--minibatch-envs", type=int, default=4)
-    parser.add_argument("--lr", type=float, default=3e-4)
+    parser.add_argument("--lr", type=float, default=1.5e-4)
     parser.add_argument("--init-difficulty", type=int, default=0)
     parser.add_argument("--minutes", type=float, default=None)
     parser.add_argument("--port", type=int, default=25600)

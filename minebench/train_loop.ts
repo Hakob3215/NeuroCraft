@@ -2877,14 +2877,24 @@ export async function runContinuousTrainingLoop(): Promise<void> {
               } catch {}
 
               const slmOut = await runPythonScriptAsync(venvPython, slmArgs, 480000);
-              slmUpdated = true;
-              const slmMetricsPath = path.resolve(resultsDir, 'slm_training_metrics.json');
-              if (fs.existsSync(slmMetricsPath)) {
-                const parsedSlm = JSON.parse(fs.readFileSync(slmMetricsPath, 'utf-8'));
-                slmLossDelta = `SLM LoRA: ${parsedSlm.initialLoss} -> ${parsedSlm.finalLoss} (${parsedSlm.samplesTrained} trajs in ${parsedSlm.trainingDurationSeconds}s)`;
+              const lastJsonLine = slmOut.trim().split('\n').pop() || '{}';
+              let parsedOut: any = {};
+              try {
+                parsedOut = JSON.parse(lastJsonLine);
+              } catch {}
+
+              if (parsedOut.status === 'skipped_stage2_gate' || parsedOut.status === 'skipped') {
+                slmUpdated = false;
+                slmLossDelta = `Brain 3 frozen (Stage-2 gate: ${parsedOut.available ?? 0}/${parsedOut.min_trajectories ?? 500} trajs)`;
               } else {
-                const parsedSlm = JSON.parse(slmOut.trim().split('\n').pop() || '{}');
-                slmLossDelta = `SLM LoRA: ${parsedSlm.initialLoss} -> ${parsedSlm.finalLoss} (${parsedSlm.samplesTrained} trajs in ${parsedSlm.trainingDurationSeconds}s)`;
+                slmUpdated = true;
+                const slmMetricsPath = path.resolve(resultsDir, 'slm_training_metrics.json');
+                if (fs.existsSync(slmMetricsPath)) {
+                  const parsedSlm = JSON.parse(fs.readFileSync(slmMetricsPath, 'utf-8'));
+                  slmLossDelta = `SLM LoRA: ${parsedSlm.initialLoss} -> ${parsedSlm.finalLoss} (${parsedSlm.samplesTrained} trajs in ${parsedSlm.trainingDurationSeconds}s)`;
+                } else {
+                  slmLossDelta = `SLM LoRA: ${parsedOut.initialLoss} -> ${parsedOut.finalLoss} (${parsedOut.samplesTrained} trajs in ${parsedOut.trainingDurationSeconds}s)`;
+                }
               }
             } catch (err: any) {
               slmLossDelta = `SLM note: ${err.message}`;
@@ -3142,10 +3152,10 @@ export async function runContinuousTrainingLoop(): Promise<void> {
       if (rlLossDelta) console.log(`  System 1 (PPO Reflex): ${rlLossDelta}`);
       if (actLossDelta) console.log(`  System 1 (211.4M ACT): ${actLossDelta}`);
       if (slmLossDelta) console.log(`  System 2 (SLM LoRA):   ${slmLossDelta}`);
-      const savedSlmLabel = slmUpdated ? ', & slm_minecraft_savant_latest/' : ' (SLM adapter unchanged)';
-      console.log(`  Weights Updated: motor_policy_v3_latest.pt${savedSlmLabel}`);
+      const savedSlmLabel = slmUpdated ? ', & slm_minecraft_savant_latest/' : ' (Brain 3 frozen Stage 1)';
+      console.log(`  Weights Updated: motor_policy_latest.pt${savedSlmLabel}`);
       if (isNewBest) {
-        console.log(`  ⭐ NEW HIGH SCORE! Best checkpoint: neural_lab/checkpoints/motor_policy_v3_best.pt`);
+        console.log(`  ⭐ NEW HIGH SCORE! Best checkpoint: neural_lab/checkpoints/motor_policy_best.pt`);
       }
       console.log(`  (Press Ctrl+C anytime to safely pause and save)`);
       console.log(`----------------------------------------------------------------------\n`);
