@@ -13,6 +13,10 @@ neural_lab/.venv/
 # Build Outputs
 dist/
 minebench/dist/
+web_demo/dist/
+web_demo/public/textures/
+web_demo/public/blocksStates/
+web_demo/public/worker.js
 *.tsbuildinfo
 
 # Model Weights, Checkpoints & Large Binaries

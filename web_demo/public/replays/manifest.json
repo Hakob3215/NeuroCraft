@@ -1,0 +1,19 @@
+{
+  "version": "1.20.4",
+  "replays": [
+    {
+      "title": "Forest Outpost · Gathering & Crafting",
+      "file": "forest_outpost.mcpr",
+      "sidecar": "forest_outpost.telemetry.json.gz"
+    },
+    {
+      "title": "Combat Arena · Skeleton & Creeper Kite",
+      "file": "combat_arena.mcpr",
+      "sidecar": "combat_arena.telemetry.json.gz"
+    },
+    {
+      "title": "Parkour Islands · Plain .mcpr (No Sidecar)",
+      "file": "standalone_parkour.mcpr"
+    }
+  ]
+}
