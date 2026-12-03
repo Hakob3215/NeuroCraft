@@ -402,6 +402,8 @@ const mobMeshes = new Map();
 let manifestData = null;
 let currentReplay = null;
 let flatTicks = [];
+let botHurtTicks = [];    // 10-tick vanilla Minecraft hurt flash countdown per tick
+let mobHurtMap = new Map(); // entityId -> Uint8Array(flatTicks.length)
 let lastRenderedChunkIdx = -1;
 let playhead = 0.0;
 let isPlaying = true;
@@ -682,6 +684,12 @@ function applyFrame(tFloat) {
 
   botMesh.position.set(bx, by, bz);
   botMesh.rotation.y = (-yawDeg * Math.PI) / 180;
+  const botHurt = (botHurtTicks[i0] || 0) > 0;
+  botMesh.rotation.z = botHurt ? 0.14 : 0;
+  if (botMesh.userData.bodyMat) {
+    botMesh.userData.bodyMat.emissive.setHex(botHurt ? 0xdc2626 : 0x000000);
+    botMesh.userData.bodyMat.emissiveIntensity = botHurt ? 0.65 : 0.0;
+  }
   animateEntityBones(botMesh, clamped, speedSq > 0.0005, { attacking, pitchDeg, sneaking });
   updateBotHeldItem(botMesh, held);
   botMesh.visible = camMode !== 'pov';
@@ -706,13 +714,26 @@ function applyFrame(tFloat) {
     m.rotation.y = (-e0[5] * Math.PI) / 180;
     const mSpdSq = (e1[2] - e0[2]) ** 2 + (e1[4] - e0[4]) ** 2;
     animateEntityBones(m, clamped + id * 1.7, mSpdSq > 0.0003);
-    if (m.userData.isCreeper) {
-      const fuse = Number(e0[8] || 0);
-      const s = 1.0 + fuse * 0.25;
-      m.scale.set(s, s, s);
-      const flash = fuse > 0.15 && Math.floor(clamped * 2) % 2 === 0;
-      m.userData.bodyMat.emissive.setHex(flash ? 0xffffff : 0x000000);
-      m.userData.bodyMat.emissiveIntensity = flash ? 0.85 : 0.0;
+
+    // Vanilla Minecraft 10-tick (0.5s) red damage flash + slight hit tilt
+    const hurtArr = mobHurtMap.get(id);
+    const isMobHurt = hurtArr ? hurtArr[i0] > 0 : false;
+    m.rotation.z = isMobHurt ? 0.16 : 0;
+    if (m.userData.bodyMat && m.userData.bodyMat.emissive) {
+      if (isMobHurt) {
+        m.userData.bodyMat.emissive.setHex(0xdc2626);
+        m.userData.bodyMat.emissiveIntensity = 0.68;
+      } else if (m.userData.isCreeper) {
+        const fuse = Number(e0[8] || 0);
+        const s = 1.0 + fuse * 0.25;
+        m.scale.set(s, s, s);
+        const flash = fuse > 0.15 && Math.floor(clamped * 2) % 2 === 0;
+        m.userData.bodyMat.emissive.setHex(flash ? 0xffffff : 0x000000);
+        m.userData.bodyMat.emissiveIntensity = flash ? 0.85 : 0.0;
+      } else {
+        m.userData.bodyMat.emissive.setHex(0x000000);
+        m.userData.bodyMat.emissiveIntensity = 0.0;
+      }
     }
   }
   for (const [id, m] of mobMeshes.entries()) {
@@ -814,6 +835,35 @@ async function loadReplay(entry) {
       const tks = ch.ticks || [];
       for (let lt = 0; lt < tks.length; lt++) {
         flatTicks.push({ chunkIdx: ci, localTick: lt, b: tks[lt].b, e: tks[lt].e || [] });
+      }
+    }
+
+    // Precompute vanilla 10-tick (0.5s) hurtTime red flash timelines from per-tick HP drops
+    const totalT = flatTicks.length;
+    botHurtTicks = new Uint8Array(totalT);
+    mobHurtMap = new Map();
+    let prevBotHp = totalT > 0 ? Number(flatTicks[0].b[5]) : 20;
+    const prevMobHp = new Map();
+    for (let ti = 0; ti < totalT; ti++) {
+      const curBotHp = Number(flatTicks[ti].b[5]);
+      if (curBotHp < prevBotHp - 0.05) {
+        for (let k = 0; k < 10 && ti + k < totalT; k++) botHurtTicks[ti + k] = 10 - k;
+      }
+      prevBotHp = curBotHp;
+
+      for (const e of flatTicks[ti].e || []) {
+        const id = e[0];
+        const hp = Number(e[6] || 0);
+        const prev = prevMobHp.get(id);
+        if (prev !== undefined && hp < prev - 0.05) {
+          let arr = mobHurtMap.get(id);
+          if (!arr) {
+            arr = new Uint8Array(totalT);
+            mobHurtMap.set(id, arr);
+          }
+          for (let k = 0; k < 10 && ti + k < totalT; k++) arr[ti + k] = 10 - k;
+        }
+        prevMobHp.set(id, hp);
       }
     }
 
