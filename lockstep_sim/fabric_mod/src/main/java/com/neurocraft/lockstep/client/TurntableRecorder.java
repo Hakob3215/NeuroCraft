@@ -60,22 +60,15 @@ import java.util.zip.GZIPInputStream;
 
 /**
  * Automated Minecraft 1.20.4 client renderer that loads recorded Lockstep episodes
- * inside a flat singleplayer world and captures:
- *   1. A 2x2 4-angle 360-degree native 720p HD turntable orbit video (<id>_orbit.mp4, 2560x1440 = 4 x 1280x720)
- *   2. A crisp 1280x720 1st-person POV video (<id>_pov.mp4)
- *   3. A synced <id>.telemetry.json sidecar for the browser Neural Inspector HUD.
+ * inside a flat singleplayer world and captures 3 crisp 1920x1080 (Full HD) streams:
+ *   1. 3rd-Person Back (<id>_back.mp4): Minecraft F5-style behind-and-above follow camera
+ *   2. Front Isometric (<id>_front.mp4): Elevated front-isometric camera
+ *   3. 1st-Person Agent POV (<id>_pov.mp4): First-person eye-level view with held items
+ *   4. Synced <id>.telemetry.json sidecar for the browser Neural Inspector HUD.
  */
 public final class TurntableRecorder {
-    private static final int NUM_ANGLES = 4;
-    private static final int GRID_COLS = 2;
-    private static final int GRID_ROWS = 2;
-    private static final int TILE_W = 1920;
-    private static final int TILE_H = 1080;
-    private static final int ORBIT_W = TILE_W * GRID_COLS; // 3840
-    private static final int ORBIT_H = TILE_H * GRID_ROWS; // 2160
-    private static final int POV_W = 1920;
-    private static final int POV_H = 1080;
-    private static final float ANGLE_OFFSET_DEG = 45.0f;
+    private static final int FRAME_W = 1920;
+    private static final int FRAME_H = 1080;
     private static final double BASE_Y = 100.0;
 
     public static volatile double camX = 0.0;
@@ -289,14 +282,17 @@ public final class TurntableRecorder {
         private final Map<Integer, LivingActor> mobActors = new HashMap<>();
         private static int nextMobRenderId = -95000;
 
-        private Process orbitProc = null;
-        private OutputStream orbitIn = null;
+        private Process backProc = null;
+        private OutputStream backIn = null;
+        private Process frontProc = null;
+        private OutputStream frontIn = null;
         private Process povProc = null;
         private OutputStream povIn = null;
 
         private TextureTarget frameTarget = null;
-        private final byte[] orbitAtlasRgba = new byte[ORBIT_W * ORBIT_H * 4];
-        private final byte[] povRgba = new byte[POV_W * POV_H * 4];
+        private final byte[] frameRgba = new byte[FRAME_W * FRAME_H * 4];
+        private float smoothBackYaw = 0.0f;
+        private boolean hasSmoothYaw = false;
 
         EpisodeRunner(Minecraft mc, JsonObject epSpec, String ffmpegPath, Path outDir) {
             this.mc = mc;
@@ -465,31 +461,22 @@ public final class TurntableRecorder {
             botActor.setId(assignedBotId);
             cl.addEntity(botActor);
 
-            // 6. Create shared 1280x720 TextureTarget and spawn native-20fps high-quality ffmpeg encoders
-            frameTarget = new TextureTarget(TILE_W, TILE_H, true, Minecraft.ON_OSX);
+            // 6. Create shared 1920x1080 TextureTarget and spawn 3 native-20fps Full HD ffmpeg encoders
+            frameTarget = new TextureTarget(FRAME_W, FRAME_H, true, Minecraft.ON_OSX);
 
-            Path orbitPath = outDir.resolve(epId + "_orbit.mp4");
+            Path backPath = outDir.resolve(epId + "_back.mp4");
+            Path frontPath = outDir.resolve(epId + "_front.mp4");
             Path povPath = outDir.resolve(epId + "_pov.mp4");
 
-            orbitProc = new ProcessBuilder(
-                ffmpegPath, "-y",
-                "-f", "rawvideo", "-vcodec", "rawvideo",
-                "-pix_fmt", "rgba", "-s", ORBIT_W + "x" + ORBIT_H, "-r", "20", "-i", "-",
-                "-c:v", "libx264", "-preset", "medium", "-crf", "24", "-maxrate", "10M", "-bufsize", "20M", "-g", "40",
-                "-pix_fmt", "yuv420p", "-movflags", "+faststart",
-                orbitPath.toString()
-            ).redirectErrorStream(true).start();
-            orbitIn = new BufferedOutputStream(orbitProc.getOutputStream(), 1 << 20);
-            drainAsync(orbitProc);
+            backProc = spawnEncoder(ffmpegPath, backPath);
+            backIn = new BufferedOutputStream(backProc.getOutputStream(), 1 << 20);
+            drainAsync(backProc);
 
-            povProc = new ProcessBuilder(
-                ffmpegPath, "-y",
-                "-f", "rawvideo", "-vcodec", "rawvideo",
-                "-pix_fmt", "rgba", "-s", POV_W + "x" + POV_H, "-r", "20", "-i", "-",
-                "-c:v", "libx264", "-preset", "medium", "-crf", "23", "-maxrate", "4500k", "-bufsize", "9M", "-g", "40",
-                "-pix_fmt", "yuv420p", "-movflags", "+faststart",
-                povPath.toString()
-            ).redirectErrorStream(true).start();
+            frontProc = spawnEncoder(ffmpegPath, frontPath);
+            frontIn = new BufferedOutputStream(frontProc.getOutputStream(), 1 << 20);
+            drainAsync(frontProc);
+
+            povProc = spawnEncoder(ffmpegPath, povPath);
             povIn = new BufferedOutputStream(povProc.getOutputStream(), 1 << 20);
             drainAsync(povProc);
 
@@ -524,51 +511,79 @@ public final class TurntableRecorder {
             int origW = mc.getWindow().getWidth();
             int origH = mc.getWindow().getHeight();
             try {
-                // Resize gameRenderer & LevelRenderer post-chains (entityTarget, transparencyChain) to exact 1280x720
-                mc.getWindow().setWidth(TILE_W);
-                mc.getWindow().setHeight(TILE_H);
-                mc.gameRenderer.resize(TILE_W, TILE_H);
+                // Resize gameRenderer & LevelRenderer post-chains (entityTarget, transparencyChain) to exact 1920x1080
+                mc.getWindow().setWidth(FRAME_W);
+                mc.getWindow().setHeight(FRAME_H);
+                mc.gameRenderer.resize(FRAME_W, FRAME_H);
 
-                // 1. Render 4 diagonal isometric orbit angles (45, 135, 225, 315) into 2x2 grid
+                // Smoothly track bot yaw so 3rd-person back camera feels natural without melee spin whip
+                float rawYaw = botActor.getYRot();
+                if (!hasSmoothYaw) {
+                    smoothBackYaw = rawYaw;
+                    hasSmoothYaw = true;
+                } else {
+                    float diff = ((rawYaw - smoothBackYaw + 540.0f) % 360.0f) - 180.0f;
+                    smoothBackYaw += diff * 0.25f;
+                }
+
+                // 1. Render 3rd-Person Back (MC F5-style behind & above the agent)
                 hidingLocalPlayer = true;
                 botActor.setInvisible(false);
                 mc.options.setCameraType(CameraType.THIRD_PERSON_BACK);
                 mc.gameRenderer.setRenderHand(false);
                 mc.gameRenderer.setRenderBlockOutline(false);
 
-                double anchorX = "follow".equals(cameraMode)
-                    ? botActor.getX()
-                    : (stageCenterX * 0.7 + botActor.getX() * 0.3);
-                double anchorY = "follow".equals(cameraMode)
-                    ? (botActor.getY() + 1.1)
-                    : Math.max(BASE_Y + 1.2, botActor.getY() + 1.0);
-                double anchorZ = "follow".equals(cameraMode)
-                    ? botActor.getZ()
-                    : (stageCenterZ * 0.7 + botActor.getZ() * 0.3);
-                double radius = "follow".equals(cameraMode)
-                    ? (isSurvival ? 10.0 : 8.5)
-                    : Math.max(11.5, Math.min(16.5, stageRadius));
-                float pitchDeg = "follow".equals(cameraMode) ? 27.0f : 30.0f;
-                double pitchRad = Math.toRadians(pitchDeg);
+                double backDist = isSurvival ? 5.5 : 4.8;
+                float backPitch = 22.0f;
+                double backPitchRad = Math.toRadians(backPitch);
+                double backYawRad = Math.toRadians(smoothBackYaw);
+                double backHoriz = backDist * Math.cos(backPitchRad);
+                camX = botActor.getX() + Math.sin(backYawRad) * backHoriz;
+                camY = botActor.getY() + 1.5 + backDist * Math.sin(backPitchRad);
+                camZ = botActor.getZ() - Math.cos(backYawRad) * backHoriz;
+                camYaw = smoothBackYaw;
+                camPitch = backPitch;
 
-                for (int a = 0; a < NUM_ANGLES; a++) {
-                    float yawDeg = ANGLE_OFFSET_DEG + a * (360.0f / NUM_ANGLES);
-                    double yawRad = Math.toRadians(yawDeg);
-                    double horizDist = radius * Math.cos(pitchRad);
-                    camX = anchorX + Math.sin(yawRad) * horizDist;
-                    camY = anchorY + radius * Math.sin(pitchRad);
-                    camZ = anchorZ - Math.cos(yawRad) * horizDist;
-                    camYaw = yawDeg;
-                    camPitch = pitchDeg;
+                renderToTarget(frameTarget, FRAME_W, FRAME_H);
+                copyTargetToFlatBuffer(frameTarget, frameRgba, FRAME_W, FRAME_H);
+                backIn.write(frameRgba);
 
-                    renderToTarget(frameTarget, TILE_W, TILE_H);
-                    int col = a % GRID_COLS;
-                    int row = a / GRID_COLS;
-                    copyTargetToAtlasTile(frameTarget, col * TILE_W, row * TILE_H);
+                // 2. Render Front Isometric (elevated front-iso view)
+                double anchorX;
+                double anchorY;
+                double anchorZ;
+                double frontDist;
+                float frontPitch;
+                float frontYaw;
+                if ("follow".equals(cameraMode)) {
+                    anchorX = botActor.getX();
+                    anchorY = botActor.getY() + 1.1;
+                    anchorZ = botActor.getZ();
+                    frontDist = isSurvival ? 8.0 : 7.2;
+                    frontPitch = 26.0f;
+                    frontYaw = smoothBackYaw + 150.0f;
+                } else {
+                    anchorX = stageCenterX * 0.7 + botActor.getX() * 0.3;
+                    anchorY = Math.max(BASE_Y + 1.2, botActor.getY() + 1.0);
+                    anchorZ = stageCenterZ * 0.7 + botActor.getZ() * 0.3;
+                    frontDist = Math.max(11.5, Math.min(16.5, stageRadius));
+                    frontPitch = 30.0f;
+                    frontYaw = 135.0f;
                 }
-                orbitIn.write(orbitAtlasRgba);
+                double frontPitchRad = Math.toRadians(frontPitch);
+                double frontYawRad = Math.toRadians(frontYaw);
+                double frontHoriz = frontDist * Math.cos(frontPitchRad);
+                camX = anchorX + Math.sin(frontYawRad) * frontHoriz;
+                camY = anchorY + frontDist * Math.sin(frontPitchRad);
+                camZ = anchorZ - Math.cos(frontYawRad) * frontHoriz;
+                camYaw = frontYaw;
+                camPitch = frontPitch;
 
-                // 2. Render 1st-person POV (1280x720)
+                renderToTarget(frameTarget, FRAME_W, FRAME_H);
+                copyTargetToFlatBuffer(frameTarget, frameRgba, FRAME_W, FRAME_H);
+                frontIn.write(frameRgba);
+
+                // 3. Render 1st-person POV (1920x1080)
                 hidingLocalPlayer = false;
                 botActor.setInvisible(true);
                 mc.gameRenderer.setRenderHand(true);
@@ -587,9 +602,9 @@ public final class TurntableRecorder {
                 camYaw = botActor.getYRot();
                 camPitch = botActor.getXRot();
 
-                renderToTarget(frameTarget, POV_W, POV_H);
-                copyTargetToFlatBuffer(frameTarget, povRgba, POV_W, POV_H);
-                povIn.write(povRgba);
+                renderToTarget(frameTarget, FRAME_W, FRAME_H);
+                copyTargetToFlatBuffer(frameTarget, frameRgba, FRAME_W, FRAME_H);
+                povIn.write(frameRgba);
             } finally {
                 hidingLocalPlayer = false;
                 overrideTarget = null;
@@ -623,20 +638,15 @@ public final class TurntableRecorder {
             }
         }
 
-        private void copyTargetToAtlasTile(RenderTarget target, int dstX, int dstY) {
-            try (NativeImage img = net.minecraft.client.Screenshot.takeScreenshot(target)) {
-                for (int y = 0; y < TILE_H; y++) {
-                    int rowBase = ((dstY + y) * ORBIT_W + dstX) * 4;
-                    for (int x = 0; x < TILE_W; x++) {
-                        int abgr = img.getPixelRGBA(x, y);
-                        int off = rowBase + x * 4;
-                        orbitAtlasRgba[off] = (byte) (abgr & 0xFF);
-                        orbitAtlasRgba[off + 1] = (byte) ((abgr >> 8) & 0xFF);
-                        orbitAtlasRgba[off + 2] = (byte) ((abgr >> 16) & 0xFF);
-                        orbitAtlasRgba[off + 3] = (byte) 0xFF;
-                    }
-                }
-            }
+        private static Process spawnEncoder(String ffmpegPath, Path outPath) throws IOException {
+            return new ProcessBuilder(
+                ffmpegPath, "-y",
+                "-f", "rawvideo", "-vcodec", "rawvideo",
+                "-pix_fmt", "rgba", "-s", FRAME_W + "x" + FRAME_H, "-r", "20", "-i", "-",
+                "-c:v", "libx264", "-preset", "medium", "-crf", "19", "-maxrate", "8M", "-bufsize", "16M", "-g", "40",
+                "-pix_fmt", "yuv420p", "-movflags", "+faststart",
+                outPath.toString()
+            ).redirectErrorStream(true).start();
         }
 
         private void copyTargetToFlatBuffer(RenderTarget target, byte[] dst, int w, int h) {
@@ -849,9 +859,11 @@ public final class TurntableRecorder {
 
         void finish() throws Exception {
             cleanupWorldEntities();
-            if (orbitIn != null) { orbitIn.flush(); orbitIn.close(); }
+            if (backIn != null) { backIn.flush(); backIn.close(); }
+            if (frontIn != null) { frontIn.flush(); frontIn.close(); }
             if (povIn != null) { povIn.flush(); povIn.close(); }
-            if (orbitProc != null) orbitProc.waitFor();
+            if (backProc != null) backProc.waitFor();
+            if (frontProc != null) frontProc.waitFor();
             if (povProc != null) povProc.waitFor();
             if (frameTarget != null) frameTarget.destroyBuffers();
 
@@ -861,9 +873,11 @@ public final class TurntableRecorder {
 
         void abort() {
             cleanupWorldEntities();
-            try { if (orbitIn != null) orbitIn.close(); } catch (IOException ignored) {}
+            try { if (backIn != null) backIn.close(); } catch (IOException ignored) {}
+            try { if (frontIn != null) frontIn.close(); } catch (IOException ignored) {}
             try { if (povIn != null) povIn.close(); } catch (IOException ignored) {}
-            if (orbitProc != null) orbitProc.destroyForcibly();
+            if (backProc != null) backProc.destroyForcibly();
+            if (frontProc != null) frontProc.destroyForcibly();
             if (povProc != null) povProc.destroyForcibly();
             if (frameTarget != null) frameTarget.destroyBuffers();
         }

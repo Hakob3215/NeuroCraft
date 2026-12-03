@@ -1,7 +1,7 @@
 """
 Curates real NeuroCraft episodes across Passing (Wins), In-Between (Partial Progress),
-and Failing (Exploratory) tiers and renders 4-angle 2x2 native 720p HD turntable orbit +
-720p POV videos via the actual Mojang 1.20.4 Fabric client (`TurntableRecorder`).
+and Failing (Exploratory) tiers and renders 3 native 1080p Full HD streams
+(3rd-Person Back, Front Isometric, 1st-Person POV) via the Mojang 1.20.4 Fabric client.
 """
 
 import argparse
@@ -240,10 +240,15 @@ def main() -> int:
 
     manifest_items: List[Dict[str, Any]] = []
     for e in curated:
-        orbit_p = out_dir / f"{e['id']}_orbit.mp4"
+        back_p = out_dir / f"{e['id']}_back.mp4"
+        front_p = out_dir / f"{e['id']}_front.mp4"
         pov_p = out_dir / f"{e['id']}_pov.mp4"
         tel_p = out_dir / f"{e['id']}.telemetry.json"
-        if not orbit_p.exists() or orbit_p.stat().st_size < 1024 or not pov_p.exists() or pov_p.stat().st_size < 1024:
+        if (
+            not back_p.exists() or back_p.stat().st_size < 1024
+            or not front_p.exists() or front_p.stat().st_size < 1024
+            or not pov_p.exists() or pov_p.stat().st_size < 1024
+        ):
             print(f"[turntable] WARNING: Missing/empty output for {e['id']}; skipping from manifest.")
             continue
         rendered_duration_sec = e["duration_sec"]
@@ -273,14 +278,16 @@ def main() -> int:
             "blocksPlaced": e["blocks_placed"],
             "blocksMined": e["blocks_mined"],
             "summary": summary_text,
-            "orbitVideo": orbit_p.name,
+            "backVideo": back_p.name,
+            "frontVideo": front_p.name,
             "povVideo": pov_p.name,
             "telemetry": tel_p.name if tel_p.exists() else None,
         })
 
     manifest = {
         "version": "1.20.4",
-        "grid": {"cols": 2, "rows": 2, "angles": 4, "tileW": 1920, "tileH": 1080, "angleOffsetDeg": 45},
+        "resolution": {"width": 1920, "height": 1080},
+        "views": ["back", "front", "pov"],
         "counts": {
             "total": len(manifest_items),
             "pass": sum(1 for m in manifest_items if m["tier"] == "pass"),

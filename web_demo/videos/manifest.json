@@ -1,13 +1,14 @@
 {
   "version": "1.20.4",
-  "grid": {
-    "cols": 2,
-    "rows": 2,
-    "angles": 4,
-    "tileW": 1920,
-    "tileH": 1080,
-    "angleOffsetDeg": 45
+  "resolution": {
+    "width": 1920,
+    "height": 1080
   },
+  "views": [
+    "back",
+    "front",
+    "pov"
+  ],
   "counts": {
     "total": 9,
     "pass": 4,
@@ -28,7 +29,8 @@
       "blocksPlaced": 0,
       "blocksMined": 0,
       "summary": "Multi-target melee combat against spiders \u00b7 Cleared in 11.2s",
-      "orbitVideo": "pass_01_combat_spider_swarm_orbit.mp4",
+      "backVideo": "pass_01_combat_spider_swarm_back.mp4",
+      "frontVideo": "pass_01_combat_spider_swarm_front.mp4",
       "povVideo": "pass_01_combat_spider_swarm_pov.mp4",
       "telemetry": "pass_01_combat_spider_swarm.telemetry.json"
     },
@@ -45,7 +47,8 @@
       "blocksPlaced": 0,
       "blocksMined": 0,
       "summary": "1v1 sword & shield melee encounter \u00b7 Cleared in 3.2s",
-      "orbitVideo": "pass_02_combat_zombie_skirmish_orbit.mp4",
+      "backVideo": "pass_02_combat_zombie_skirmish_back.mp4",
+      "frontVideo": "pass_02_combat_zombie_skirmish_front.mp4",
       "povVideo": "pass_02_combat_zombie_skirmish_pov.mp4",
       "telemetry": "pass_02_combat_zombie_skirmish.telemetry.json"
     },
@@ -62,7 +65,8 @@
       "blocksPlaced": 0,
       "blocksMined": 0,
       "summary": "Armored 1v1 duel with strafing & shield timing \u00b7 Cleared in 5.2s",
-      "orbitVideo": "pass_03_pvp_duel_melee_orbit.mp4",
+      "backVideo": "pass_03_pvp_duel_melee_back.mp4",
+      "frontVideo": "pass_03_pvp_duel_melee_front.mp4",
       "povVideo": "pass_03_pvp_duel_melee_pov.mp4",
       "telemetry": "pass_03_pvp_duel_melee.telemetry.json"
     },
@@ -79,7 +83,8 @@
       "blocksPlaced": 0,
       "blocksMined": 0,
       "summary": "Sprint-jumping across suspended stone brick islands \u00b7 Cleared in 2.4s",
-      "orbitVideo": "pass_04_agility_sky_parkour_orbit.mp4",
+      "backVideo": "pass_04_agility_sky_parkour_back.mp4",
+      "frontVideo": "pass_04_agility_sky_parkour_front.mp4",
       "povVideo": "pass_04_agility_sky_parkour_pov.mp4",
       "telemetry": "pass_04_agility_sky_parkour.telemetry.json"
     },
@@ -96,7 +101,8 @@
       "blocksPlaced": 0,
       "blocksMined": 0,
       "summary": "1v1 sword & shield melee encounter \u00b7 14.0s live run",
-      "orbitVideo": "partial_01_combat_zombie_skirmish_orbit.mp4",
+      "backVideo": "partial_01_combat_zombie_skirmish_back.mp4",
+      "frontVideo": "partial_01_combat_zombie_skirmish_front.mp4",
       "povVideo": "partial_01_combat_zombie_skirmish_pov.mp4",
       "telemetry": "partial_01_combat_zombie_skirmish.telemetry.json"
     },
@@ -113,7 +119,8 @@
       "blocksPlaced": 0,
       "blocksMined": 0,
       "summary": "Autonomous exploration & mining (18s) \u00b7 0 blocks mined",
-      "orbitVideo": "partial_02_open_world_survival_orbit.mp4",
+      "backVideo": "partial_02_open_world_survival_back.mp4",
+      "frontVideo": "partial_02_open_world_survival_front.mp4",
       "povVideo": "partial_02_open_world_survival_pov.mp4",
       "telemetry": "partial_02_open_world_survival.telemetry.json"
     },
@@ -130,7 +137,8 @@
       "blocksPlaced": 0,
       "blocksMined": 0,
       "summary": "Closing distance while blocking incoming arrows \u00b7 16.0s live run",
-      "orbitVideo": "partial_03_combat_skeleton_duel_orbit.mp4",
+      "backVideo": "partial_03_combat_skeleton_duel_back.mp4",
+      "frontVideo": "partial_03_combat_skeleton_duel_front.mp4",
       "povVideo": "partial_03_combat_skeleton_duel_pov.mp4",
       "telemetry": "partial_03_combat_skeleton_duel.telemetry.json"
     },
@@ -147,7 +155,8 @@
       "blocksPlaced": 0,
       "blocksMined": 0,
       "summary": "Sneak-bridging across a chasm to the emerald platform \u00b7 1.2s live run",
-      "orbitVideo": "fail_01_agility_ravine_bridge_orbit.mp4",
+      "backVideo": "fail_01_agility_ravine_bridge_back.mp4",
+      "frontVideo": "fail_01_agility_ravine_bridge_front.mp4",
       "povVideo": "fail_01_agility_ravine_bridge_pov.mp4",
       "telemetry": "fail_01_agility_ravine_bridge.telemetry.json"
     },
@@ -164,7 +173,8 @@
       "blocksPlaced": 0,
       "blocksMined": 0,
       "summary": "Sprint-jumping across suspended stone brick islands \u00b7 1.2s live run",
-      "orbitVideo": "fail_02_agility_sky_parkour_orbit.mp4",
+      "backVideo": "fail_02_agility_sky_parkour_back.mp4",
+      "frontVideo": "fail_02_agility_sky_parkour_front.mp4",
       "povVideo": "fail_02_agility_sky_parkour_pov.mp4",
       "telemetry": "fail_02_agility_sky_parkour.telemetry.json"
     }

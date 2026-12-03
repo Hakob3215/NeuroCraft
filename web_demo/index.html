@@ -3,25 +3,19 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>NeuroCraft — Real Minecraft 1.20.4 360° Agent Showcase</title>
+  <title>NeuroCraft — Real Minecraft 1.20.4 Agent Showcase</title>
   <link rel="stylesheet" href="./styles.css" />
 </head>
 <body>
   <main class="stage">
-    <canvas id="stage-canvas" width="1920" height="1080" aria-label="Minecraft 1.20.4 Agent Turntable Viewport"></canvas>
-
-    <!-- Hidden hardware-decoded media elements -->
-    <video id="orbit-video" playsinline muted preload="auto" loop></video>
-    <video id="pov-video" playsinline muted preload="auto" loop></video>
+    <!-- Native hardware-accelerated 1080p streams -->
+    <video id="back-video" class="stage-video active" playsinline muted preload="auto" loop></video>
+    <video id="front-video" class="stage-video" playsinline muted preload="auto" loop></video>
+    <video id="pov-video" class="stage-video" playsinline muted preload="auto" loop></video>
 
     <!-- Centered loading / error status pill -->
     <div id="stage-status" class="stage-status" role="status" aria-live="polite">
-      Loading HD 1.20.4 capture...
-    </div>
-
-    <!-- Subtle drag hint on first visit -->
-    <div id="drag-hint" class="drag-hint" aria-hidden="true">
-      Drag left/right or press ← / → to switch camera angle
+      Loading 1080p 1.20.4 capture...
     </div>
   </main>
 
@@ -31,7 +25,7 @@
       <div class="brand">
         <span class="brand-dot" aria-hidden="true"></span>
         <span class="brand-title">NeuroCraft</span>
-        <span class="brand-sub">Real Minecraft 1.20.4 · 4-Angle 1080p HD</span>
+        <span class="brand-sub">Real Minecraft 1.20.4 · 1080p Multi-View</span>
       </div>
 
       <div class="tier-tabs" role="tablist" aria-label="Filter episodes by outcome tier">
@@ -53,7 +47,7 @@
       </div>
     </header>
 
-    <!-- Episode Context Pill (flows below topbar cleanly even when wrapped) -->
+    <!-- Episode Context Pill -->
     <div id="episode-badge" class="episode-badge">
       <span id="badge-tier" class="badge-tier">PASS</span>
       <span id="badge-summary">Loading real 1.20.4 capture...</span>
@@ -102,13 +96,13 @@
       </div>
     </section>
 
-    <div id="insp-meta" class="insp-footer">Tick 0 • Camera NE 45°</div>
+    <div id="insp-meta" class="insp-footer">Tick 0 • 3rd-Person Back</div>
   </aside>
 
-  <!-- Bottom Playback & 360° Turntable Bar -->
+  <!-- Bottom Playback & 3-View Switcher Bar -->
   <footer class="dock">
     <div class="dock-left">
-      <button id="play-pause-btn" class="dock-btn primary" type="button">❚❚ Pause</button>
+      <button id="play-pause-btn" class="dock-btn primary" type="button">▶ Play</button>
       <label class="sr-only" for="speed-select">Playback speed</label>
       <select id="speed-select" class="glass-select compact" title="Playback speed">
         <option value="0.25">0.25×</option>
@@ -125,13 +119,11 @@
     </div>
 
     <div class="dock-right">
-      <div class="orbit-controls" role="group" aria-label="360 degree orbit controls">
-        <button id="orbit-left-btn" class="cam-pill" type="button" title="Previous angle (Left Arrow)">⟲</button>
-        <span id="angle-readout" class="angle-readout" title="Current 360° camera angle">NE 45°</span>
-        <button id="orbit-right-btn" class="cam-pill" type="button" title="Next angle (Right Arrow)">⟳</button>
+      <div class="view-switcher" role="group" aria-label="Camera view">
+        <button class="cam-pill view-btn active" data-view="back" type="button" title="3rd-Person Back (1 or B)">3rd Back</button>
+        <button class="cam-pill view-btn" data-view="front" type="button" title="Front Isometric (2 or I)">Front Iso</button>
+        <button class="cam-pill view-btn" data-view="pov" type="button" title="1st-Person Agent POV (3 or V)">Agent POV</button>
       </div>
-      <button id="pov-toggle-btn" class="cam-pill pov-btn" type="button" title="Toggle 1st-Person Agent POV (V)">Agent POV</button>
-      <button id="scale-toggle-btn" class="cam-pill active" type="button" title="Toggle 1:1 native 1080p pixels vs Fit screen (F)">1:1 HD</button>
     </div>
   </footer>
 

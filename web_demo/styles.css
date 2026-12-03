@@ -44,49 +44,18 @@ html, body {
   display: flex;
   align-items: center;
   justify-content: center;
-  padding: 76px 18px 76px;
   background: radial-gradient(circle at center, #1e293b 0%, #090d16 100%);
 }
 
-.stage.fit-mode {
-  padding: 0;
-}
-
-#stage-canvas {
-  max-width: 100%;
-  max-height: 100%;
-  aspect-ratio: 16 / 9;
+.stage-video {
+  display: none;
+  width: 100%;
+  height: 100%;
   object-fit: contain;
-  border-radius: 10px;
-  border: 1px solid rgba(255, 255, 255, 0.1);
-  box-shadow: 0 22px 64px rgba(0, 0, 0, 0.55);
-  cursor: grab;
-  touch-action: none;
 }
 
-.stage.fit-mode #stage-canvas {
-  width: 100% !important;
-  height: 100% !important;
-  border-radius: 0;
-  border: none;
-  box-shadow: none;
-}
-
-#stage-canvas.dragging {
-  cursor: grabbing;
-}
-
-#stage-canvas.pov-mode {
-  cursor: default;
-}
-
-#orbit-video,
-#pov-video {
-  position: fixed;
-  width: 1px;
-  height: 1px;
-  opacity: 0;
-  pointer-events: none;
+.stage-video.active {
+  display: block;
 }
 
 .stage-status {
@@ -529,13 +498,13 @@ html, body {
   background: #7dd3fc;
 }
 
-.orbit-controls {
+.view-switcher {
   display: flex;
   align-items: center;
   gap: 4px;
   background: rgba(0, 0, 0, 0.25);
-  padding: 2px 6px;
-  border-radius: 8px;
+  padding: 3px;
+  border-radius: 9px;
   border: 1px solid var(--glass-border);
 }
 
