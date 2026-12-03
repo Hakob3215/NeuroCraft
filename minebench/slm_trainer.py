@@ -49,7 +49,8 @@ REPLAY_BUFFER_PATH = RESULTS_DIR / "rl_replay_buffer.jsonl"
 DPO_PAIRS_PATH = RESULTS_DIR / "dpo_pairs.jsonl"
 SLM_METRICS_PATH = RESULTS_DIR / "slm_training_metrics.json"
 
-MODEL_ID = "Qwen/Qwen2.5-Coder-1.5B-Instruct"
+MODEL_ID = os.environ.get("BRAIN3_MODEL_ID", "Qwen/Qwen2.5-3B-Instruct")
+FALLBACK_MODEL_ID = os.environ.get("BRAIN3_FALLBACK_MODEL_ID", "Qwen/Qwen2.5-Coder-1.5B-Instruct")
 
 
 def stratified_sample_by_domain(items: List[Dict], max_items: int) -> List[Dict]:
@@ -366,6 +367,8 @@ def train_slm_qlora(
     dpo_beta: float = 0.1,
     nll_weight: float = 0.3,
     label_smoothing: float = 0.04,
+    min_trajectories: int = 500,
+    force: bool = False,
 ) -> Dict:
     CHECKPOINT_DIR.mkdir(parents=True, exist_ok=True)
     RESULTS_DIR.mkdir(parents=True, exist_ok=True)
@@ -380,6 +383,17 @@ def train_slm_qlora(
 
     trajectories = load_training_trajectories(max_trajectories=max_trajectories)
     dpo_pairs = load_dpo_pairs(max_pairs=max(64, max_trajectories // 2))
+    total_avail = len(trajectories) + len(dpo_pairs)
+    if not force and total_avail < max(1, int(min_trajectories)):
+        print(
+            f"[SLM Trainer] Stage-2 offline gate active: {total_avail} < min_trajectories={min_trajectories} "
+            "(Brain 3 stays frozen in Stage 1; pass --force to override)."
+        )
+        return {
+            "status": "skipped_stage2_gate",
+            "available": total_avail,
+            "min_trajectories": int(min_trajectories),
+        }
     if not trajectories and not dpo_pairs:
         print("[SLM Trainer] WARNING: No verified trajectories or DPO pairs found to train on. Skipping.")
         return {"status": "skipped", "reason": "no_trajectories"}
@@ -853,6 +867,8 @@ if __name__ == "__main__":
     parser.add_argument("--dpo-beta", type=float, default=0.1)
     parser.add_argument("--nll-weight", type=float, default=0.3)
     parser.add_argument("--label-smoothing", type=float, default=0.04)
+    parser.add_argument("--min-trajectories", type=int, default=500, help="Stage-2 offline QLoRA gate threshold")
+    parser.add_argument("--force", action="store_true", help="Override Stage-2 --min-trajectories gate")
     parser.add_argument("--is-best", action="store_true")
     parser.add_argument("--fresh", action="store_true", help="Start training from pristine LoRA instead of resuming")
     parser.add_argument("--use-token-surgery", action="store_true", help="Perform tokenizer surgery instead of subword BPE")
@@ -873,4 +889,6 @@ if __name__ == "__main__":
         dpo_beta=args.dpo_beta,
         nll_weight=args.nll_weight,
         label_smoothing=args.label_smoothing,
+        min_trajectories=args.min_trajectories,
+        force=args.force,
     )

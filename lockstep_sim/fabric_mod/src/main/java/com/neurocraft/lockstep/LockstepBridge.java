@@ -118,17 +118,28 @@ public class LockstepBridge {
                     JsonArray arr = req.getAsJsonArray("arenas");
                     List<String> types = new ArrayList<>();
                     for (JsonElement el : arr) types.add(el.getAsString());
-                    arenaManager.initArenas(types);
+                    List<Integer> diffs = null;
+                    if (req.has("arena_difficulties") && req.get("arena_difficulties").isJsonArray()) {
+                        diffs = new ArrayList<>();
+                        for (JsonElement el : req.getAsJsonArray("arena_difficulties")) diffs.add(el.getAsInt());
+                    }
+                    arenaManager.initArenas(types, diffs);
                     sendObsOnlyResponse(server, "OK");
                 } else if ("RESET".equals(cmd)) {
                     JsonArray ids = req.getAsJsonArray("arena_ids");
                     JsonArray types = req.has("arena_types") ? req.getAsJsonArray("arena_types") : null;
+                    JsonArray diffs = req.has("arena_difficulties") && req.get("arena_difficulties").isJsonArray()
+                        ? req.getAsJsonArray("arena_difficulties")
+                        : null;
                     for (int i = 0; i < ids.size(); i++) {
                         int aid = ids.get(i).getAsInt();
                         String atype = (types != null && i < types.size())
                             ? types.get(i).getAsString()
                             : arenaManager.getArenas().get(aid).arenaType;
-                        arenaManager.resetArena(aid, atype);
+                        int adiff = (diffs != null && i < diffs.size())
+                            ? diffs.get(i).getAsInt()
+                            : arenaManager.getArenas().get(aid).difficulty;
+                        arenaManager.resetArena(aid, atype, adiff);
                     }
                     sendObsOnlyResponse(server, "OK");
                 } else if ("STEP".equals(cmd)) {
