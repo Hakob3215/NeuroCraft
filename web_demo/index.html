@@ -28,10 +28,15 @@
     </div>
 
     <div class="toolbar">
+      <div class="seg-group" role="group" aria-label="Policy mode" title="Compare smooth Zero-Noise (deterministic mean) vs live RL Exploring (stochastic) policy">
+        <button class="seg-btn mode-btn active" data-policy="deterministic" title="Smooth deterministic mean policy (zero exploration jitter)">Zero-Noise</button>
+        <button class="seg-btn mode-btn" data-policy="stochastic" title="Live RL training policy with PPO exploration noise">Exploring</button>
+      </div>
+
       <div class="seg-group" role="group" aria-label="Camera mode">
-        <button class="seg-btn active" data-cam="free" title="Orbit freely around the scene">Free-Cam</button>
-        <button class="seg-btn" data-cam="follow" title="Follow behind the agent">Follow</button>
-        <button class="seg-btn" data-cam="pov" title="First-person agent POV">Bot POV</button>
+        <button class="seg-btn cam-btn active" data-cam="free" title="Orbit freely around the scene">Free-Cam</button>
+        <button class="seg-btn cam-btn" data-cam="follow" title="Follow behind the agent">Follow</button>
+        <button class="seg-btn cam-btn" data-cam="pov" title="First-person agent POV">Bot POV</button>
       </div>
 
       <button id="btnInspector" class="inspector-toggle" type="button" aria-expanded="false" title="Toggle System 2 thoughts, System 1 motor telemetry, and 3D X-Ray overlays">
