@@ -1,6 +1,12 @@
 import * as THREE from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
-import { createAuthenticBotMesh, createAuthenticMobMesh, updateBotHeldItem } from './mc_entities.js';
+import {
+  animateEntityBones,
+  createAuthenticBotMesh,
+  createAuthenticMobMesh,
+  initEntityRegistry,
+  updateBotHeldItem,
+} from './mc_entities.js';
 
 const MC_TEX_BASE = 'https://cdn.jsdelivr.net/gh/InventivetalentDev/minecraft-assets@1.20.4/assets/minecraft/textures/block';
 
@@ -373,9 +379,9 @@ function getBlockMaterial(blockName) {
 }
 
 // ============================================================
-// Authentic Minecraft 1.20.4 UV-Mapped Entities (mc_entities.js)
+// Authentic Minecraft 1.20.4 UV-Mapped Entities (PrismarineJS 95-mob registry)
 // ============================================================
-const botMesh = createAuthenticBotMesh();
+let botMesh = new THREE.Group();
 entityGroup.add(botMesh);
 
 // X-Ray overlays (OFF by default for clean showcase)
@@ -675,12 +681,7 @@ function applyFrame(tFloat) {
 
   botMesh.position.set(bx, by, bz);
   botMesh.rotation.y = (-yawDeg * Math.PI) / 180;
-  botMesh.userData.headPivot.rotation.x = (pitchDeg * Math.PI) / 180;
-  botMesh.userData.headPivot.position.y = sneaking ? 1.38 : 1.5;
-  botMesh.userData.armPivot.rotation.x = attacking ? -1.25 : -stride * 0.6;
-  if (botMesh.userData.leftArmPivot) botMesh.userData.leftArmPivot.rotation.x = stride * 0.6;
-  botMesh.userData.leftLeg.rotation.x = stride;
-  botMesh.userData.rightLeg.rotation.x = -stride;
+  animateEntityBones(botMesh, clamped, speedSq > 0.0005, { attacking, pitchDeg, sneaking });
   updateBotHeldItem(botMesh, held);
   botMesh.visible = camMode !== 'pov';
 
@@ -703,15 +704,7 @@ function applyFrame(tFloat) {
     m.position.set(ex, ey, ez);
     m.rotation.y = (-e0[5] * Math.PI) / 180;
     const mSpdSq = (e1[2] - e0[2]) ** 2 + (e1[4] - e0[4]) ** 2;
-    if (m.userData.leftLeg && m.userData.rightLeg) {
-      const mStride = mSpdSq > 0.0004 ? Math.sin(clamped * 0.7 + id) * 0.55 : 0;
-      m.userData.leftLeg.rotation.x = mStride;
-      m.userData.rightLeg.rotation.x = -mStride;
-      if (!m.userData.zombieArms && m.userData.armPivot) {
-        m.userData.armPivot.rotation.x = -mStride * 0.5;
-        if (m.userData.leftArmPivot) m.userData.leftArmPivot.rotation.x = mStride * 0.5;
-      }
-    }
+    animateEntityBones(m, clamped + id * 1.7, mSpdSq > 0.0003);
     if (m.userData.isCreeper) {
       const fuse = Number(e0[8] || 0);
       const s = 1.0 + fuse * 0.25;
@@ -1001,6 +994,11 @@ requestAnimationFrame(animate);
 
 async function init() {
   try {
+    await initEntityRegistry();
+    entityGroup.remove(botMesh);
+    botMesh = createAuthenticBotMesh();
+    entityGroup.add(botMesh);
+
     const res = await fetch('replays/manifest.json');
     if (!res.ok) throw new Error(`manifest.json returned HTTP ${res.status}`);
     manifestData = await res.json();
