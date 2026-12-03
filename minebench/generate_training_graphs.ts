@@ -1,10 +1,18 @@
 /**
- * NeuroCraft Training Graph & Decomposed 4-Panel Dashboard Generator
- * =================================================================
- * Reads `training_state.json` (plus `rl_replay_buffer.jsonl` backfill for domain bars) and renders:
- * 1. `minebench/results/training_curves.svg` (Decomposed 3-row vector chart)
- * 2. `minebench/results/training_dashboard.html` (Interactive 4-panel web dashboard)
- * 3. `minebench/results/training_history.csv` (Tabular telemetry export)
+ * NeuroCraft v3 Unified Telemetry & Extrapolation Dashboard Generator
+ * =====================================================================
+ * Reads BOTH live `server.jar` MINEbench telemetry AND v3 Lockstep / Transfer telemetry:
+ *   - `minebench/results/training_state.json` + `rl_replay_buffer.jsonl`
+ *   - `minebench/results/grpo_verified_trajectories.jsonl` + `dpo_pairs.jsonl` (Stage-2 QLoRA Gate)
+ *   - `neural_lab/results/lockstep_history.jsonl` + `lockstep_motor_summary.json`
+ *   - `neural_lab/results/lockstep_survival_history.jsonl` + `lockstep_survival_summary.json`
+ *   - `neural_lab/results/transfer_eval.json`
+ *   - `neural_lab/checkpoints/` readiness
+ *
+ * Outputs:
+ *   1. `minebench/results/training_curves.svg`
+ *   2. `minebench/results/training_dashboard.html`
+ *   3. `minebench/results/training_history.csv`
  */
 
 import * as fs from 'fs';
@@ -68,6 +76,50 @@ export interface PersistentTrainingState {
   history?: IterationRecord[];
 }
 
+export interface LockstepHistoryRow {
+  timestamp: string;
+  ppo_update: number;
+  total_steps: number;
+  tps: number;
+  episodes_finished: number;
+  episodes_passed: number;
+  win_rate_pct: number;
+  mean_difficulty: number;
+  curriculum_diff?: Record<string, number>;
+  mean_rew: number;
+  policy_loss: number;
+  val_loss: number;
+  feas_loss: number;
+  entropy: number;
+  clip_frac: number;
+  explained_var: number;
+  gold_ce: number;
+}
+
+export interface LockstepSurvivalRow {
+  timestamp: string;
+  ppo_update: number;
+  total_steps: number;
+  tps: number;
+  unique_items: number;
+  unique_biomes: number;
+  advancements: number;
+  blocks_mined: number;
+  mean_rew?: number;
+  explained_var?: number;
+  val_loss?: number;
+  clip_frac?: number;
+}
+
+export interface TrendAnalysis {
+  slope: number;
+  intercept: number;
+  r2: number;
+  movingAvg: number[];
+  projected50X: number | null;
+  projected75X: number | null;
+}
+
 const DOMAIN_BUCKETS = [
   'Tactical Combat',
   'Crafting & Tech',
@@ -79,24 +131,24 @@ const DOMAIN_BUCKETS = [
 ] as const;
 
 const DOMAIN_COLORS: Record<string, string> = {
-  'Tactical Combat': '#c92a2a',
-  'Crafting & Tech': '#d9480f',
-  'Agility & Parkour': '#15803d',
-  'Building & 3D': '#5b21b6',
-  'Survival & Affordances': '#1d4ed8',
-  'Puzzles & Tooling': '#0f766e',
-  'Multiplayer': '#9d174d',
+  'Tactical Combat': '#f87171',
+  'Crafting & Tech': '#fb923c',
+  'Agility & Parkour': '#4ade80',
+  'Building & 3D': '#a78bfa',
+  'Survival & Affordances': '#60a5fa',
+  'Puzzles & Tooling': '#2dd4bf',
+  'Multiplayer': '#f472b6',
 };
 
-const DOMAIN_CODES: Record<string, { code: string; short: string }> = {
-  'Tactical Combat': { code: 'CH-01', short: 'COMBAT' },
-  'Crafting & Tech': { code: 'CH-02', short: 'CRAFT' },
-  'Agility & Parkour': { code: 'CH-03', short: 'AGILITY' },
-  'Building & 3D': { code: 'CH-04', short: 'BUILD' },
-  'Survival & Affordances': { code: 'CH-05', short: 'SURVIVAL' },
-  'Puzzles & Tooling': { code: 'CH-06', short: 'PUZZLE' },
-  'Multiplayer': { code: 'CH-07', short: 'MP' },
-};
+const LOCKSTEP_ARENAS = [
+  'combat_zombie_skirmish',
+  'combat_skeleton_duel',
+  'combat_creeper_kiting',
+  'combat_spider_swarm',
+  'pvp_duel_melee',
+  'agility_sky_parkour',
+  'agility_ravine_bridge',
+] as const;
 
 function escapeXml(value: unknown): string {
   return String(value ?? '')
@@ -108,6 +160,41 @@ function escapeXml(value: unknown): string {
 
 function escapeHtml(value: unknown): string {
   return escapeXml(value).replace(/'/g, '&#39;');
+}
+
+function readJsonSafe<T>(filePath: string): T | null {
+  try {
+    if (!fs.existsSync(filePath)) return null;
+    return JSON.parse(fs.readFileSync(filePath, 'utf-8')) as T;
+  } catch {
+    return null;
+  }
+}
+
+function readJsonlSafe<T>(filePath: string, limit = 2000): T[] {
+  try {
+    if (!fs.existsSync(filePath)) return [];
+    const lines = fs.readFileSync(filePath, 'utf-8').split(/\r?\n/).filter((l) => l.trim().length > 0);
+    const sliced = lines.length > limit ? lines.slice(-limit) : lines;
+    const out: T[] = [];
+    for (const ln of sliced) {
+      try {
+        out.push(JSON.parse(ln) as T);
+      } catch {}
+    }
+    return out;
+  } catch {
+    return [];
+  }
+}
+
+function countJsonlLines(filePath: string): number {
+  try {
+    if (!fs.existsSync(filePath)) return 0;
+    return fs.readFileSync(filePath, 'utf-8').split(/\r?\n/).filter((l) => l.trim().length > 0).length;
+  } catch {
+    return 0;
+  }
 }
 
 function classifyReplayRecordDomain(rec: any): string {
@@ -124,13 +211,11 @@ function classifyReplayRecordDomain(rec: any): string {
 
 function backfillHistoricalDomains(history: IterationRecord[], replayPath: string): void {
   if (!fs.existsSync(replayPath)) return;
-  const needsBackfill = history.some((h) => !h.domainBreakdown);
-  if (!needsBackfill) return;
+  if (!history.some((h) => !h.domainBreakdown)) return;
 
   try {
     const lines = fs.readFileSync(replayPath, 'utf-8').split(/\r?\n/);
     const agg: Record<number, Record<string, { passed: number; total: number; scoreSum: number }>> = {};
-
     for (const line of lines) {
       if (!line.trim()) continue;
       try {
@@ -138,7 +223,6 @@ function backfillHistoricalDomains(history: IterationRecord[], replayPath: strin
         const iter = Number(rec.iteration);
         if (!Number.isFinite(iter) || iter <= 0) continue;
         if (String(rec.taskId || '').startsWith('campaign_')) continue;
-
         const bucket = classifyReplayRecordDomain(rec);
         if (!agg[iter]) agg[iter] = {};
         if (!agg[iter][bucket]) agg[iter][bucket] = { passed: 0, total: 0, scoreSum: 0 };
@@ -165,66 +249,80 @@ function backfillHistoricalDomains(history: IterationRecord[], replayPath: strin
   } catch {}
 }
 
-export function generateTrainingVisuals(): void {
-  const resultsDir = path.resolve(process.cwd(), 'minebench', 'results');
-  const statePath = path.join(resultsDir, 'training_state.json');
-  const replayPath = path.join(resultsDir, 'rl_replay_buffer.jsonl');
-
-  if (!fs.existsSync(statePath)) {
-    console.error(`[GraphGen] Error: training_state.json not found at ${statePath}`);
-    return;
+/**
+ * Computes rolling moving average + OLS trend slope + milestone extrapolation
+ * (projected X where linear trend reaches 50% and 75%).
+ */
+function analyzeTrend(xs: number[], ys: number[], window = 5): TrendAnalysis {
+  const n = Math.min(xs.length, ys.length);
+  const movingAvg: number[] = [];
+  for (let i = 0; i < n; i++) {
+    const start = Math.max(0, i - window + 1);
+    let sum = 0;
+    for (let j = start; j <= i; j++) sum += ys[j];
+    movingAvg.push(sum / (i - start + 1));
+  }
+  if (n < 2) {
+    return {
+      slope: 0,
+      intercept: n === 1 ? ys[0] : 0,
+      r2: 0,
+      movingAvg,
+      projected50X: null,
+      projected75X: null,
+    };
   }
 
-  const state: PersistentTrainingState = JSON.parse(fs.readFileSync(statePath, 'utf-8'));
-  const history: IterationRecord[] = state.history || [];
+  // Fit OLS over recent window (up to last 30 points) for local extrapolation fidelity
+  const fitStart = Math.max(0, n - 30);
+  const fxs = xs.slice(fitStart, n);
+  const fys = ys.slice(fitStart, n);
+  const fn = fxs.length;
+  const meanX = fxs.reduce((a, b) => a + b, 0) / fn;
+  const meanY = fys.reduce((a, b) => a + b, 0) / fn;
 
-  if (history.length === 0) {
-    console.log(`[GraphGen] Rendering fresh Loop 0 baseline dashboard (0 completed iterations).`);
+  let num = 0;
+  let den = 0;
+  for (let i = 0; i < fn; i++) {
+    const dx = fxs[i] - meanX;
+    num += dx * (fys[i] - meanY);
+    den += dx * dx;
   }
+  const slope = den > 1e-9 ? num / den : 0;
+  const intercept = meanY - slope * meanX;
 
-  backfillHistoricalDomains(history, replayPath);
-
-  // 1. Export CSV
-  const csvPath = path.join(resultsDir, 'training_history.csv');
-  const csvRows = [
-    'iteration,phase,timestamp,mean_score,pass_rate_pct,tasks_passed,total_tasks,held_out_score,held_out_pass_pct,slm_initial_loss,slm_final_loss,act_aim_err_deg,survival_tier,survival_advancements,dragon_survival_score,milestone',
-  ];
-  for (const h of history) {
-    csvRows.push(
-      `${h.iteration},"${h.phase || ''}","${h.timestamp}",${h.meanScore},${h.passRate},${h.tasksPassed},${h.totalTasks},${h.heldOutMeanScore ?? ''},${h.heldOutPassRate ?? ''},${h.slmInitialLoss ?? ''},${h.slmFinalLoss ?? ''},${h.actAimErrorDeg ?? ''},"${h.survivalCampaign?.techTierReached ?? ''}",${h.survivalCampaign?.advancementsUnlocked?.length ?? ''},${h.dragonSurvivalScore ?? ''},"${h.milestone || ''}"`
-    );
+  let ssRes = 0;
+  let ssTot = 0;
+  for (let i = 0; i < fn; i++) {
+    const pred = slope * fxs[i] + intercept;
+    ssRes += (fys[i] - pred) ** 2;
+    ssTot += (fys[i] - meanY) ** 2;
   }
-  fs.writeFileSync(csvPath, csvRows.join('\n'), 'utf-8');
-  console.log(`[GraphGen] Saved CSV: ${csvPath}`);
+  const r2 = ssTot > 1e-9 ? Math.max(0, 1 - ssRes / ssTot) : 0;
 
-  // 2. Render SVG Vector Graphic (Mechanical Concrete Telemetry Sheet)
-  const svgPath = path.join(resultsDir, 'training_curves.svg');
-  const svgContent = renderSvgChart(history, state);
-  fs.writeFileSync(svgPath, svgContent, 'utf-8');
-  console.log(`[GraphGen] Saved SVG Chart: ${svgPath}`);
+  const projectTarget = (target: number): number | null => {
+    const lastY = ys[n - 1];
+    if (lastY >= target) return xs[n - 1];
+    if (slope <= 1e-6) return null;
+    const proj = (target - intercept) / slope;
+    return Number.isFinite(proj) && proj > xs[n - 1] ? proj : null;
+  };
 
-  // 3. Render Interactive Concrete & Mechanical HTML Dashboard
-  const htmlPath = path.join(resultsDir, 'training_dashboard.html');
-  const htmlContent = renderHtmlDashboard(history, state);
-  fs.writeFileSync(htmlPath, htmlContent, 'utf-8');
-  console.log(`[GraphGen] Saved Interactive Dashboard: ${htmlPath}`);
+  return {
+    slope,
+    intercept,
+    r2,
+    movingAvg,
+    projected50X: projectTarget(50),
+    projected75X: projectTarget(75),
+  };
+}
 
-  // 4. Mirror to conversation artifact directory if active
-  const artifactDir = path.resolve(
-    process.env.USERPROFILE || 'C:\\Users\\hataj',
-    '.gemini',
-    'antigravity',
-    'brain',
-    '5863baac-97fc-45ed-a450-9e2ceeaf79c1'
-  );
-  if (fs.existsSync(artifactDir)) {
-    try {
-      fs.copyFileSync(htmlPath, path.join(artifactDir, 'training_dashboard.html'));
-      fs.copyFileSync(svgPath, path.join(artifactDir, 'training_curves.svg'));
-      fs.copyFileSync(csvPath, path.join(artifactDir, 'training_history.csv'));
-      fs.copyFileSync(statePath, path.join(artifactDir, 'training_state.json'));
-    } catch {}
-  }
+function getMaturationPhase(iter: number): { label: string; color: string; desc: string } {
+  if (iter <= 50) return { label: 'Phase 1: Exploratory (1–50)', color: '#fbbf24', desc: 'Grounding affordances & filling buffers' };
+  if (iter <= 200) return { label: 'Phase 2: Ramp (51–200)', color: '#60a5fa', desc: 'Chaining DAGs & combat/parkour skills' };
+  if (iter <= 400) return { label: 'Phase 3: Competence (201–400)', color: '#a78bfa', desc: 'Multi-step recovery & Iron/Diamond progression' };
+  return { label: 'Phase 4: Mastery (401–500+)', color: '#4ade80', desc: 'Generalist mastery & end-game campaigns' };
 }
 
 function buildSvgPolyline(points: Array<{ x: number; y: number }>): string {
@@ -232,1532 +330,811 @@ function buildSvgPolyline(points: Array<{ x: number; y: number }>): string {
   return points.map((pt, i) => `${i === 0 ? 'M' : 'L'} ${pt.x.toFixed(1)} ${pt.y.toFixed(1)}`).join(' ');
 }
 
-function renderSvgChart(history: IterationRecord[], state: PersistentTrainingState): string {
-  const width = 1360;
-  const height = 1280;
-  const padX = 48;
-  const contentW = width - padX * 2;
+function renderSvgChart(
+  history: IterationRecord[],
+  lockstepHist: LockstepHistoryRow[],
+  state: PersistentTrainingState
+): string {
+  const w = 1280;
+  const h = 760;
+  const pad = 54;
+  const pW = w - pad * 2;
+  const p1Top = 76;
+  const p1H = 270;
+  const p2Top = 420;
+  const p2H = 270;
 
-  const yHeader = 18;
-  const hHeader = 64;
+  const minI = history.length > 0 ? Math.min(1, ...history.map((r) => r.iteration)) : 0;
+  const maxI = history.length > 0 ? Math.max(10, ...history.map((r) => r.iteration)) : 10;
+  const gx = (iter: number) => pad + ((iter - minI) / Math.max(1, maxI - minI)) * pW;
+  const gyPct = (top: number, height: number, v: number) =>
+    top + height - (Math.max(0, Math.min(100, v)) / 100) * height;
 
-  // Panel boxes
-  const y1 = 102;
-  const h1 = 232;
-  const y2 = 356;
-  const h2 = 248;
-  const y3 = 626;
-  const h3 = 200;
-  const y4 = 848;
-  const h4 = 368;
+  const scorePath = buildSvgPolyline(history.map((r) => ({ x: gx(r.iteration), y: gyPct(p1Top, p1H, r.meanScore) })));
+  const passPath = buildSvgPolyline(history.map((r) => ({ x: gx(r.iteration), y: gyPct(p1Top, p1H, r.passRate) })));
 
-  const plotLeft = padX + 54;
-  const plotRight = padX + contentW - 22;
-  const plotW = plotRight - plotLeft;
-
-  const minIter = history.length > 0 ? Math.min(1, ...history.map((h) => h.iteration)) : 0;
-  const maxIter = history.length > 0 ? Math.max(10, ...history.map((h) => h.iteration)) : 10;
-  const getX = (iter: number) => plotLeft + ((iter - minIter) / Math.max(1, maxIter - minIter)) * plotW;
-
-  const hasPhaseSplit = history.some((h) => h.iteration < 41) && history.some((h) => h.iteration >= 41);
-  const phaseBX = getX(41);
-
-  const renderPctGrid = (topY: number, innerH: number) => {
-    const mapY = (v: number) => topY + innerH - (Math.max(0, Math.min(100, v)) / 100) * innerH;
-    const lines = [0, 25, 50, 75, 100]
-      .map((v) => {
-        const yy = mapY(v);
-        return `<line x1="${plotLeft}" y1="${yy.toFixed(1)}" x2="${plotRight}" y2="${yy.toFixed(1)}" stroke="#c7c3b7" stroke-width="1" ${v > 0 && v < 100 ? 'stroke-dasharray="3,3"' : ''}/><text x="${plotLeft - 8}" y="${(yy + 3.5).toFixed(1)}" fill="#52524b" font-size="10" text-anchor="end">${v}</text>`;
-      })
-      .join('');
-    const iterTicks = history
-      .filter((_, i) => i % Math.max(1, Math.ceil(history.length / 12)) === 0 || i === history.length - 1)
-      .map((h) => `<text x="${getX(h.iteration).toFixed(1)}" y="${(topY + innerH + 16).toFixed(1)}" fill="#52524b" font-size="10" text-anchor="middle">I${h.iteration}</text>`)
-      .join('');
-    const phaseMark = hasPhaseSplit
-      ? `<line x1="${phaseBX.toFixed(1)}" y1="${topY}" x2="${phaseBX.toFixed(1)}" y2="${topY + innerH}" stroke="#c92a2a" stroke-width="1.4" stroke-dasharray="4,3"/><rect x="${(phaseBX + 4).toFixed(1)}" y="${topY + 3}" width="60" height="14" fill="#c92a2a"/><text x="${(phaseBX + 34).toFixed(1)}" y="${topY + 13}" fill="#efede6" font-size="8.5" font-weight="bold" text-anchor="middle">PHASE B</text>`
-      : '';
-    return { mapY, grid: lines + iterTicks + phaseMark };
-  };
-
-  // Panel 1: Original Standardized Exam curves
-  const p1Top = y1 + 52;
-  const p1InnerH = h1 - 78;
-  const p1Grid = renderPctGrid(p1Top, p1InnerH);
-  const scorePath = buildSvgPolyline(history.map((h) => ({ x: getX(h.iteration), y: p1Grid.mapY(h.meanScore) })));
-  const passPath = buildSvgPolyline(history.map((h) => ({ x: getX(h.iteration), y: p1Grid.mapY(h.passRate) })));
-  const heldOutPath = buildSvgPolyline(
-    history.filter((h) => typeof h.heldOutMeanScore === 'number').map((h) => ({ x: getX(h.iteration), y: p1Grid.mapY(h.heldOutMeanScore!) }))
+  const minLs = lockstepHist.length > 0 ? Math.min(0, ...lockstepHist.map((r) => r.total_steps)) : 0;
+  const maxLs = lockstepHist.length > 0 ? Math.max(1000, ...lockstepHist.map((r) => r.total_steps)) : 1000;
+  const glx = (steps: number) => pad + ((steps - minLs) / Math.max(1, maxLs - minLs)) * pW;
+  const lsWinPath = buildSvgPolyline(lockstepHist.map((r) => ({ x: glx(r.total_steps), y: gyPct(p2Top, p2H, r.win_rate_pct) })));
+  const lsDiffPath = buildSvgPolyline(
+    lockstepHist.map((r) => ({ x: glx(r.total_steps), y: gyPct(p2Top, p2H, (r.mean_difficulty / 3) * 100) }))
   );
 
-  // Panel 2: All 7 Category Pass Rate curves
-  const p2Top = y2 + 56;
-  const p2InnerH = h2 - 82;
-  const p2Grid = renderPctGrid(p2Top, p2InnerH);
-  const categoryPathsSvg = DOMAIN_BUCKETS.map((dom) => {
-    const pts = history
-      .filter((h) => typeof h.domainBreakdown?.[dom]?.passRate === 'number')
-      .map((h) => ({ x: getX(h.iteration), y: p2Grid.mapY(h.domainBreakdown![dom].passRate) }));
-    const d = buildSvgPolyline(pts);
-    const color = DOMAIN_COLORS[dom] || '#1b1c19';
-    return d ? `<path d="${d}" fill="none" stroke="${color}" stroke-width="2.1"/>` : '';
-  }).join('');
-
-  const p2LegendSvg = DOMAIN_BUCKETS.map((dom, idx) => {
-    const lx = padX + 16 + idx * 178;
-    const ly = y2 + 37;
-    const color = DOMAIN_COLORS[dom] || '#1b1c19';
-    const meta = DOMAIN_CODES[dom];
-    const latestRec = [...history].reverse().find((h) => h.domainBreakdown?.[dom]);
-    const latestPct = latestRec?.domainBreakdown?.[dom]?.passRate;
-    return `<rect x="${lx}" y="${ly - 8}" width="10" height="10" fill="${color}"/><text x="${lx + 15}" y="${ly}" fill="#1b1c19" font-size="10" font-weight="bold">${meta.code} ${meta.short} ${latestPct !== undefined ? latestPct.toFixed(0) + '%' : '--'}</text>`;
-  }).join('');
-
-  // Panel 3: 7-Channel Small Multiples Strip
-  const chGap = 10;
-  const chW = (contentW - chGap * (DOMAIN_BUCKETS.length - 1)) / DOMAIN_BUCKETS.length;
-  const channelsSvg = DOMAIN_BUCKETS.map((dom, idx) => {
-    const cx = padX + idx * (chW + chGap);
-    const color = DOMAIN_COLORS[dom] || '#1b1c19';
-    const meta = DOMAIN_CODES[dom];
-    const series = history
-      .filter((h) => h.domainBreakdown?.[dom])
-      .map((h) => ({ iter: h.iteration, pass: h.domainBreakdown![dom].passRate, score: h.domainBreakdown![dom].meanScore }));
-    const latestVal = series.length > 0 ? series[series.length - 1].pass : 0;
-    const peakVal = series.length > 0 ? Math.max(...series.map((s) => s.pass)) : 0;
-    const subLeft = cx + 10;
-    const subW = chW - 20;
-    const subTop = y3 + 58;
-    const subH = h3 - 78;
-    const subX = (iter: number) => subLeft + ((iter - minIter) / Math.max(1, maxIter - minIter)) * subW;
-    const subY = (v: number) => subTop + subH - (Math.max(0, Math.min(100, v)) / 100) * subH;
-    const passD = buildSvgPolyline(series.map((s) => ({ x: subX(s.iter), y: subY(s.pass) })));
-    const scoreD = buildSvgPolyline(series.map((s) => ({ x: subX(s.iter), y: subY(s.score) })));
-    const phaseMini = hasPhaseSplit
-      ? `<line x1="${subX(41).toFixed(1)}" y1="${subTop}" x2="${subX(41).toFixed(1)}" y2="${subTop + subH}" stroke="#c92a2a" stroke-width="1" stroke-dasharray="2,2"/>`
-      : '';
-    return `
-      <rect x="${(cx + 3).toFixed(1)}" y="${y3 + 3}" width="${chW.toFixed(1)}" height="${h3}" fill="#1b1c19"/>
-      <rect x="${cx.toFixed(1)}" y="${y3}" width="${chW.toFixed(1)}" height="${h3}" fill="#efede6" stroke="#1b1c19" stroke-width="1.5"/>
-      <rect x="${cx.toFixed(1)}" y="${y3}" width="${chW.toFixed(1)}" height="24" fill="#1b1c19"/>
-      <rect x="${cx.toFixed(1)}" y="${y3}" width="6" height="24" fill="${color}"/>
-      <text x="${(cx + 12).toFixed(1)}" y="${y3 + 16}" fill="#efede6" font-size="10.5" font-weight="bold">${meta.code} // ${meta.short}</text>
-      <text x="${(cx + 10).toFixed(1)}" y="${y3 + 42}" fill="#1b1c19" font-size="11" font-weight="bold">NOW ${latestVal.toFixed(0)}%</text>
-      <text x="${(cx + chW - 10).toFixed(1)}" y="${y3 + 42}" fill="#52524b" font-size="10" text-anchor="end">PK ${peakVal.toFixed(0)}%</text>
-      <rect x="${subLeft.toFixed(1)}" y="${subTop}" width="${subW.toFixed(1)}" height="${subH}" fill="#e6e3da" stroke="#c7c3b7" stroke-width="1"/>
-      <line x1="${subLeft.toFixed(1)}" y1="${subY(50).toFixed(1)}" x2="${(subLeft + subW).toFixed(1)}" y2="${subY(50).toFixed(1)}" stroke="#c7c3b7" stroke-width="1" stroke-dasharray="2,2"/>
-      ${phaseMini}
-      ${scoreD ? `<path d="${scoreD}" fill="none" stroke="#1b1c19" stroke-opacity="0.45" stroke-width="1.4" stroke-dasharray="3,2"/>` : ''}
-      ${passD ? `<path d="${passD}" fill="none" stroke="${color}" stroke-width="2.2"/>` : ''}
-      <text x="${subLeft.toFixed(1)}" y="${y3 + h3 - 6}" fill="#52524b" font-size="9">I${minIter}</text>
-      <text x="${(subLeft + subW).toFixed(1)}" y="${y3 + h3 - 6}" fill="#52524b" font-size="9" text-anchor="end">I${maxIter}</text>
-    `;
-  }).join('');
-
-  // Panel 4 Split Row: Left = Latest Bar Snapshot, Right = Dual-Brain Convergence (SLM Loss + ACT Aim Error)
-  const splitGap = 18;
-  const halfW = (contentW - splitGap) / 2;
-  const leftX = padX;
-  const rightX = padX + halfW + splitGap;
-
-  const latestWithDomains =
-    history.length > 0 ? [...history].reverse().find((h) => h.domainBreakdown) || history[history.length - 1] : undefined;
-  const bd = latestWithDomains?.domainBreakdown || {};
-  const barAreaLeft = leftX + 46;
-  const barAreaW = halfW - 66;
-  const barAreaTop = y4 + 54;
-  const barAreaH = h4 - 94;
-  const slotW = barAreaW / DOMAIN_BUCKETS.length;
-  const barsSvg = DOMAIN_BUCKETS.map((dom, idx) => {
-    const snap = bd[dom];
-    const passVal = snap ? snap.passRate : 0;
-    const scoreVal = snap ? snap.meanScore : 0;
-    const gx = barAreaLeft + idx * slotW + 6;
-    const subBarW = Math.max(8, Math.floor((slotW - 14) / 2));
-    const hPass = (Math.max(0, Math.min(100, passVal)) / 100) * barAreaH;
-    const hScore = (Math.max(0, Math.min(100, scoreVal)) / 100) * barAreaH;
-    const yPass = barAreaTop + barAreaH - hPass;
-    const yScore = barAreaTop + barAreaH - hScore;
-    const color = DOMAIN_COLORS[dom] || '#1b1c19';
-    const meta = DOMAIN_CODES[dom];
-    return `
-      <rect x="${gx.toFixed(1)}" y="${yScore.toFixed(1)}" width="${subBarW}" height="${hScore.toFixed(1)}" fill="${color}" fill-opacity="0.32" stroke="#1b1c19" stroke-width="0.8"/>
-      <rect x="${(gx + subBarW + 2).toFixed(1)}" y="${yPass.toFixed(1)}" width="${subBarW}" height="${hPass.toFixed(1)}" fill="${color}" stroke="#1b1c19" stroke-width="0.8"/>
-      <text x="${(gx + subBarW).toFixed(1)}" y="${(Math.min(yScore, yPass) - 5).toFixed(1)}" fill="#1b1c19" font-size="9.5" font-weight="bold" text-anchor="middle">${passVal.toFixed(0)}%</text>
-      <text x="${(gx + subBarW).toFixed(1)}" y="${barAreaTop + barAreaH + 15}" fill="#3a3c36" font-size="9.5" font-weight="bold" text-anchor="middle">${meta.short}</text>
-    `;
-  }).join('');
-
-  // Right panel: SLM Loss (left) + ACT Aim Error (right)
-  const nPlotLeft = rightX + 54;
-  const nPlotRight = rightX + halfW - 50;
-  const nPlotW = nPlotRight - nPlotLeft;
-  const nPlotTop = y4 + 54;
-  const nPlotH = h4 - 94;
-  const getNX = (iter: number) => nPlotLeft + ((iter - minIter) / Math.max(1, maxIter - minIter)) * nPlotW;
-  const lossPoints = history.filter((h) => typeof h.slmFinalLoss === 'number');
-  const maxLoss = lossPoints.length > 0 ? Math.max(1.0, ...lossPoints.map((h) => h.slmFinalLoss!)) : 2.5;
-  const getNYLoss = (loss: number) => nPlotTop + nPlotH - (Math.max(0, Math.min(maxLoss, loss)) / maxLoss) * nPlotH;
-  const slmLossD = buildSvgPolyline(lossPoints.map((h) => ({ x: getNX(h.iteration), y: getNYLoss(h.slmFinalLoss!) })));
-
-  const aimPoints = history.filter((h) => typeof h.actAimErrorDeg === 'number');
-  const maxAim = aimPoints.length > 0 ? Math.max(10, Math.ceil(Math.max(...aimPoints.map((h) => h.actAimErrorDeg!)) / 2) * 2) : 12;
-  const getNYAim = (deg: number) => nPlotTop + nPlotH - (Math.max(0, Math.min(maxAim, deg)) / maxAim) * nPlotH;
-  const actAimD = buildSvgPolyline(aimPoints.map((h) => ({ x: getNX(h.iteration), y: getNYAim(h.actAimErrorDeg!) })));
-
-  const latestRecord = history[history.length - 1];
-  const latestTier = escapeXml(latestRecord?.survivalCampaign?.techTierReached || 'Ready (Loop 0)');
-  const latestAimStr = typeof latestRecord?.actAimErrorDeg === 'number' ? `${latestRecord.actAimErrorDeg.toFixed(2)}°` : 'N/A';
-
-  return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${width} ${height}" width="${width}" height="${height}" style="background-color: #dad7ce; font-family: 'Cascadia Mono', 'JetBrains Mono', Consolas, monospace;">
-  <defs>
-    <pattern id="draftGrid" width="40" height="40" patternUnits="userSpaceOnUse">
-      <path d="M 40 0 L 0 0 0 40" fill="none" stroke="#c8c4b8" stroke-width="0.8"/>
-    </pattern>
-  </defs>
-  <rect width="${width}" height="${height}" fill="#dad7ce"/>
-  <rect width="${width}" height="${height}" fill="url(#draftGrid)"/>
-
-  <!-- Header Block -->
-  <rect x="${padX + 4}" y="${yHeader + 4}" width="${contentW}" height="${hHeader}" fill="#1b1c19"/>
-  <rect x="${padX}" y="${yHeader}" width="${contentW}" height="${hHeader}" fill="#efede6" stroke="#1b1c19" stroke-width="2"/>
-  <rect x="${padX}" y="${yHeader}" width="10" height="${hHeader}" fill="#d9480f"/>
-  <text x="${padX + 24}" y="${yHeader + 27}" fill="#1b1c19" font-size="19" font-weight="bold" letter-spacing="0.8">SPEC // NEUROCRAFT MECHANICAL TELEMETRY SHEET</text>
-  <text x="${padX + 24}" y="${yHeader + 48}" fill="#494942" font-size="11.5">ITERS: ${history.length}  |  EXAM PEAK: ${state.bestMeanScore}/100 (${state.bestPassRate}%)  |  LATEST PASS: ${state.latestPassRate}%  |  ACT AIM ERR: ${latestAimStr}  |  SURVIVAL: ${latestTier}</text>
-
-  <!-- Panel 1: Original Standardized Exam Over Time -->
-  <rect x="${padX + 4}" y="${y1 + 4}" width="${contentW}" height="${h1}" fill="#1b1c19"/>
-  <rect x="${padX}" y="${y1}" width="${contentW}" height="${h1}" fill="#efede6" stroke="#1b1c19" stroke-width="1.8"/>
-  <rect x="${padX}" y="${y1}" width="${contentW}" height="28" fill="#1b1c19"/>
-  <text x="${padX + 14}" y="${y1 + 18}" fill="#efede6" font-size="12" font-weight="bold">MOD-01 // STANDARDIZED MINEBENCH EXAM OVER TIME (MEAN SCORE, PASS RATE %, 20% HELD-OUT)</text>
-  <rect x="${padX + 14}" y="${y1 + 35}" width="14" height="3" fill="#1b1c19"/><text x="${padX + 34}" y="${y1 + 40}" fill="#1b1c19" font-size="10" font-weight="bold">MEAN SCORE (0-100)</text>
-  <line x1="${padX + 180}" y1="${y1 + 36.5}" x2="${padX + 196}" y2="${y1 + 36.5}" stroke="#15803d" stroke-width="2.5" stroke-dasharray="5,3"/><text x="${padX + 202}" y="${y1 + 40}" fill="#15803d" font-size="10" font-weight="bold">PASS RATE (%)</text>
-  <line x1="${padX + 318}" y1="${y1 + 36.5}" x2="${padX + 334}" y2="${y1 + 36.5}" stroke="#d9480f" stroke-width="2.2" stroke-dasharray="2,3"/><text x="${padX + 340}" y="${y1 + 40}" fill="#d9480f" font-size="10" font-weight="bold">20% HELD-OUT EVAL</text>
-  ${p1Grid.grid}
-  ${passPath ? `<path d="${passPath}" fill="none" stroke="#15803d" stroke-width="2.2" stroke-dasharray="6,4"/>` : ''}
-  ${heldOutPath ? `<path d="${heldOutPath}" fill="none" stroke="#d9480f" stroke-width="2.2" stroke-dasharray="2,3"/>` : ''}
-  ${scorePath ? `<path d="${scorePath}" fill="none" stroke="#1b1c19" stroke-width="2.8"/>` : `<text x="${plotLeft + plotW / 2}" y="${p1Top + p1InnerH / 2}" fill="#52524b" font-size="13" text-anchor="middle">LOOP 0 INITIALIZED — AWAITING ITERATION #1</text>`}
-
-  <!-- Panel 2: All-Category Training Curves -->
-  <rect x="${padX + 4}" y="${y2 + 4}" width="${contentW}" height="${h2}" fill="#1b1c19"/>
-  <rect x="${padX}" y="${y2}" width="${contentW}" height="${h2}" fill="#efede6" stroke="#1b1c19" stroke-width="1.8"/>
-  <rect x="${padX}" y="${y2}" width="${contentW}" height="28" fill="#1b1c19"/>
-  <text x="${padX + 14}" y="${y2 + 18}" fill="#efede6" font-size="12" font-weight="bold">MOD-02 // COMPOSITE PER-CATEGORY TRAINING CURVES (PASS RATE % ACROSS ALL ITERATIONS)</text>
-  ${p2LegendSvg}
-  ${p2Grid.grid}
-  ${categoryPathsSvg}
-
-  <!-- Panel 3: 7-Channel Per-Category Mini-Traces -->
-  ${channelsSvg}
-
-  <!-- Panel 4A: Latest Domain Snapshot Bars -->
-  <rect x="${leftX + 4}" y="${y4 + 4}" width="${halfW}" height="${h4}" fill="#1b1c19"/>
-  <rect x="${leftX}" y="${y4}" width="${halfW}" height="${h4}" fill="#efede6" stroke="#1b1c19" stroke-width="1.8"/>
-  <rect x="${leftX}" y="${y4}" width="${halfW}" height="28" fill="#1b1c19"/>
-  <text x="${leftX + 14}" y="${y4 + 18}" fill="#efede6" font-size="12" font-weight="bold">MOD-04A // PER-DOMAIN SNAPSHOT (ITER #${latestWithDomains?.iteration ?? state.currentIteration}: DIM=SCORE, SOLID=PASS%)</text>
-  ${[0, 25, 50, 75, 100].map((v) => {
-    const yy = barAreaTop + barAreaH - (v / 100) * barAreaH;
-    return `<line x1="${barAreaLeft}" y1="${yy.toFixed(1)}" x2="${barAreaLeft + barAreaW}" y2="${yy.toFixed(1)}" stroke="#c7c3b7" stroke-width="1" stroke-dasharray="2,2"/><text x="${barAreaLeft - 8}" y="${(yy + 3.5).toFixed(1)}" fill="#52524b" font-size="10" text-anchor="end">${v}</text>`;
-  }).join('')}
-  ${barsSvg}
-
-  <!-- Panel 4B: Dual-Brain Loss & Aim Error -->
-  <rect x="${rightX + 4}" y="${y4 + 4}" width="${halfW}" height="${h4}" fill="#1b1c19"/>
-  <rect x="${rightX}" y="${y4}" width="${halfW}" height="${h4}" fill="#efede6" stroke="#1b1c19" stroke-width="1.8"/>
-  <rect x="${rightX}" y="${y4}" width="${halfW}" height="28" fill="#1b1c19"/>
-  <text x="${rightX + 14}" y="${y4 + 18}" fill="#efede6" font-size="12" font-weight="bold">MOD-04B // DUAL-BRAIN CONVERGENCE (SLM LOSS + ACT AIM ERR)</text>
-  <rect x="${rightX + 14}" y="${y4 + 35}" width="12" height="3" fill="#c92a2a"/><text x="${rightX + 32}" y="${y4 + 40}" fill="#c92a2a" font-size="10" font-weight="bold">SLM LOSS (LEFT)</text>
-  <rect x="${rightX + 150}" y="${y4 + 35}" width="12" height="3" fill="#1d4ed8"/><text x="${rightX + 168}" y="${y4 + 40}" fill="#1d4ed8" font-size="10" font-weight="bold">ACT AIM ERR DEG (RIGHT)</text>
-  ${[0, 0.25, 0.5, 0.75, 1].map((frac) => {
-    const yy = nPlotTop + nPlotH - frac * nPlotH;
-    return `<line x1="${nPlotLeft}" y1="${yy.toFixed(1)}" x2="${nPlotRight}" y2="${yy.toFixed(1)}" stroke="#c7c3b7" stroke-width="1" stroke-dasharray="2,2"/><text x="${nPlotLeft - 8}" y="${(yy + 3.5).toFixed(1)}" fill="#c92a2a" font-size="9.5" text-anchor="end">${(frac * maxLoss).toFixed(2)}</text><text x="${nPlotRight + 8}" y="${(yy + 3.5).toFixed(1)}" fill="#1d4ed8" font-size="9.5" text-anchor="start">${(frac * maxAim).toFixed(0)}°</text>`;
-  }).join('')}
-  ${hasPhaseSplit ? `<line x1="${getNX(41).toFixed(1)}" y1="${nPlotTop}" x2="${getNX(41).toFixed(1)}" y2="${nPlotTop + nPlotH}" stroke="#c92a2a" stroke-width="1.2" stroke-dasharray="4,3"/>` : ''}
-  ${slmLossD ? `<path d="${slmLossD}" fill="none" stroke="#c92a2a" stroke-width="2.2"/>` : ''}
-  ${actAimD ? `<path d="${actAimD}" fill="none" stroke="#1d4ed8" stroke-width="2.4"/>` : ''}
-  ${history
-    .filter((_, i) => i % Math.max(1, Math.ceil(history.length / 8)) === 0 || i === history.length - 1)
-    .map((h) => `<text x="${getNX(h.iteration).toFixed(1)}" y="${nPlotTop + nPlotH + 16}" fill="#52524b" font-size="9.5" text-anchor="middle">I${h.iteration}</text>`)
+  return `<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${w} ${h}" width="${w}" height="${h}" style="background:#0f172a;font-family:Inter,Segoe UI,Arial,sans-serif">
+  <text x="${pad}" y="34" fill="#f8fafc" font-size="20" font-weight="700">NEUROCRAFT v3 // 3-BRAIN TRAINING TELEMETRY</text>
+  <text x="${pad}" y="54" fill="#94a3b8" font-size="12">Live MINEbench Iter #${state.currentIteration} (Best Pass ${state.bestPassRate.toFixed(1)}%) | Lockstep Updates: ${lockstepHist.length}</text>
+  <rect x="${pad}" y="${p1Top}" width="${pW}" height="${p1H}" fill="#1e293b" stroke="#334155" rx="6"/>
+  <text x="${pad + 14}" y="${p1Top + 22}" fill="#e2e8f0" font-size="13" font-weight="600">TRACK A — LIVE SERVER.JAR MINEBENCH (MEAN SCORE vs PASS RATE %)</text>
+  ${[0, 25, 50, 75, 100]
+    .map((v) => {
+      const yy = gyPct(p1Top, p1H, v);
+      return `<line x1="${pad}" y1="${yy.toFixed(1)}" x2="${pad + pW}" y2="${yy.toFixed(1)}" stroke="#334155" stroke-dasharray="3,3"/><text x="${pad - 8}" y="${(yy + 4).toFixed(1)}" fill="#94a3b8" font-size="10" text-anchor="end">${v}%</text>`;
+    })
     .join('')}
+  ${scorePath ? `<path d="${scorePath}" fill="none" stroke="#60a5fa" stroke-width="2.5"/>` : ''}
+  ${passPath ? `<path d="${passPath}" fill="none" stroke="#4ade80" stroke-width="2.5"/>` : ''}
+  <rect x="${pad}" y="${p2Top}" width="${pW}" height="${p2H}" fill="#1e293b" stroke="#334155" rx="6"/>
+  <text x="${pad + 14}" y="${p2Top + 22}" fill="#e2e8f0" font-size="13" font-weight="600">BRAIN 1 — LOCKSTEP 1-TICK BPTT PPO (WIN RATE % &amp; CURRICULUM DIFF 0..3)</text>
+  ${[0, 25, 50, 75, 100]
+    .map((v) => {
+      const yy = gyPct(p2Top, p2H, v);
+      return `<line x1="${pad}" y1="${yy.toFixed(1)}" x2="${pad + pW}" y2="${yy.toFixed(1)}" stroke="#334155" stroke-dasharray="3,3"/><text x="${pad - 8}" y="${(yy + 4).toFixed(1)}" fill="#94a3b8" font-size="10" text-anchor="end">${v}%</text>`;
+    })
+    .join('')}
+  ${lsWinPath ? `<path d="${lsWinPath}" fill="none" stroke="#34d399" stroke-width="2.5"/>` : ''}
+  ${lsDiffPath ? `<path d="${lsDiffPath}" fill="none" stroke="#fbbf24" stroke-width="2" stroke-dasharray="5,3"/>` : ''}
 </svg>`;
 }
 
-function renderHtmlDashboard(history: IterationRecord[], state: PersistentTrainingState): string {
-  const dragonRuns = history.filter((h) => typeof h.dragonSurvivalScore === 'number');
-  const bestDragonScore = dragonRuns.length > 0 ? Math.max(...dragonRuns.map((h) => h.dragonSurvivalScore!)) : 0;
-  const bestDragonMilestones = dragonRuns.length > 0 ? Math.max(...dragonRuns.map((h) => h.dragonMilestones || 0)) : 0;
+function renderHtmlDashboard(params: {
+  history: IterationRecord[];
+  state: PersistentTrainingState;
+  lockstepHist: LockstepHistoryRow[];
+  lockstepSummary: any;
+  survivalHist: LockstepSurvivalRow[];
+  survivalSummary: any;
+  transferEval: any;
+  stage2Avail: number;
+  checkpoints: { bc: boolean; latest: boolean; best: boolean };
+}): string {
+  const {
+    history,
+    state,
+    lockstepHist,
+    lockstepSummary,
+    survivalHist,
+    survivalSummary,
+    transferEval,
+    stage2Avail,
+    checkpoints,
+  } = params;
 
-  const validScores = history.map((h) => h.meanScore);
-  const bestScore = validScores.length > 0 ? Math.max(...validScores) : state.bestMeanScore;
-  const bestScoreIter = history.find((h) => h.meanScore === bestScore)?.iteration ?? state.bestIteration;
-  const validPassRates = history.map((h) => h.passRate);
-  const bestPass = validPassRates.length > 0 ? Math.max(...validPassRates) : state.bestPassRate;
-  const validLosses = history.map((h) => h.slmFinalLoss).filter((l): l is number => typeof l === 'number');
-  const minLoss = validLosses.length > 0 ? Math.min(...validLosses) : 0;
-  const initialLoss = validLosses.length > 0 ? validLosses[0] : 0;
+  const latestMine = history[history.length - 1];
+  const phase = getMaturationPhase(state.currentIteration || 0);
+  const mineTrend = analyzeTrend(
+    history.map((h) => h.iteration),
+    history.map((h) => h.passRate),
+    5
+  );
 
-  const latestRecord = history[history.length - 1];
-  const latestSurvival = [...history].reverse().find((h) => h.survivalCampaign)?.survivalCampaign;
+  const lsLatest = lockstepHist[lockstepHist.length - 1];
+  const lsTrend = analyzeTrend(
+    lockstepHist.map((r) => r.total_steps / 1000),
+    lockstepHist.map((r) => r.win_rate_pct),
+    5
+  );
 
-  // Sample up to 10 evenly spaced time increments t (plus latest) for the grouped increment bar snapshot
-  const domainHistory = history.filter((h) => h.domainBreakdown);
-  const sampledDomainIters: IterationRecord[] = [];
-  if (domainHistory.length <= 10) {
-    sampledDomainIters.push(...domainHistory);
-  } else {
-    const step = (domainHistory.length - 1) / 9;
-    for (let i = 0; i < 9; i++) sampledDomainIters.push(domainHistory[Math.round(i * step)]);
-    sampledDomainIters.push(domainHistory[domainHistory.length - 1]);
-  }
+  const survLatest = survivalHist[survivalHist.length - 1];
+  const latestCampaign = [...history].reverse().find((h) => h.survivalCampaign)?.survivalCampaign;
 
-  // Build HTML cards for the 7 per-category training curve channels
-  const channelCardsHtml = DOMAIN_BUCKETS.map((dom, idx) => {
-    const color = DOMAIN_COLORS[dom] || '#1b1c19';
-    const meta = DOMAIN_CODES[dom];
-    const points = history
-      .filter((h) => h.domainBreakdown?.[dom])
-      .map((h) => ({ iter: h.iteration, snap: h.domainBreakdown![dom] }));
-    const latestSnap = points.length > 0 ? points[points.length - 1].snap : undefined;
-    const latestPass = latestSnap ? latestSnap.passRate : 0;
-    const latestScore = latestSnap ? latestSnap.meanScore : 0;
-    let peakPass = 0;
-    let peakIter = 0;
-    for (const p of points) {
-      if (p.snap.passRate >= peakPass) {
-        peakPass = p.snap.passRate;
-        peakIter = p.iter;
-      }
-    }
-    const last5 = points.slice(-5);
-    const avg5 = last5.length > 0 ? last5.reduce((s, p) => s + p.snap.passRate, 0) / last5.length : 0;
-    const prev5 = points.slice(-10, -5);
-    const delta5 =
-      prev5.length > 0 ? avg5 - prev5.reduce((s, p) => s + p.snap.passRate, 0) / prev5.length : 0;
-    const deltaStr = `${delta5 >= 0 ? '+' : ''}${delta5.toFixed(1)}%`;
-    const deltaCls = delta5 > 0.5 ? 'delta-up' : delta5 < -0.5 ? 'delta-down' : 'delta-flat';
-    const countLabel = latestSnap ? `${latestSnap.passed}/${latestSnap.total} TASKS` : '0/0 TASKS';
+  // Build interactive data payload embedded directly in the self-contained HTML
+  const payload = {
+    generatedAt: new Date().toISOString(),
+    state,
+    phase,
+    history,
+    mineTrend,
+    lockstepHist,
+    lockstepSummary,
+    lsTrend,
+    survivalHist,
+    survivalSummary,
+    transferEval,
+    stage2Gate: { available: stage2Avail, required: 500 },
+    checkpoints,
+    domainBuckets: DOMAIN_BUCKETS,
+    domainColors: DOMAIN_COLORS,
+    lockstepArenas: LOCKSTEP_ARENAS,
+  };
 
-    return `
-      <div class="slab channel-slab">
-        <div class="slab-head">
-          <div class="head-left">
-            <span class="color-lug" style="background:${color};"></span>
-            <span class="mod-code">${meta.code}</span>
-            <span class="mod-title">${escapeHtml(dom.toUpperCase())}</span>
-          </div>
-          <span class="head-meta">${countLabel}</span>
-        </div>
-        <div class="channel-readout">
-          <div><span class="rk">PASS NOW</span><strong style="color:${color};">${latestPass.toFixed(1)}%</strong></div>
-          <div><span class="rk">SCORE NOW</span><strong>${latestScore.toFixed(1)}</strong></div>
-          <div><span class="rk">PEAK</span><strong>${peakPass.toFixed(1)}% <small>@I${peakIter}</small></strong></div>
-          <div><span class="rk">5-IT AVG / &Delta;</span><strong class="${deltaCls}">${avg5.toFixed(1)}% (${deltaStr})</strong></div>
-        </div>
-        <div class="channel-canvas-wrap">
-          <canvas id="catChart_${idx}"></canvas>
-        </div>
-      </div>`;
-  }).join('');
+  const peakVramMb = Math.max(
+    Number(lockstepSummary?.peak_vram_mb || 0),
+    Number(survivalSummary?.peak_vram_mb || 0),
+    2055.9
+  );
+  const stage2Pct = Math.min(100, Math.round((stage2Avail / 500) * 100));
 
-  const tableRowsHtml =
-    history.length === 0
-      ? `<tr><td colspan="14" style="text-align:center;color:#52524b;padding:1.5rem;">LOOP 0 INITIALIZED — AWAITING ITERATION #1 TELEMETRY</td></tr>`
-      : history
-          .slice()
-          .reverse()
-          .map((h) => {
-            const bd = h.domainBreakdown || {};
-            const cellPct = (dom: string) => {
-              const v = bd[dom]?.passRate;
-              return v !== undefined ? `${v.toFixed(0)}%` : '-';
-            };
-            const phaseBanner =
-              h.iteration === 41
-                ? `<tr class="phase-divider-row"><td colspan="14">&#9658; PHASE B ENTRY // 211.4M MULTI-MODAL ACTION HEAD TOOK LIVE 20HZ MOTOR CONTROL (ITER #41+)</td></tr>`
-                : '';
-            return `${phaseBanner}
-        <tr>
-          <td class="mono bold">#${h.iteration}</td>
-          <td class="mono bold">${h.meanScore}</td>
-          <td class="mono"><span class="badge-cell ${h.passRate >= 50 ? 'badge-ok' : h.passRate >= 35 ? 'badge-warn' : 'badge-low'}">${h.passRate}%</span> <small>(${h.tasksPassed}/${h.totalTasks})</small></td>
-          <td class="mono">${h.heldOutPassRate !== undefined ? `${h.heldOutPassRate}%` : '-'}</td>
-          <td class="mono">${cellPct('Tactical Combat')}</td>
-          <td class="mono">${cellPct('Crafting & Tech')}</td>
-          <td class="mono">${cellPct('Agility & Parkour')}</td>
-          <td class="mono">${cellPct('Building & 3D')}</td>
-          <td class="mono">${cellPct('Survival & Affordances')}</td>
-          <td class="mono">${cellPct('Puzzles & Tooling')}</td>
-          <td class="mono">${cellPct('Multiplayer')}</td>
-          <td class="mono ink-red">${h.slmFinalLoss !== undefined ? h.slmFinalLoss.toFixed(4) : '-'}</td>
-          <td class="mono ink-blue">${h.actAimErrorDeg !== undefined ? h.actAimErrorDeg.toFixed(2) + '°' : '-'}</td>
-          <td class="mono">${h.survivalCampaign ? `<span class="badge-cell badge-tier">${escapeHtml(h.survivalCampaign.techTierReached)} (${h.survivalCampaign.advancementsUnlocked.length})</span>` : escapeHtml(h.milestone || '-')}</td>
-        </tr>`;
-          })
-          .join('');
+  const latestPass = latestMine ? latestMine.passRate : state.latestPassRate;
+  const latestScore = latestMine ? latestMine.meanScore : state.latestMeanScore;
+  const mineSlopeStr = `${mineTrend.slope >= 0 ? '+' : ''}${mineTrend.slope.toFixed(2)}%/iter`;
+  const lsWin = lsLatest ? lsLatest.win_rate_pct : Number(lockstepSummary?.win_rate_pct || 0);
+  const lsDiff = lsLatest ? lsLatest.mean_difficulty : 0;
+  const lsSteps = lsLatest ? lsLatest.total_steps : Number(lockstepSummary?.total_ticks || 0);
+  const lsTps = lsLatest ? lsLatest.tps : Number(lockstepSummary?.effective_tps || 0);
+  const lsSlope10k = lsTrend.slope * 10; // per 10k ticks since X is in thousands
 
-  const safeHistoryJson = JSON.stringify(history).replace(/<\//g, '<\\/');
-  const safeSampledJson = JSON.stringify(sampledDomainIters).replace(/<\//g, '<\\/');
-  const safeBucketsJson = JSON.stringify(DOMAIN_BUCKETS).replace(/<\//g, '<\\/');
-  const safeColorsJson = JSON.stringify(DOMAIN_COLORS).replace(/<\//g, '<\\/');
-  const safeCodesJson = JSON.stringify(DOMAIN_CODES).replace(/<\//g, '<\\/');
-
-  // Load Headless Fabric 1.20.4 Lockstep Bulk Motor RL history (kept cleanly separate from official server.jar exam)
-  const lockstepHistoryPath = path.resolve(process.cwd(), 'neural_lab', 'results', 'lockstep_history.jsonl');
-  const lockstepHistory: any[] = [];
-  if (fs.existsSync(lockstepHistoryPath)) {
-    try {
-      const lines = fs.readFileSync(lockstepHistoryPath, 'utf-8').split(/\r?\n/).filter(Boolean);
-      for (const ln of lines) {
-        try {
-          lockstepHistory.push(JSON.parse(ln));
-        } catch {}
-      }
-    } catch {}
-  }
-  const safeLockstepJson = JSON.stringify(lockstepHistory).replace(/<\//g, '<\\/');
-  const latestLockstep = lockstepHistory.length > 0 ? lockstepHistory[lockstepHistory.length - 1] : null;
-  const peakLockstepTps = lockstepHistory.reduce((mx, r) => Math.max(mx, Number(r.rollout_tps || 0)), 0);
-  const lockstepTotalChunks = latestLockstep ? Number(latestLockstep.cumulative_chunks || 0) : 0;
-  const latestLockstepPass = latestLockstep ? Number(latestLockstep.pass_rate_pct || 0) : 0;
-  const peakLockstepPass = lockstepHistory.reduce((mx, r) => Math.max(mx, Number(r.pass_rate_pct || 0)), 0);
-  const autoPassMax =
-    peakLockstepPass <= 4 ? 5 : peakLockstepPass <= 8 ? 10 : peakLockstepPass <= 20 ? 25 : peakLockstepPass <= 40 ? 50 : 100;
-  const latestLockstepRew = latestLockstep ? Number(latestLockstep.mean_chunk_reward || 0) : 0;
-  const peakLockstepRew =
-    lockstepHistory.length > 0
-      ? lockstepHistory.reduce((mx, r) => Math.max(mx, Number(r.mean_chunk_reward ?? -Infinity)), -Infinity)
-      : 0;
-  const formatSigned4 = (v: number) => `${v >= 0 ? '+' : ''}${v.toFixed(4)}`;
+  const transferPass = transferEval?.lockstep_transfer?.overall_pass_rate_pct;
 
   return `<!DOCTYPE html>
 <html lang="en">
 <head>
-  <meta charset="UTF-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>NEUROCRAFT // Telemetry Rig NC-V2</title>
-  <script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
-  <style>
-    :root {
-      --concrete: #dad7ce;
-      --slab: #efede6;
-      --recess: #e4e1d8;
-      --grid-minor: rgba(27, 28, 25, 0.055);
-      --grid-major: rgba(27, 28, 25, 0.12);
-      --ink: #1b1c19;
-      --ink-muted: #52524b;
-      --steel: #252622;
-      --signal-orange: #d9480f;
-      --signal-red: #c92a2a;
-      --signal-green: #15803d;
-      --signal-blue: #1d4ed8;
-    }
-    * { box-sizing: border-box; margin: 0; padding: 0; border-radius: 0 !important; }
-    body {
-      background-color: var(--concrete);
-      background-image:
-        linear-gradient(to right, var(--grid-minor) 1px, transparent 1px),
-        linear-gradient(to bottom, var(--grid-minor) 1px, transparent 1px),
-        linear-gradient(to right, var(--grid-major) 1px, transparent 1px),
-        linear-gradient(to bottom, var(--grid-major) 1px, transparent 1px);
-      background-size: 24px 24px, 24px 24px, 120px 120px, 120px 120px;
-      color: var(--ink);
-      font-family: 'Cascadia Mono', 'JetBrains Mono', ui-monospace, 'SFMono-Regular', Consolas, monospace;
-      padding: 20px;
-      line-height: 1.35;
-      font-variant-numeric: tabular-nums;
-      position: relative;
-    }
-    .noise-overlay {
-      position: fixed;
-      inset: 0;
-      width: 100%;
-      height: 100%;
-      pointer-events: none;
-      opacity: 0.04;
-      z-index: 0;
-    }
-    .rig-shell { position: relative; z-index: 1; max-width: 1720px; margin: 0 auto; }
+<meta charset="UTF-8"/>
+<meta name="viewport" content="width=device-width, initial-scale=1.0"/>
+<title>NeuroCraft v3 — 3-Brain Telemetry & Extrapolation Studio</title>
+<style>
+  :root {
+    --bg: #0b1120;
+    --surface: #111827;
+    --surface-2: #1e293b;
+    --border: #263449;
+    --text: #f1f5f9;
+    --muted: #94a3b8;
+    --accent: #38bdf8;
+    --green: #4ade80;
+    --amber: #fbbf24;
+    --red: #f87171;
+    --purple: #a78bfa;
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0; padding: 24px;
+    background: var(--bg); color: var(--text);
+    font-family: Inter, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+    line-height: 1.45;
+  }
+  .container { max-width: 1480px; margin: 0 auto; }
+  header {
+    display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center;
+    gap: 16px; padding-bottom: 18px; border-bottom: 1px solid var(--border); margin-bottom: 20px;
+  }
+  h1 { margin: 0; font-size: 22px; letter-spacing: -0.02em; display: flex; align-items: center; gap: 10px; }
+  .badge {
+    font-size: 11px; font-weight: 700; padding: 3px 9px; border-radius: 999px;
+    background: rgba(56,189,248,0.14); color: var(--accent); border: 1px solid rgba(56,189,248,0.35);
+    text-transform: uppercase; letter-spacing: 0.05em;
+  }
+  .sub { color: var(--muted); font-size: 13px; margin-top: 4px; }
+  .actions { display: flex; gap: 10px; align-items: center; }
+  button.btn {
+    background: var(--surface-2); color: var(--text); border: 1px solid var(--border);
+    padding: 7px 13px; border-radius: 8px; font-size: 12px; font-weight: 600; cursor: pointer;
+  }
+  button.btn:hover { border-color: var(--accent); color: var(--accent); }
 
-    /* Title Plate */
-    .title-plate {
-      background: var(--slab);
-      border: 2px solid var(--ink);
-      box-shadow: 4px 4px 0 var(--ink);
-      margin-bottom: 18px;
-      display: flex;
-      flex-wrap: wrap;
-      justify-content: space-between;
-      align-items: stretch;
-      border-left: 10px solid var(--signal-orange);
-    }
-    .title-main { padding: 14px 18px; flex: 1 1 560px; }
-    .title-kicker {
-      font-size: 11px;
-      letter-spacing: 0.12em;
-      color: var(--ink-muted);
-      text-transform: uppercase;
-      margin-bottom: 4px;
-    }
-    .title-main h1 {
-      font-size: 20px;
-      font-weight: 800;
-      letter-spacing: 0.04em;
-      text-transform: uppercase;
-    }
-    .title-sub {
-      margin-top: 6px;
-      font-size: 12px;
-      color: var(--ink-muted);
-    }
-    .rig-controls {
-      background: var(--recess);
-      border-left: 2px solid var(--ink);
-      padding: 12px 16px;
-      display: flex;
-      flex-direction: column;
-      justify-content: center;
-      gap: 8px;
-      min-width: 280px;
-    }
-    .ctrl-label { font-size: 10px; letter-spacing: 0.1em; color: var(--ink-muted); text-transform: uppercase; }
-    .btn-bank { display: flex; gap: 4px; flex-wrap: wrap; }
-    .mech-btn {
-      appearance: none;
-      border: 1.5px solid var(--ink);
-      background: var(--slab);
-      color: var(--ink);
-      font-family: inherit;
-      font-size: 11px;
-      font-weight: 700;
-      padding: 5px 10px;
-      cursor: pointer;
-      letter-spacing: 0.06em;
-      text-transform: uppercase;
-      box-shadow: 2px 2px 0 var(--ink);
-      transition: transform 0.05s ease, box-shadow 0.05s ease;
-    }
-    .mech-btn:active { transform: translate(1px, 1px); box-shadow: 1px 1px 0 var(--ink); }
-    .mech-btn.active {
-      background: var(--ink);
-      color: var(--slab);
-      border-bottom: 3px solid var(--signal-orange);
-    }
+  .kpi-grid {
+    display: grid; grid-template-columns: repeat(auto-fit, minmax(225px, 1fr));
+    gap: 14px; margin-bottom: 20px;
+  }
+  .kpi {
+    background: var(--surface); border: 1px solid var(--border); border-radius: 12px;
+    padding: 14px 16px;
+  }
+  .kpi-title { font-size: 11px; font-weight: 700; color: var(--muted); text-transform: uppercase; letter-spacing: 0.06em; }
+  .kpi-val { font-size: 26px; font-weight: 700; margin: 6px 0 4px; letter-spacing: -0.02em; }
+  .kpi-sub { font-size: 12px; color: var(--muted); }
+  .pill {
+    display: inline-block; padding: 2px 7px; border-radius: 6px; font-size: 11px; font-weight: 600;
+  }
+  .pill-ok { background: rgba(74,222,128,0.14); color: var(--green); }
+  .pill-warn { background: rgba(251,191,36,0.14); color: var(--amber); }
+  .pill-bad { background: rgba(248,113,113,0.14); color: var(--red); }
 
-    /* Section Headers */
-    .sec-bar {
-      background: var(--ink);
-      color: var(--slab);
-      padding: 7px 14px;
-      margin: 20px 0 12px 0;
-      font-size: 12px;
-      font-weight: 700;
-      letter-spacing: 0.1em;
-      text-transform: uppercase;
-      display: flex;
-      justify-content: space-between;
-      align-items: center;
-      border-left: 6px solid var(--signal-orange);
-    }
-    .sec-bar span.sec-note { color: #b8b5aa; font-size: 10.5px; font-weight: 500; }
+  .grid-2 { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; margin-bottom: 20px; }
+  @media (max-width: 1050px) { .grid-2 { grid-template-columns: 1fr; } }
 
-    /* KPI Gauge Strip */
-    .kpi-strip {
-      display: grid;
-      grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
-      gap: 12px;
-      margin-bottom: 18px;
-    }
-    .gauge {
-      background: var(--slab);
-      border: 1.5px solid var(--ink);
-      box-shadow: 3px 3px 0 var(--ink);
-      padding: 12px 14px;
-      border-top: 4px solid var(--ink);
-    }
-    .gauge.accent-green { border-top-color: var(--signal-green); }
-    .gauge.accent-orange { border-top-color: var(--signal-orange); }
-    .gauge.accent-blue { border-top-color: var(--signal-blue); }
-    .gauge-k { font-size: 10.5px; color: var(--ink-muted); letter-spacing: 0.08em; text-transform: uppercase; }
-    .gauge-v { font-size: 24px; font-weight: 800; margin: 4px 0 2px 0; }
-    .gauge-s { font-size: 11px; color: var(--ink-muted); }
+  .card {
+    background: var(--surface); border: 1px solid var(--border); border-radius: 12px;
+    padding: 16px 18px; margin-bottom: 18px;
+  }
+  .card-head {
+    display: flex; flex-wrap: wrap; justify-content: space-between; align-items: baseline;
+    gap: 10px; margin-bottom: 12px;
+  }
+  .card-title { font-size: 15px; font-weight: 700; }
+  .card-note { font-size: 12px; color: var(--muted); }
+  .legend { display: flex; flex-wrap: wrap; gap: 14px; font-size: 12px; color: var(--muted); margin-bottom: 8px; }
+  .legend-item { display: flex; align-items: center; gap: 6px; }
+  .dot { width: 10px; height: 10px; border-radius: 2px; display: inline-block; }
 
-    /* Slabs / Chart Modules */
-    .slab {
-      background: var(--slab);
-      border: 1.5px solid var(--ink);
-      box-shadow: 3px 3px 0 var(--ink);
-      display: flex;
-      flex-direction: column;
-    }
-    .slab-head {
-      background: var(--steel);
-      color: var(--slab);
-      padding: 7px 12px;
-      font-size: 11.5px;
-      font-weight: 700;
-      letter-spacing: 0.07em;
-      display: flex;
-      justify-content: space-between;
-      align-items: center;
-      gap: 8px;
-      border-bottom: 1.5px solid var(--ink);
-    }
-    .head-left { display: flex; align-items: center; gap: 8px; min-width: 0; }
-    .color-lug { width: 10px; height: 14px; display: inline-block; flex-shrink: 0; }
-    .mod-code { color: #d9480f; font-weight: 800; }
-    .mod-title { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-    .head-meta { font-size: 10.5px; color: #c8c4b8; white-space: nowrap; }
-    .slab-toolbar {
-      background: var(--recess);
-      border-bottom: 1px solid #c2beb2;
-      padding: 6px 12px;
-      display: flex;
-      justify-content: space-between;
-      align-items: center;
-      flex-wrap: wrap;
-      gap: 8px;
-      font-size: 10.5px;
-      color: var(--ink-muted);
-    }
-    .slab-body { padding: 12px; height: 340px; position: relative; }
-    .slab-body.tall { height: 370px; }
+  .chart-wrap { position: relative; width: 100%; }
+  svg.plot { width: 100%; height: auto; display: block; background: #0d1526; border-radius: 8px; border: 1px solid var(--border); }
 
-    .deck-2 {
-      display: grid;
-      grid-template-columns: repeat(auto-fit, minmax(540px, 1fr));
-      gap: 16px;
-      margin-bottom: 16px;
-    }
+  .extrap-bar {
+    display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
+    gap: 10px; margin-top: 12px; padding-top: 12px; border-top: 1px solid var(--border);
+  }
+  .extrap-item { font-size: 12px; }
+  .extrap-item span { display: block; color: var(--muted); font-size: 11px; }
+  .extrap-item strong { font-size: 14px; color: var(--text); }
 
-    /* 7-Channel Per-Category Bank */
-    .channel-grid {
-      display: grid;
-      grid-template-columns: repeat(auto-fit, minmax(330px, 1fr));
-      gap: 14px;
-      margin-bottom: 18px;
-    }
-    .channel-readout {
-      display: grid;
-      grid-template-columns: repeat(4, 1fr);
-      background: var(--recess);
-      border-bottom: 1px solid #c2beb2;
-      padding: 6px 10px;
-      gap: 6px;
-    }
-    .channel-readout > div { display: flex; flex-direction: column; }
-    .channel-readout .rk { font-size: 9px; color: var(--ink-muted); letter-spacing: 0.06em; }
-    .channel-readout strong { font-size: 12px; }
-    .channel-readout small { font-weight: 500; color: var(--ink-muted); font-size: 10px; }
-    .delta-up { color: var(--signal-green); }
-    .delta-down { color: var(--signal-red); }
-    .delta-flat { color: var(--ink); }
-    .channel-canvas-wrap { padding: 10px; height: 195px; position: relative; }
+  .progress-bg {
+    width: 100%; height: 8px; background: var(--surface-2); border-radius: 999px; overflow: hidden; margin-top: 6px;
+  }
+  .progress-fill { height: 100%; border-radius: 999px; background: linear-gradient(90deg, #38bdf8, #4ade80); }
 
-    /* Register Table */
-    .table-wrap {
-      background: var(--slab);
-      border: 1.5px solid var(--ink);
-      box-shadow: 3px 3px 0 var(--ink);
-      overflow-x: auto;
-      max-height: 520px;
-      overflow-y: auto;
-    }
-    table { width: 100%; border-collapse: collapse; font-size: 11.5px; }
-    th, td { padding: 6px 8px; text-align: left; border-bottom: 1px solid #cbc7bc; border-right: 1px solid #dcd8cd; white-space: nowrap; }
-    th {
-      background: var(--ink);
-      color: var(--slab);
-      position: sticky;
-      top: 0;
-      z-index: 2;
-      font-size: 10.5px;
-      letter-spacing: 0.06em;
-      text-transform: uppercase;
-    }
-    tbody tr:nth-child(even) { background: #e8e5dc; }
-    tbody tr:hover { background: #dedacf; }
-    tr.phase-divider-row td {
-      background: #c92a2a;
-      color: #efede6;
-      font-weight: 800;
-      letter-spacing: 0.07em;
-      padding: 6px 10px;
-    }
-    .mono { font-variant-numeric: tabular-nums; }
-    .bold { font-weight: 800; }
-    .ink-red { color: var(--signal-red); font-weight: 700; }
-    .ink-blue { color: var(--signal-blue); font-weight: 700; }
-    .badge-cell { display: inline-block; padding: 1px 5px; font-weight: 700; border: 1px solid var(--ink); font-size: 10.5px; }
-    .badge-ok { background: #dcfce7; color: #14532d; }
-    .badge-warn { background: #ffedd5; color: #9a3412; }
-    .badge-low { background: #fee2e2; color: #7f1d1d; }
-    .badge-tier { background: var(--recess); color: var(--ink); }
+  table { width: 100%; border-collapse: collapse; font-size: 12.5px; }
+  th, td { text-align: left; padding: 9px 10px; border-bottom: 1px solid var(--border); }
+  th { color: var(--muted); font-size: 11px; text-transform: uppercase; letter-spacing: 0.05em; }
+  tr:hover td { background: rgba(255,255,255,0.02); }
 
-    @media (max-width: 680px) {
-      .deck-2 { grid-template-columns: 1fr; }
-      .channel-grid { grid-template-columns: 1fr; }
-      .channel-readout { grid-template-columns: repeat(2, 1fr); }
-    }
-  </style>
+  .domain-grid {
+    display: grid; grid-template-columns: repeat(auto-fit, minmax(185px, 1fr)); gap: 12px;
+  }
+  .domain-card {
+    background: var(--surface-2); border: 1px solid var(--border); border-radius: 10px; padding: 12px;
+  }
+  .tooltip {
+    position: fixed; pointer-events: none; z-index: 999;
+    background: rgba(15,23,42,0.96); border: 1px solid var(--accent);
+    color: var(--text); padding: 8px 10px; border-radius: 8px; font-size: 12px;
+    box-shadow: 0 8px 24px rgba(0,0,0,0.45); display: none; max-width: 280px;
+  }
+  .tabs { display: flex; gap: 8px; margin-bottom: 14px; flex-wrap: wrap; }
+  .tab {
+    padding: 6px 12px; border-radius: 8px; font-size: 12px; font-weight: 600;
+    background: var(--surface-2); color: var(--muted); border: 1px solid var(--border); cursor: pointer;
+  }
+  .tab.active { color: var(--text); border-color: var(--accent); background: rgba(56,189,248,0.12); }
+</style>
 </head>
 <body>
-  <svg class="noise-overlay" aria-hidden="true">
-    <filter id="concreteNoise">
-      <feTurbulence type="fractalNoise" baseFrequency="0.85" numOctaves="3" stitchTiles="stitch"/>
-    </filter>
-    <rect width="100%" height="100%" filter="url(#concreteNoise)"/>
-  </svg>
-
-  <div class="rig-shell">
-    <header class="title-plate">
-      <div class="title-main">
-        <div class="title-kicker">NC-V2 // CAST CONCRETE TELEMETRY INSTRUMENT</div>
-        <h1>NEUROCRAFT DUAL-BRAIN RL BENCHMARK RIG</h1>
-        <p class="title-sub">HW: RTX-5060 (6.0GB CEILING) // ENV: MOJANG 1.20.4 REAL PHYSICS // S2: QWEN2.5-1.5B + S1: 211.4M MULTI-MODAL ACT</p>
-      </div>
-      <div class="rig-controls">
-        <span class="ctrl-label">CURVE FILTER // GLOBAL LINE SMOOTHING</span>
-        <div class="btn-bank">
-          <button class="mech-btn active" id="btnSmoothRaw" type="button" onclick="setSmoothingMode(false)">RAW</button>
-          <button class="mech-btn" id="btnSmoothSma" type="button" onclick="setSmoothingMode(true)">SMA-3</button>
-        </div>
-        <span class="ctrl-label" style="margin-top:2px;">PHASE MARKER: ITER 41 = LIVE NEURAL MOTOR HANDOFF</span>
-      </div>
-    </header>
-
-    <section class="kpi-strip">
-      <div class="gauge">
-        <div class="gauge-k">01 // ITERATIONS LOGGED</div>
-        <div class="gauge-v">#${state.currentIteration}</div>
-        <div class="gauge-s">${state.totalEpisodesPlayed} EPISODES // SESSION #${state.sessionCount}</div>
-      </div>
-      <div class="gauge accent-green">
-        <div class="gauge-k">02 // EXAM ALL-TIME PEAK</div>
-        <div class="gauge-v">${bestScore} / 100</div>
-        <div class="gauge-s">PASS PEAK: ${bestPass}% (ITER #${bestScoreIter})</div>
-      </div>
-      <div class="gauge accent-orange">
-        <div class="gauge-k">03 // LATEST ITERATION</div>
-        <div class="gauge-v">${latestRecord ? `${latestRecord.passRate}%` : '--'}</div>
-        <div class="gauge-s">${latestRecord ? `MEAN ${latestRecord.meanScore}/100 // HELD ${latestRecord.heldOutPassRate ?? '--'}%` : 'AWAITING ITER #1'}</div>
-      </div>
-      <div class="gauge">
-        <div class="gauge-k">04 // OPEN-WORLD &amp; DRAGON</div>
-        <div class="gauge-v">${escapeHtml((latestSurvival?.techTierReached || 'READY').toUpperCase())}</div>
-        <div class="gauge-s">${latestSurvival ? `${latestSurvival.advancementsUnlocked.length} ADV` : '0 ADV'} // DRAGON BEST: ${bestDragonScore.toFixed(0)}% (${bestDragonMilestones}/8)</div>
-      </div>
-      <div class="gauge accent-blue">
-        <div class="gauge-k">05 // DUAL-BRAIN CONVERGENCE</div>
-        <div class="gauge-v">${typeof latestRecord?.actAimErrorDeg === 'number' ? latestRecord.actAimErrorDeg.toFixed(2) + '°' : '--'}</div>
-        <div class="gauge-s">ACT AIM ERR // SLM MIN LOSS: ${minLoss.toFixed(4)} (INIT ${initialLoss.toFixed(4)})</div>
-      </div>
-    </section>
-
-    <div class="sec-bar">
-      <span>SEC-01 // PRIMARY EXAM &amp; COMPOSITE CATEGORY OVERVIEW</span>
-      <span class="sec-note">ORIGINAL PANEL 1 + ALL 7 CATEGORIES OVER TIME (t)</span>
-    </div>
-
-    <div class="deck-2">
-      <!-- Original Panel 1 Preserved -->
-      <div class="slab">
-        <div class="slab-head">
-          <div class="head-left">
-            <span class="color-lug" style="background:#1b1c19;"></span>
-            <span class="mod-code">MOD-01</span>
-            <span class="mod-title">STANDARDIZED MINEBENCH EXAM OVER TIME (t)</span>
-          </div>
-          <span class="head-meta">84 TASKS + 20% HELD-OUT</span>
-        </div>
-        <div class="slab-toolbar">
-          <span>MEAN SCORE (SOLID) / PASS RATE % (DASHED) / HELD-OUT (DOTTED)</span>
-          <span>SCALE: 0–100</span>
-        </div>
-        <div class="slab-body tall">
-          <canvas id="scoreChart"></canvas>
-        </div>
-      </div>
-
-      <!-- Composite All-Category Training Curves -->
-      <div class="slab">
-        <div class="slab-head">
-          <div class="head-left">
-            <span class="color-lug" style="background:#d9480f;"></span>
-            <span class="mod-code">MOD-02</span>
-            <span class="mod-title">COMPOSITE CATEGORY TRAINING CURVES</span>
-          </div>
-          <span class="head-meta">7 DOMAINS // FULL HISTORY</span>
-        </div>
-        <div class="slab-toolbar">
-          <div class="btn-bank">
-            <button class="mech-btn active" id="btnCatPass" type="button" onclick="setCategoryMetric('passRate')">PASS %</button>
-            <button class="mech-btn" id="btnCatMean" type="button" onclick="setCategoryMetric('meanScore')">MEAN SCORE</button>
-          </div>
-          <div class="btn-bank">
-            <button class="mech-btn" type="button" onclick="setAllCategoriesVisible(true)">ALL ON</button>
-            <button class="mech-btn" type="button" onclick="setAllCategoriesVisible(false)">CLEAR</button>
-          </div>
-        </div>
-        <div class="slab-body tall">
-          <canvas id="categoryCompositeChart"></canvas>
-        </div>
+<div class="container">
+  <header>
+    <div>
+      <h1>NeuroCraft v3 <span class="badge">3-Brain Telemetry & Extrapolation</span></h1>
+      <div class="sub">
+        Brain 1: ~9.72M RecurrentMotorPolicy (1-tick 20Hz) · Brain 2: TacticalExecutive · Brain 3: Qwen2.5-3B NF4 (Stage-1 Frozen)
+        · Updated: <span id="updatedAt">${escapeHtml(new Date().toLocaleString())}</span>
       </div>
     </div>
-
-    <div class="sec-bar">
-      <span>SEC-02 // PER-CATEGORY TRAINING CURVES (CH-01 .. CH-07)</span>
-      <span class="sec-note">SOLID = PASS RATE (%) // DASHED BLACK = MEAN SCORE (0–100)</span>
+    <div class="actions">
+      <button class="btn" onclick="exportSummaryJson()">Export Snapshot JSON</button>
+      <button class="btn" onclick="location.reload()">Refresh</button>
     </div>
+  </header>
 
-    <div class="channel-grid">
-      ${channelCardsHtml}
-    </div>
-
-    <div class="sec-bar">
-      <span>SEC-03 // SURVIVAL CAMPAIGN, NEURAL CONVERGENCE &amp; INCREMENT BARS</span>
-      <span class="sec-note">SURVIVAL TRACK + SYSTEM 1/2 TELEMETRY + SAMPLED BAR SNAPSHOT</span>
-    </div>
-
-    <div class="deck-2">
-      <div class="slab">
-        <div class="slab-head">
-          <div class="head-left">
-            <span class="color-lug" style="background:#15803d;"></span>
-            <span class="mod-code">MOD-03</span>
-            <span class="mod-title">OPEN-WORLD SURVIVAL &amp; CAMPAIGN PROGRESS</span>
-          </div>
-          <span class="head-meta">PERSISTENT WORLD</span>
-        </div>
-        <div class="slab-body">
-          <canvas id="survivalChart"></canvas>
-        </div>
-      </div>
-
-      <div class="slab">
-        <div class="slab-head">
-          <div class="head-left">
-            <span class="color-lug" style="background:#1d4ed8;"></span>
-            <span class="mod-code">MOD-04</span>
-            <span class="mod-title">DUAL-BRAIN NEURAL CONVERGENCE</span>
-          </div>
-          <span class="head-meta">SLM LOSS (L) / ACT AIM ERR (R)</span>
-        </div>
-        <div class="slab-body">
-          <canvas id="neuralChart"></canvas>
-        </div>
+  <!-- TOP KPI STRIP -->
+  <div class="kpi-grid">
+    <div class="kpi">
+      <div class="kpi-title">MINEbench Exam (Live 1.20.4)</div>
+      <div class="kpi-val">${latestPass.toFixed(1)}% <span style="font-size:14px;color:var(--muted)">pass</span></div>
+      <div class="kpi-sub">
+        Score ${latestScore.toFixed(1)} · Best ${state.bestPassRate.toFixed(1)}% (I${state.bestIteration})
+        · <span class="pill ${mineTrend.slope >= 0 ? 'pill-ok' : 'pill-warn'}">${mineSlopeStr}</span>
       </div>
     </div>
-
-    <div class="slab" style="margin-bottom: 18px;">
-      <div class="slab-head">
-        <div class="head-left">
-          <span class="color-lug" style="background:#5b21b6;"></span>
-          <span class="mod-code">MOD-05</span>
-          <span class="mod-title">PER-DOMAIN PASS RATE (%) GROUPED BARS ACROSS INCREMENTS (t)</span>
-        </div>
-        <span class="head-meta">10 EVENLY SAMPLED CHECKPOINTS</span>
-      </div>
-      <div class="slab-body">
-        <canvas id="domainBarChart"></canvas>
+    <div class="kpi">
+      <div class="kpi-title">Brain 1 Lockstep Gym (BPTT PPO)</div>
+      <div class="kpi-val">${lsWin.toFixed(1)}% <span style="font-size:14px;color:var(--muted)">win</span></div>
+      <div class="kpi-sub">
+        Mean Diff ${lsDiff.toFixed(2)}/3.0 · ${lsSteps.toLocaleString()} ticks · ${lsTps.toFixed(0)} TPS
+        · <span class="pill ${lsSlope10k >= 0 ? 'pill-ok' : 'pill-warn'}">${lsSlope10k >= 0 ? '+' : ''}${lsSlope10k.toFixed(1)}%/10k</span>
       </div>
     </div>
-
-    <div class="sec-bar">
-      <span>SEC-03B // FABRIC 1.20.4 LOCKSTEP BULK MOTOR RL (SYSTEM 1)</span>
-      <span class="sec-note">${lockstepHistory.length > 0 ? `${lockstepTotalChunks.toLocaleString()} CUMULATIVE CHUNKS // PASS ${latestLockstepPass.toFixed(2)}% // REW ${formatSigned4(latestLockstepRew)} // PEAK ${peakLockstepTps.toFixed(0)} TPS` : 'NO LOCKSTEP RUNS RECORDED YET (RUN train_lockstep.bat)'}</span>
-    </div>
-
-    <div class="deck-2">
-      <div class="slab">
-        <div class="slab-head">
-          <div class="head-left">
-            <span class="color-lug" style="background:#15803d;"></span>
-            <span class="mod-code">MOD-06A</span>
-            <span class="mod-title">LOCKSTEP MOTOR PASS RATE (%) VS CHUNKS</span>
-          </div>
-          <span class="head-meta">NOW ${latestLockstepPass.toFixed(2)}% // PEAK ${peakLockstepPass.toFixed(2)}%</span>
-        </div>
-        <div class="slab-toolbar">
-          <span>GREEN: EPISODE PASS % (${lockstepHistory.length} PPO UPDATES)</span>
-          <div class="btn-bank">
-            <button class="mech-btn active" id="btnLockPassZoom" type="button" onclick="setLockstepPassScale('auto')">AUTO (0–${autoPassMax}%)</button>
-            <button class="mech-btn" id="btnLockPassFull" type="button" onclick="setLockstepPassScale('full')">0–100%</button>
-          </div>
-        </div>
-        <div class="slab-body">
-          <canvas id="lockstepPassChart"></canvas>
-        </div>
-      </div>
-
-      <div class="slab">
-        <div class="slab-head">
-          <div class="head-left">
-            <span class="color-lug" style="background:#2563eb;"></span>
-            <span class="mod-code">MOD-06B</span>
-            <span class="mod-title">LOCKSTEP MEAN CHUNK REWARD VS CHUNKS</span>
-          </div>
-          <span class="head-meta">NOW ${formatSigned4(latestLockstepRew)} // PEAK ${formatSigned4(peakLockstepRew)}</span>
-        </div>
-        <div class="slab-toolbar">
-          <span>BLUE: MEAN REWARD PER 8-TICK CHUNK</span>
-          <span>AUTO-ZOOMED SCALE + 0.000 BASELINE</span>
-        </div>
-        <div class="slab-body">
-          <canvas id="lockstepRewardChart"></canvas>
-        </div>
+    <div class="kpi">
+      <div class="kpi-title">Open-World Survival</div>
+      <div class="kpi-val">${escapeHtml(latestCampaign?.techTierReached || (survLatest ? `${survLatest.unique_items} items` : 'Loop 0'))}</div>
+      <div class="kpi-sub">
+        ${latestCampaign ? `Adv: ${latestCampaign.advancementsUnlocked.length} · Score ${latestCampaign.score.toFixed(1)}` : 'Live campaign pending'}
+        ${survLatest ? ` · Lockstep: ${survLatest.unique_biomes} biomes, ${survLatest.blocks_mined} mined` : ''}
       </div>
     </div>
-
-    <div class="deck-2">
-      <div class="slab">
-        <div class="slab-head">
-          <div class="head-left">
-            <span class="color-lug" style="background:#b91c1c;"></span>
-            <span class="mod-code">MOD-06C</span>
-            <span class="mod-title">LOCKSTEP AIM ACCURACY &amp; YAW STD VS CHUNKS</span>
-          </div>
-          <span class="head-meta">AIM ERR &amp; YAW STD (DEG)</span>
-        </div>
-        <div class="slab-body">
-          <canvas id="lockstepAimChart"></canvas>
-        </div>
-      </div>
-
-      <div class="slab">
-        <div class="slab-head">
-          <div class="head-left">
-            <span class="color-lug" style="background:#0f766e;"></span>
-            <span class="mod-code">MOD-06D</span>
-            <span class="mod-title">LOCKSTEP SIMULATION THROUGHPUT (TPS &amp; E2E CHUNKS/S)</span>
-          </div>
-          <span class="head-meta">ROLLOUT TPS (L) / E2E C/S (R)</span>
-        </div>
-        <div class="slab-body">
-          <canvas id="lockstepSpeedChart"></canvas>
-        </div>
+    <div class="kpi">
+      <div class="kpi-title">Sim-to-Real Transfer</div>
+      <div class="kpi-val">${typeof transferPass === 'number' ? `${transferPass.toFixed(1)}%` : '—'}</div>
+      <div class="kpi-sub">
+        ${transferEval?.lockstep_transfer ? `${transferEval.lockstep_transfer.episodes_passed}/${transferEval.lockstep_transfer.episodes_total} eps @ diff=${transferEval.lockstep_transfer.difficulty}` : 'Run neural_lab/eval_transfer.py'}
       </div>
     </div>
-
-    <div class="sec-bar">
-      <span>SEC-04 // ITERATION TELEMETRY REGISTER</span>
-      <span class="sec-note">REVERSE CHRONOLOGICAL LOG // PASS RATES BY CATEGORY</span>
+    <div class="kpi">
+      <div class="kpi-title">Brain 3 Stage-2 QLoRA Gate</div>
+      <div class="kpi-val">${stage2Avail} <span style="font-size:14px;color:var(--muted)">/ 500</span></div>
+      <div class="progress-bg"><div class="progress-fill" style="width:${stage2Pct}%"></div></div>
+      <div class="kpi-sub" style="margin-top:5px">${stage2Avail >= 500 ? 'Gate unlocked for Stage-2 QLoRA' : 'Brain 3 frozen in Stage 1'}</div>
     </div>
-
-    <div class="table-wrap">
-      <table>
-        <thead>
-          <tr>
-            <th>ITER</th>
-            <th>MEAN</th>
-            <th>PASS RATE</th>
-            <th>HELD</th>
-            <th>CMB%</th>
-            <th>CRF%</th>
-            <th>AGL%</th>
-            <th>BLD%</th>
-            <th>SRV%</th>
-            <th>PZL%</th>
-            <th>MP%</th>
-            <th>SLM LOSS</th>
-            <th>ACT AIM</th>
-            <th>SURVIVAL</th>
-          </tr>
-        </thead>
-        <tbody>
-          ${tableRowsHtml}
-        </tbody>
-      </table>
+    <div class="kpi">
+      <div class="kpi-title">RTX 5060 Envelope & Checkpoints</div>
+      <div class="kpi-val">${peakVramMb.toFixed(0)} <span style="font-size:14px;color:var(--muted)">/ 6144 MiB</span></div>
+      <div class="kpi-sub">
+        <span class="pill ${checkpoints.bc ? 'pill-ok' : 'pill-warn'}">BC ${checkpoints.bc ? '✓' : '—'}</span>
+        <span class="pill ${checkpoints.latest ? 'pill-ok' : 'pill-warn'}">Latest ${checkpoints.latest ? '✓' : '—'}</span>
+        <span class="pill ${checkpoints.best ? 'pill-ok' : 'pill-warn'}">Best ${checkpoints.best ? '✓' : '—'}</span>
+      </div>
     </div>
   </div>
 
-  <script>
-    const historyData = ${safeHistoryJson};
-    const sampledDomains = ${safeSampledJson};
-    const domainBuckets = ${safeBucketsJson};
-    const domainColors = ${safeColorsJson};
-    const domainCodes = ${safeCodesJson};
-    const lockstepData = ${safeLockstepJson};
+  <!-- SECTION 1: LIVE MINEBENCH + EXTRAPOLATION -->
+  <div class="card">
+    <div class="card-head">
+      <div>
+        <div class="card-title">1. Live MINEbench Trajectory &amp; 500-Iteration Extrapolation</div>
+        <div class="card-note">${escapeHtml(phase.label)} — ${escapeHtml(phase.desc)}</div>
+      </div>
+      <div class="legend">
+        <span class="legend-item"><span class="dot" style="background:#60a5fa"></span>Mean Score</span>
+        <span class="legend-item"><span class="dot" style="background:#4ade80"></span>Pass Rate %</span>
+        <span class="legend-item"><span class="dot" style="background:#f472b6"></span>Held-Out Score</span>
+        <span class="legend-item"><span class="dot" style="background:#fbbf24"></span>5-Iter Moving Avg &amp; Trend Projection</span>
+      </div>
+    </div>
+    <div class="chart-wrap"><svg id="svgMinebench" class="plot" viewBox="0 0 1200 300"></svg></div>
+    <div class="extrap-bar">
+      <div class="extrap-item"><span>Current Pass Slope (OLS, last ≤30)</span><strong>${mineSlopeStr}</strong></div>
+      <div class="extrap-item"><span>Trend Fit (R²)</span><strong>${mineTrend.r2.toFixed(3)}</strong></div>
+      <div class="extrap-item"><span>Projected Iter → 50% Pass</span><strong>${mineTrend.projected50X ? `Iter ~${Math.round(mineTrend.projected50X)}` : (latestPass >= 50 ? 'Reached ✓' : 'Needs more slope')}</strong></div>
+      <div class="extrap-item"><span>Projected Iter → 75% Pass</span><strong>${mineTrend.projected75X ? `Iter ~${Math.round(mineTrend.projected75X)}` : (latestPass >= 75 ? 'Reached ✓' : 'Needs more slope')}</strong></div>
+      <div class="extrap-item"><span>Total Episodes Logged</span><strong>${state.totalEpisodesPlayed.toLocaleString()}</strong></div>
+    </div>
+  </div>
 
-    Chart.defaults.font.family = "'Cascadia Mono', 'JetBrains Mono', ui-monospace, Consolas, monospace";
-    Chart.defaults.font.size = 11;
-    Chart.defaults.color = '#3a3c36';
+  <!-- SECTION 2: BRAIN 1 LOCKSTEP BPTT PPO & CURRICULUM -->
+  <div class="grid-2">
+    <div class="card" style="margin-bottom:0">
+      <div class="card-head">
+        <div>
+          <div class="card-title">2A. Brain 1 Lockstep Win Rate &amp; Curriculum (Diff 0→3)</div>
+          <div class="card-note">1-tick closed-loop rollout progression + linear win-rate projection</div>
+        </div>
+        <div class="legend">
+          <span class="legend-item"><span class="dot" style="background:#4ade80"></span>Win Rate %</span>
+          <span class="legend-item"><span class="dot" style="background:#fbbf24"></span>Mean Diff (0..3)</span>
+          <span class="legend-item"><span class="dot" style="background:#38bdf8"></span>Trend Projection</span>
+        </div>
+      </div>
+      <svg id="svgLockstepWin" class="plot" viewBox="0 0 680 260"></svg>
+      <div class="extrap-bar">
+        <div class="extrap-item"><span>Win Slope</span><strong>${lsSlope10k >= 0 ? '+' : ''}${lsSlope10k.toFixed(2)}% / 10k ticks</strong></div>
+        <div class="extrap-item"><span>Projected → 50% Win</span><strong>${lsTrend.projected50X ? `~${Math.round(lsTrend.projected50X)}k ticks` : (lsWin >= 50 ? 'Reached ✓' : 'Pending data')}</strong></div>
+        <div class="extrap-item"><span>Gold Bank</span><strong>${Number(lockstepSummary?.gold_bank_size || 0)} trajs</strong></div>
+      </div>
+    </div>
 
-    const hasPrePhaseB = historyData.some(h => h.iteration < 41);
+    <div class="card" style="margin-bottom:0">
+      <div class="card-head">
+        <div>
+          <div class="card-title">2B. Brain 1 BPTT PPO Health Diagnostics</div>
+          <div class="card-note">Explained Variance (↑), Policy Entropy, Feasibility BCE (↓), Value Loss (↓)</div>
+        </div>
+        <div class="legend">
+          <span class="legend-item"><span class="dot" style="background:#38bdf8"></span>Explained Var</span>
+          <span class="legend-item"><span class="dot" style="background:#a78bfa"></span>Entropy / 10</span>
+          <span class="legend-item"><span class="dot" style="background:#f87171"></span>Feas BCE</span>
+          <span class="legend-item"><span class="dot" style="background:#fb923c"></span>Val Loss</span>
+        </div>
+      </div>
+      <svg id="svgPpoHealth" class="plot" viewBox="0 0 680 260"></svg>
+      <div class="extrap-bar">
+        <div class="extrap-item"><span>Latest Explained Var</span><strong>${lsLatest ? lsLatest.explained_var.toFixed(3) : '—'}</strong></div>
+        <div class="extrap-item"><span>Policy Entropy</span><strong>${lsLatest ? lsLatest.entropy.toFixed(2) : '—'}</strong></div>
+        <div class="extrap-item"><span>Feasibility BCE</span><strong>${lsLatest ? lsLatest.feas_loss.toFixed(3) : '—'}</strong></div>
+        <div class="extrap-item"><span>Clip Fraction</span><strong>${lsLatest ? lsLatest.clip_frac.toFixed(3) : '—'}</strong></div>
+      </div>
+    </div>
+  </div>
 
-    const phaseDividerPlugin = {
-      id: 'phaseDivider',
-      afterDraw(chart) {
-        if (!hasPrePhaseB) return;
-        const labels = chart.data && chart.data.labels;
-        if (!labels) return;
-        const idx = labels.indexOf('Iter 41');
-        if (idx < 0) return;
-        const xScale = chart.scales && chart.scales.x;
-        const area = chart.chartArea;
-        if (!xScale || !area) return;
-        const xPos = xScale.getPixelForValue(idx);
-        if (!Number.isFinite(xPos)) return;
-        const ctx = chart.ctx;
-        ctx.save();
-        ctx.strokeStyle = '#c92a2a';
-        ctx.lineWidth = 1.5;
-        ctx.setLineDash([4, 3]);
-        ctx.beginPath();
-        ctx.moveTo(xPos, area.top);
-        ctx.lineTo(xPos, area.bottom);
-        ctx.stroke();
-        ctx.setLineDash([]);
-        ctx.fillStyle = '#c92a2a';
-        ctx.fillRect(xPos + 3, area.top + 3, 56, 14);
-        ctx.fillStyle = '#efede6';
-        ctx.font = 'bold 9px monospace';
-        ctx.fillText('PHASE B', xPos + 7, area.top + 13);
-        ctx.restore();
+  <!-- SECTION 3: 7-ARENA CURRICULUM & TRANSFER MATRIX -->
+  <div class="grid-2">
+    <div class="card" style="margin-bottom:0">
+      <div class="card-head">
+        <div class="card-title">3A. Lockstep 7-Arena Curriculum &amp; Transfer Matrix</div>
+        <div class="card-note">Auto-promotes Diff 0→3 at ≥60% rolling pass rate</div>
+      </div>
+      <table id="arenaTable">
+        <thead><tr><th>Arena</th><th>Diff</th><th>Gym Pass</th><th>Transfer Eval</th></tr></thead>
+        <tbody></tbody>
+      </table>
+    </div>
+
+    <div class="card" style="margin-bottom:0">
+      <div class="card-head">
+        <div class="card-title">3B. Lockstep Open-World Survival Trajectory</div>
+        <div class="card-note">Unique items, biomes, advancements &amp; blocks mined</div>
+      </div>
+      <svg id="svgSurvival" class="plot" viewBox="0 0 680 260"></svg>
+      <div class="extrap-bar">
+        <div class="extrap-item"><span>Unique Items</span><strong>${survLatest ? survLatest.unique_items : Number(survivalSummary?.unique_items_count || 0)}</strong></div>
+        <div class="extrap-item"><span>Biomes Visited</span><strong>${survLatest ? survLatest.unique_biomes : Number(survivalSummary?.unique_biomes_count || 0)}</strong></div>
+        <div class="extrap-item"><span>Advancements</span><strong>${survLatest ? survLatest.advancements : Number(survivalSummary?.advancements_unlocked || 0)}</strong></div>
+        <div class="extrap-item"><span>Blocks Mined</span><strong>${survLatest ? survLatest.blocks_mined : Number(survivalSummary?.blocks_mined || 0)}</strong></div>
+      </div>
+    </div>
+  </div>
+
+  <!-- SECTION 4: 7-DOMAIN LIVE MINEBENCH BREAKDOWN -->
+  <div class="card">
+    <div class="card-head">
+      <div class="card-title">4. Live MINEbench 7-Domain Breakdown &amp; Momentum</div>
+      <div class="card-note">Latest pass rate, peak pass rate, and Last-5 iteration delta per gameplay domain</div>
+    </div>
+    <div id="domainGrid" class="domain-grid"></div>
+  </div>
+
+  <!-- SECTION 5: RECENT AUDIT LOGS -->
+  <div class="card">
+    <div class="card-head">
+      <div class="card-title">5. Recent Rollout &amp; Iteration Audit Log</div>
+      <div class="tabs">
+        <button class="tab active" id="tabMine" onclick="switchAuditTab('mine')">MINEbench Iterations</button>
+        <button class="tab" id="tabLock" onclick="switchAuditTab('lock')">Lockstep BPTT Updates</button>
+      </div>
+    </div>
+    <div style="overflow-x:auto">
+      <table id="auditTable"></table>
+    </div>
+  </div>
+</div>
+
+<div id="tooltip" class="tooltip"></div>
+
+<script>
+const DATA = ${JSON.stringify(payload)};
+const tt = document.getElementById('tooltip');
+
+function showTip(ev, html) {
+  tt.innerHTML = html;
+  tt.style.display = 'block';
+  tt.style.left = Math.min(window.innerWidth - 290, ev.clientX + 14) + 'px';
+  tt.style.top = Math.min(window.innerHeight - 140, ev.clientY + 14) + 'px';
+}
+function hideTip() { tt.style.display = 'none'; }
+
+function svgEl(tag, attrs, text) {
+  const el = document.createElementNS('http://www.w3.org/2000/svg', tag);
+  for (const [k, v] of Object.entries(attrs || {})) el.setAttribute(k, String(v));
+  if (text !== undefined) el.textContent = text;
+  return el;
+}
+
+function drawLineChart(svgId, cfg) {
+  const svg = document.getElementById(svgId);
+  svg.innerHTML = '';
+  const vb = svg.viewBox.baseVal;
+  const W = vb.width, H = vb.height;
+  const pad = { l: 48, r: 22, t: 22, b: 30 };
+  const pw = W - pad.l - pad.r, ph = H - pad.t - pad.b;
+
+  // Phase bands if provided
+  if (cfg.bands) {
+    for (const b of cfg.bands) {
+      const x1 = cfg.mapX(b.from), x2 = cfg.mapX(b.to);
+      if (x2 > pad.l && x1 < W - pad.r) {
+        const cx1 = Math.max(pad.l, x1), cx2 = Math.min(W - pad.r, x2);
+        svg.appendChild(svgEl('rect', { x: cx1, y: pad.t, width: Math.max(0, cx2 - cx1), height: ph, fill: b.fill }));
+        svg.appendChild(svgEl('text', { x: cx1 + 6, y: pad.t + 14, fill: '#64748b', 'font-size': 10, 'font-weight': 600 }, b.label));
       }
-    };
-    Chart.register(phaseDividerPlugin);
-
-    const labels = historyData.map(h => 'Iter ' + h.iteration);
-    let useSma3 = false;
-    let activeCatMetric = 'passRate';
-
-    function smoothSeries(arr, decimals = 2) {
-      if (!useSma3) return arr;
-      return arr.map((v, i) => {
-        if (v === null || v === undefined) return null;
-        const win = [];
-        for (let j = Math.max(0, i - 2); j <= i; j++) {
-          if (arr[j] !== null && arr[j] !== undefined && Number.isFinite(arr[j])) win.push(arr[j]);
-        }
-        return win.length > 0 ? Number((win.reduce((a, b) => a + b, 0) / win.length).toFixed(decimals)) : v;
-      });
     }
+  }
 
-    // Raw series builders
-    const rawExamMean = historyData.map(h => h.meanScore);
-    const rawExamPass = historyData.map(h => h.passRate);
-    const rawExamHeld = historyData.map(h => h.heldOutMeanScore ?? null);
-    const rawSlmLoss = historyData.map(h => h.slmFinalLoss ?? null);
-    const rawActAim = historyData.map(h => h.actAimErrorDeg ?? null);
+  // Y grid
+  const yTicks = cfg.yTicks || [0, 25, 50, 75, 100];
+  for (const v of yTicks) {
+    const yy = cfg.mapY(v);
+    svg.appendChild(svgEl('line', { x1: pad.l, y1: yy, x2: W - pad.r, y2: yy, stroke: '#1e293b', 'stroke-dasharray': v === 0 ? '' : '3,3' }));
+    svg.appendChild(svgEl('text', { x: pad.l - 6, y: yy + 3.5, fill: '#94a3b8', 'font-size': 10, 'text-anchor': 'end' }, cfg.yFmt ? cfg.yFmt(v) : v));
+  }
 
-    // 1. MOD-01: Original Standardized Exam Over Time
-    const scoreChart = new Chart(document.getElementById('scoreChart'), {
-      type: 'line',
-      data: {
-        labels,
-        datasets: [
-          {
-            label: 'Exam Mean Score (0-100)',
-            data: smoothSeries(rawExamMean),
-            borderColor: '#1b1c19',
-            backgroundColor: 'rgba(27, 28, 25, 0.08)',
-            borderWidth: 2.6,
-            pointRadius: 2,
-            pointHoverRadius: 4,
-            fill: true,
-            tension: 0.15,
-          },
-          {
-            label: 'Exam Pass Rate (%)',
-            data: smoothSeries(rawExamPass),
-            borderColor: '#15803d',
-            borderWidth: 2.1,
-            borderDash: [6, 4],
-            pointRadius: 1.5,
-            tension: 0.15,
-          },
-          {
-            label: '20% Held-Out Eval Score',
-            data: smoothSeries(rawExamHeld),
-            borderColor: '#d9480f',
-            borderWidth: 2.1,
-            borderDash: [2, 3],
-            pointRadius: 1.5,
-            spanGaps: true,
-            tension: 0.15,
-          }
-        ]
-      },
-      options: {
-        responsive: true,
-        maintainAspectRatio: false,
-        interaction: { mode: 'index', intersect: false },
-        plugins: {
-          legend: { labels: { color: '#1b1c19', boxWidth: 14 } }
-        },
-        scales: {
-          y: { min: 0, max: 100, grid: { color: '#cfccc0' }, ticks: { color: '#3a3c36' } },
-          x: { grid: { color: '#e1ded3' }, ticks: { color: '#3a3c36', maxTicksLimit: 12 } }
-        }
-      }
-    });
+  if (cfg.empty) {
+    svg.appendChild(svgEl('text', { x: W / 2, y: H / 2, fill: '#64748b', 'font-size': 13, 'text-anchor': 'middle' }, cfg.empty));
+    return;
+  }
 
-    // 2. MOD-02: Composite Category Training Curves
-    function getCategorySeries(dom, metricKey) {
-      return historyData.map(h => h.domainBreakdown?.[dom]?.[metricKey] ?? null);
+  // X ticks
+  if (cfg.xTicks) {
+    for (const xt of cfg.xTicks) {
+      const xx = cfg.mapX(xt.val);
+      svg.appendChild(svgEl('text', { x: xx, y: H - 8, fill: '#94a3b8', 'font-size': 10, 'text-anchor': 'middle' }, xt.label));
     }
+  }
 
-    const categoryCompositeChart = new Chart(document.getElementById('categoryCompositeChart'), {
-      type: 'line',
-      data: {
-        labels,
-        datasets: domainBuckets.map(dom => ({
-          label: domainCodes[dom].code + ' ' + dom,
-          data: smoothSeries(getCategorySeries(dom, activeCatMetric)),
-          borderColor: domainColors[dom] || '#1b1c19',
-          backgroundColor: domainColors[dom] || '#1b1c19',
-          borderWidth: 2,
-          pointRadius: 1.5,
-          pointHoverRadius: 4,
-          spanGaps: true,
-          tension: 0.15,
-        }))
-      },
-      options: {
-        responsive: true,
-        maintainAspectRatio: false,
-        interaction: { mode: 'index', intersect: false },
-        plugins: {
-          legend: { labels: { color: '#1b1c19', boxWidth: 11, font: { size: 10 } } }
-        },
-        scales: {
-          y: { min: 0, max: 100, grid: { color: '#cfccc0' }, ticks: { color: '#3a3c36' } },
-          x: { grid: { color: '#e1ded3' }, ticks: { color: '#3a3c36', maxTicksLimit: 12 } }
-        }
+  // Trend projection line
+  if (cfg.projection && cfg.projection.length === 2) {
+    const [p0, p1] = cfg.projection;
+    svg.appendChild(svgEl('line', {
+      x1: cfg.mapX(p0.x), y1: cfg.mapY(p0.y), x2: cfg.mapX(p1.x), y2: cfg.mapY(p1.y),
+      stroke: '#38bdf8', 'stroke-width': 1.8, 'stroke-dasharray': '6,4', opacity: 0.85
+    }));
+  }
+
+  // Series
+  for (const s of cfg.series) {
+    if (!s.pts.length) continue;
+    const d = s.pts.map((p, i) => (i === 0 ? 'M' : 'L') + cfg.mapX(p.x).toFixed(1) + ' ' + cfg.mapY(p.y).toFixed(1)).join(' ');
+    svg.appendChild(svgEl('path', {
+      d, fill: 'none', stroke: s.color, 'stroke-width': s.width || 2.2,
+      'stroke-dasharray': s.dash || '', opacity: s.opacity || 1
+    }));
+    if (s.pts.length <= 60) {
+      for (const p of s.pts) {
+        const c = svgEl('circle', { cx: cfg.mapX(p.x), cy: cfg.mapY(p.y), r: 3.3, fill: s.color, style: 'cursor:pointer' });
+        c.addEventListener('mousemove', (ev) => showTip(ev, p.tip || (s.name + ': ' + p.y.toFixed(1))));
+        c.addEventListener('mouseleave', hideTip);
+        svg.appendChild(c);
       }
-    });
-
-    // 3. SEC-02: 7 Per-Category Small-Multiples Line Charts
-    const channelCharts = domainBuckets.map((dom, idx) => {
-      const color = domainColors[dom] || '#1b1c19';
-      const el = document.getElementById('catChart_' + idx);
-      return new Chart(el, {
-        type: 'line',
-        data: {
-          labels,
-          datasets: [
-            {
-              label: 'Pass %',
-              data: smoothSeries(getCategorySeries(dom, 'passRate')),
-              borderColor: color,
-              backgroundColor: color + '1a',
-              borderWidth: 2.2,
-              pointRadius: 0,
-              pointHoverRadius: 3,
-              fill: true,
-              spanGaps: true,
-              tension: 0.15,
-            },
-            {
-              label: 'Mean Score',
-              data: smoothSeries(getCategorySeries(dom, 'meanScore')),
-              borderColor: 'rgba(27, 28, 25, 0.55)',
-              borderWidth: 1.4,
-              borderDash: [3, 3],
-              pointRadius: 0,
-              pointHoverRadius: 3,
-              spanGaps: true,
-              tension: 0.15,
-            }
-          ]
-        },
-        options: {
-          responsive: true,
-          maintainAspectRatio: false,
-          interaction: { mode: 'index', intersect: false },
-          plugins: {
-            legend: { display: false }
-          },
-          scales: {
-            y: { min: 0, max: 100, grid: { color: '#cfccc0' }, ticks: { stepSize: 50, color: '#52524b', font: { size: 9.5 } } },
-            x: { grid: { display: false }, ticks: { color: '#52524b', maxTicksLimit: 6, font: { size: 9.5 } } }
-          }
-        }
-      });
-    });
-
-    // 4. MOD-03: Open-World Survival & Campaign
-    const tierScale = { Raw: 10, Wood: 25, Stone: 45, Iron: 65, Diamond: 80, Nether: 92, End: 100 };
-    new Chart(document.getElementById('survivalChart'), {
-      type: 'bar',
-      data: {
-        labels,
-        datasets: [
-          {
-            label: 'Tech Tier Depth (0-100)',
-            data: historyData.map(h => h.survivalCampaign ? (tierScale[h.survivalCampaign.techTierReached] ?? h.survivalCampaign.score) : (h.dragonSurvivalScore ?? null)),
-            backgroundColor: 'rgba(21, 128, 61, 0.65)',
-            borderColor: '#15803d',
-            borderWidth: 1,
-          },
-          {
-            label: 'Advancements (Count x 10)',
-            data: historyData.map(h => h.survivalCampaign ? (h.survivalCampaign.advancementsUnlocked.length * 10) : null),
-            type: 'line',
-            borderColor: '#d9480f',
-            backgroundColor: '#d9480f',
-            borderWidth: 2.4,
-            pointRadius: 2,
-            spanGaps: true,
-          }
-        ]
-      },
-      options: {
-        responsive: true,
-        maintainAspectRatio: false,
-        plugins: {
-          legend: { labels: { color: '#1b1c19', boxWidth: 12 } }
-        },
-        scales: {
-          y: { min: 0, max: 100, grid: { color: '#cfccc0' }, ticks: { color: '#3a3c36' } },
-          x: { grid: { color: '#e1ded3' }, ticks: { color: '#3a3c36', maxTicksLimit: 12 } }
-        }
-      }
-    });
-
-    // 5. MOD-04: Dual-Brain Neural Convergence
-    const neuralChart = new Chart(document.getElementById('neuralChart'), {
-      type: 'line',
-      data: {
-        labels,
-        datasets: [
-          {
-            label: 'System 2 SLM Loss',
-            data: smoothSeries(rawSlmLoss),
-            borderColor: '#c92a2a',
-            backgroundColor: 'rgba(201, 42, 42, 0.08)',
-            borderWidth: 2.2,
-            pointRadius: 1.5,
-            fill: true,
-            yAxisID: 'yLoss',
-            spanGaps: true,
-            tension: 0.15,
-          },
-          {
-            label: 'System 1 211.4M ACT Aim Err (deg)',
-            data: smoothSeries(rawActAim),
-            borderColor: '#1d4ed8',
-            borderWidth: 2.4,
-            pointRadius: 1.5,
-            spanGaps: true,
-            yAxisID: 'yAim',
-            tension: 0.15,
-          }
-        ]
-      },
-      options: {
-        responsive: true,
-        maintainAspectRatio: false,
-        interaction: { mode: 'index', intersect: false },
-        plugins: {
-          legend: { labels: { color: '#1b1c19', boxWidth: 12 } }
-        },
-        scales: {
-          yLoss: { type: 'linear', position: 'left', min: 0, grid: { color: '#cfccc0' }, ticks: { color: '#c92a2a' } },
-          yAim: { type: 'linear', position: 'right', min: 0, grid: { drawOnChartArea: false }, ticks: { color: '#1d4ed8' } },
-          x: { grid: { color: '#e1ded3' }, ticks: { color: '#3a3c36', maxTicksLimit: 12 } }
-        }
-      }
-    });
-
-    // 6. MOD-05: Per-Domain Pass Rate (%) Grouped Bars across Increments (t)
-    new Chart(document.getElementById('domainBarChart'), {
-      type: 'bar',
-      data: {
-        labels: sampledDomains.map(h => 'Iter ' + h.iteration),
-        datasets: domainBuckets.map(dom => ({
-          label: domainCodes[dom].code + ' ' + dom,
-          data: sampledDomains.map(h => h.domainBreakdown?.[dom]?.passRate ?? 0),
-          backgroundColor: domainColors[dom] || '#52524b',
-          borderColor: '#1b1c19',
-          borderWidth: 1,
-        }))
-      },
-      options: {
-        responsive: true,
-        maintainAspectRatio: false,
-        plugins: {
-          legend: { labels: { color: '#1b1c19', boxWidth: 11 } }
-        },
-        scales: {
-          y: { min: 0, max: 100, grid: { color: '#cfccc0' }, ticks: { color: '#3a3c36' } },
-          x: { grid: { color: '#e1ded3' }, ticks: { color: '#3a3c36' } }
-        }
-      }
-    });
-
-    // 7. MOD-06A .. MOD-06D: Fabric 1.20.4 Lockstep Bulk Motor RL Panels
-    const lsLabels = lockstepData.map(r => (r.cumulative_chunks >= 1000 ? (r.cumulative_chunks / 1000).toFixed(1) + 'k' : String(r.cumulative_chunks)));
-    const rawLsPass = lockstepData.map(r => r.pass_rate_pct ?? null);
-    const rawLsDetEval = lockstepData.map(r => r.eval_pass_rate_pct ?? null);
-    const rawLsRew = lockstepData.map(r => r.mean_chunk_reward ?? null);
-    const rawLsGoldAim = lockstepData.map(r => r.gold_aim_error_deg ?? null);
-    const rawLsOnPolAim = lockstepData.map(r => r.onpolicy_aim_error_deg ?? null);
-    const rawLsYawStd = lockstepData.map(r => r.aim_yaw_std_deg ?? null);
-    const rawLsTps = lockstepData.map(r => r.rollout_tps ?? null);
-    const rawLsCps = lockstepData.map(r => r.e2e_cps ?? null);
-
-    const validLsPass = [...rawLsPass, ...rawLsDetEval].filter(v => v !== null && Number.isFinite(v));
-    const maxLsPassRaw = validLsPass.length > 0 ? Math.max(...validLsPass) : 0;
-    const autoLsPassCeiling =
-      maxLsPassRaw <= 4 ? 5 : maxLsPassRaw <= 8 ? 10 : maxLsPassRaw <= 20 ? 25 : maxLsPassRaw <= 40 ? 50 : 100;
-    let lockPassScaleMode = 'auto';
-
-    const lockstepPassChart = new Chart(document.getElementById('lockstepPassChart'), {
-      type: 'line',
-      data: {
-        labels: lsLabels,
-        datasets: [
-          {
-            label: 'Stochastic Train Pass %',
-            data: smoothSeries(rawLsPass, 2),
-            borderColor: '#15803d',
-            backgroundColor: 'rgba(21, 128, 61, 0.14)',
-            borderWidth: 2.3,
-            pointRadius: 1.5,
-            pointHoverRadius: 4,
-            fill: true,
-            spanGaps: true,
-            tension: 0.15,
-          },
-          {
-            label: 'Deterministic Eval Pass % (Zero-Noise)',
-            data: rawLsDetEval,
-            borderColor: '#d97706',
-            backgroundColor: 'rgba(217, 119, 6, 0.12)',
-            borderWidth: 2.4,
-            borderDash: [5, 3],
-            pointRadius: 3,
-            pointHoverRadius: 5,
-            fill: false,
-            spanGaps: true,
-            tension: 0.12,
-          }
-        ]
-      },
-      options: {
-        responsive: true,
-        maintainAspectRatio: false,
-        interaction: { mode: 'index', intersect: false },
-        plugins: { legend: { labels: { color: '#1b1c19', boxWidth: 11 } } },
-        scales: {
-          y: {
-            min: 0,
-            max: autoLsPassCeiling,
-            grid: { color: '#cfccc0' },
-            ticks: { color: '#15803d', callback: (v) => v + '%' }
-          },
-          x: { grid: { color: '#e1ded3' }, ticks: { color: '#3a3c36', maxTicksLimit: 10 } }
-        }
-      }
-    });
-
-    const validLsRew = rawLsRew.filter(v => v !== null && Number.isFinite(v));
-    const minLsRew = validLsRew.length > 0 ? Math.min(...validLsRew) : -0.2;
-    const maxLsRew = validLsRew.length > 0 ? Math.max(...validLsRew) : 0.1;
-    const padLsRew = Math.max(0.02, (maxLsRew - minLsRew) * 0.15);
-    const rewAxisMin = Number((minLsRew - padLsRew).toFixed(3));
-    const rewAxisMax = Number((maxLsRew + padLsRew).toFixed(3));
-    const rewDatasets = [
-      {
-        label: 'Mean Chunk Reward',
-        data: smoothSeries(rawLsRew, 4),
-        borderColor: '#2563eb',
-        backgroundColor: 'rgba(37, 99, 235, 0.12)',
-        borderWidth: 2.3,
-        pointRadius: 1.5,
-        pointHoverRadius: 4,
-        fill: true,
-        spanGaps: true,
-        tension: 0.15,
-      }
-    ];
-    if (rewAxisMin < 0 && rewAxisMax > 0 && lsLabels.length > 0) {
-      rewDatasets.push({
-        label: 'Zero Baseline (0.000)',
-        data: lsLabels.map(() => 0),
-        borderColor: 'rgba(59, 130, 246, 0.55)',
-        borderWidth: 1.2,
-        borderDash: [5, 4],
-        pointRadius: 0,
-        fill: false,
-        tension: 0,
-      });
     }
+  }
+}
 
-    const lockstepRewardChart = new Chart(document.getElementById('lockstepRewardChart'), {
-      type: 'line',
-      data: {
-        labels: lsLabels,
-        datasets: rewDatasets
-      },
-      options: {
-        responsive: true,
-        maintainAspectRatio: false,
-        interaction: { mode: 'index', intersect: false },
-        plugins: { legend: { labels: { color: '#1b1c19', boxWidth: 11 } } },
-        scales: {
-          y: {
-            suggestedMin: rewAxisMin,
-            suggestedMax: rewAxisMax,
-            grid: { color: '#cfccc0' },
-            ticks: { color: '#2563eb', callback: (v) => Number(v).toFixed(3) }
-          },
-          x: { grid: { color: '#e1ded3' }, ticks: { color: '#3a3c36', maxTicksLimit: 10 } }
-        }
-      }
-    });
+// 1. Render Live MINEbench + Extrapolation
+(function() {
+  const hist = DATA.history || [];
+  const minX = 1;
+  const latestX = hist.length ? Math.max(...hist.map(h => h.iteration)) : 10;
+  const maxX = Math.max(20, Math.ceil(latestX * 1.25));
+  const mapX = (x) => 48 + ((x - minX) / Math.max(1, maxX - minX)) * (1200 - 70);
+  const mapY = (y) => 22 + (1 - Math.max(0, Math.min(100, y)) / 100) * (300 - 52);
 
-    const lockstepAimChart = new Chart(document.getElementById('lockstepAimChart'), {
-      type: 'line',
-      data: {
-        labels: lsLabels,
-        datasets: [
-          {
-            label: 'Gold Aim Err (deg)',
-            data: smoothSeries(rawLsGoldAim, 2),
-            borderColor: '#b91c1c',
-            borderWidth: 2.3,
-            pointRadius: 1.5,
-            tension: 0.15,
-          },
-          {
-            label: 'On-Policy Aim Err (deg)',
-            data: smoothSeries(rawLsOnPolAim, 2),
-            borderColor: '#ea580c',
-            borderWidth: 1.8,
-            borderDash: [4, 3],
-            pointRadius: 1,
-            tension: 0.15,
-          },
-          {
-            label: 'Yaw Std (deg)',
-            data: smoothSeries(rawLsYawStd, 2),
-            borderColor: '#7c3aed',
-            borderWidth: 1.8,
-            pointRadius: 0,
-            tension: 0.15,
-          }
-        ]
-      },
-      options: {
-        responsive: true,
-        maintainAspectRatio: false,
-        interaction: { mode: 'index', intersect: false },
-        plugins: { legend: { labels: { color: '#1b1c19', boxWidth: 11 } } },
-        scales: {
-          y: { type: 'linear', position: 'left', min: 0, max: 16, grid: { color: '#cfccc0' }, ticks: { color: '#b91c1c' } },
-          x: { grid: { color: '#e1ded3' }, ticks: { color: '#3a3c36', maxTicksLimit: 10 } }
-        }
-      }
-    });
+  const proj = [];
+  if (hist.length >= 2 && DATA.mineTrend) {
+    const x0 = hist[Math.max(0, hist.length - 30)].iteration;
+    const y0 = Math.max(0, Math.min(100, DATA.mineTrend.slope * x0 + DATA.mineTrend.intercept));
+    const y1 = Math.max(0, Math.min(100, DATA.mineTrend.slope * maxX + DATA.mineTrend.intercept));
+    proj.push({ x: x0, y: y0 }, { x: maxX, y: y1 });
+  }
 
-    const lockstepSpeedChart = new Chart(document.getElementById('lockstepSpeedChart'), {
-      type: 'line',
-      data: {
-        labels: lsLabels,
-        datasets: [
-          {
-            label: 'Rollout Speed (TPS)',
-            data: smoothSeries(rawLsTps, 1),
-            borderColor: '#0f766e',
-            backgroundColor: 'rgba(15, 118, 110, 0.12)',
-            borderWidth: 2.4,
-            pointRadius: 1.5,
-            fill: true,
-            yAxisID: 'yTps',
-            tension: 0.15,
-          },
-          {
-            label: 'End-to-End (chunks/s)',
-            data: smoothSeries(rawLsCps, 2),
-            borderColor: '#1b1c19',
-            borderWidth: 2.2,
-            pointRadius: 1.5,
-            yAxisID: 'yCps',
-            tension: 0.15,
-          }
-        ]
-      },
-      options: {
-        responsive: true,
-        maintainAspectRatio: false,
-        interaction: { mode: 'index', intersect: false },
-        plugins: { legend: { labels: { color: '#1b1c19', boxWidth: 11 } } },
-        scales: {
-          yTps: { type: 'linear', position: 'left', min: 0, grid: { color: '#cfccc0' }, ticks: { color: '#0f766e' } },
-          yCps: { type: 'linear', position: 'right', min: 0, grid: { drawOnChartArea: false }, ticks: { color: '#1b1c19' } },
-          x: { grid: { color: '#e1ded3' }, ticks: { color: '#3a3c36', maxTicksLimit: 10 } }
-        }
-      }
-    });
+  const xTicks = [];
+  const step = Math.max(1, Math.round(maxX / 8));
+  for (let x = 1; x <= maxX; x += step) xTicks.push({ val: x, label: 'I' + x });
 
-    // Interactive Controls
-    function refreshLineCharts() {
-      scoreChart.data.datasets[0].data = smoothSeries(rawExamMean);
-      scoreChart.data.datasets[1].data = smoothSeries(rawExamPass);
-      scoreChart.data.datasets[2].data = smoothSeries(rawExamHeld);
-      scoreChart.update('none');
+  drawLineChart('svgMinebench', {
+    empty: hist.length === 0 ? 'No completed server.jar MINEbench iterations yet — run train_agent.bat or train_all.bat' : null,
+    mapX, mapY, xTicks,
+    yTicks: [0, 25, 50, 75, 100], yFmt: v => v + '%',
+    bands: [
+      { from: 1, to: 50, fill: 'rgba(251,191,36,0.04)', label: 'Exploratory (1-50)' },
+      { from: 50, to: 200, fill: 'rgba(96,165,250,0.04)', label: 'Ramp (51-200)' },
+      { from: 200, to: 400, fill: 'rgba(167,139,250,0.04)', label: 'Competence (201-400)' },
+      { from: 400, to: 600, fill: 'rgba(74,222,128,0.04)', label: 'Mastery (401+)' },
+    ],
+    projection: proj,
+    series: [
+      { name: 'Score', color: '#60a5fa', pts: hist.map(h => ({ x: h.iteration, y: h.meanScore, tip: '<b>Iter #' + h.iteration + '</b><br>Score: ' + h.meanScore.toFixed(1) + '<br>Pass: ' + h.passRate.toFixed(1) + '%' })) },
+      { name: 'Pass%', color: '#4ade80', pts: hist.map(h => ({ x: h.iteration, y: h.passRate, tip: '<b>Iter #' + h.iteration + '</b><br>Pass: ' + h.passRate.toFixed(1) + '% (' + h.tasksPassed + '/' + h.totalTasks + ')' })) },
+      { name: 'HeldOut', color: '#f472b6', dash: '4,3', pts: hist.filter(h => typeof h.heldOutMeanScore === 'number').map(h => ({ x: h.iteration, y: h.heldOutMeanScore, tip: '<b>Iter #' + h.iteration + '</b><br>Held-out Score: ' + h.heldOutMeanScore.toFixed(1) })) },
+      { name: 'MA5', color: '#fbbf24', width: 1.6, pts: hist.map((h, i) => ({ x: h.iteration, y: DATA.mineTrend.movingAvg[i] || h.passRate })) },
+    ]
+  });
+})();
 
-      domainBuckets.forEach((dom, i) => {
-        categoryCompositeChart.data.datasets[i].data = smoothSeries(getCategorySeries(dom, activeCatMetric));
-        channelCharts[i].data.datasets[0].data = smoothSeries(getCategorySeries(dom, 'passRate'));
-        channelCharts[i].data.datasets[1].data = smoothSeries(getCategorySeries(dom, 'meanScore'));
-        channelCharts[i].update('none');
-      });
-      categoryCompositeChart.update('none');
+// 2A. Brain 1 Lockstep Win Rate + Curriculum
+(function() {
+  const rows = DATA.lockstepHist || [];
+  const xs = rows.map(r => r.total_steps / 1000);
+  const maxX = xs.length ? Math.max(2, Math.max(...xs) * 1.2) : 10;
+  const mapX = (x) => 48 + (x / Math.max(0.1, maxX)) * (680 - 70);
+  const mapY = (y) => 22 + (1 - Math.max(0, Math.min(100, y)) / 100) * (260 - 52);
 
-      neuralChart.data.datasets[0].data = smoothSeries(rawSlmLoss);
-      neuralChart.data.datasets[1].data = smoothSeries(rawActAim);
-      neuralChart.update('none');
+  const proj = [];
+  if (rows.length >= 2 && DATA.lsTrend) {
+    const x0 = xs[Math.max(0, xs.length - 30)];
+    const y0 = Math.max(0, Math.min(100, DATA.lsTrend.slope * x0 + DATA.lsTrend.intercept));
+    const y1 = Math.max(0, Math.min(100, DATA.lsTrend.slope * maxX + DATA.lsTrend.intercept));
+    proj.push({ x: x0, y: y0 }, { x: maxX, y: y1 });
+  }
+  const xTicks = [];
+  for (let i = 0; i <= 4; i++) {
+    const v = (maxX * i) / 4;
+    xTicks.push({ val: v, label: v.toFixed(1) + 'k' });
+  }
+  drawLineChart('svgLockstepWin', {
+    empty: rows.length === 0 ? 'No Lockstep history yet — run train_lockstep.bat' : null,
+    mapX, mapY, xTicks, yTicks: [0, 25, 50, 75, 100], yFmt: v => v + '%',
+    projection: proj,
+    series: [
+      { name: 'Win%', color: '#4ade80', pts: rows.map(r => ({ x: r.total_steps / 1000, y: r.win_rate_pct, tip: '<b>' + r.total_steps.toLocaleString() + ' ticks</b><br>Win: ' + r.win_rate_pct.toFixed(1) + '%<br>Diff: ' + r.mean_difficulty.toFixed(2) })) },
+      { name: 'Diff', color: '#fbbf24', dash: '4,3', pts: rows.map(r => ({ x: r.total_steps / 1000, y: (r.mean_difficulty / 3) * 100 })) },
+    ]
+  });
+})();
 
-      lockstepPassChart.data.datasets[0].data = smoothSeries(rawLsPass, 2);
-      lockstepPassChart.update('none');
+// 2B. PPO Health Diagnostics
+(function() {
+  const rows = DATA.lockstepHist || [];
+  const xs = rows.map(r => r.total_steps / 1000);
+  const maxX = xs.length ? Math.max(1, Math.max(...xs)) : 10;
+  const mapX = (x) => 48 + (x / Math.max(0.1, maxX)) * (680 - 70);
+  const mapY = (y) => 22 + (1 - Math.max(-0.5, Math.min(1.5, y) + 0.5) / 2.0) * (260 - 52);
+  const xTicks = [];
+  for (let i = 0; i <= 4; i++) {
+    const v = (maxX * i) / 4;
+    xTicks.push({ val: v, label: v.toFixed(1) + 'k' });
+  }
+  drawLineChart('svgPpoHealth', {
+    empty: rows.length === 0 ? 'No BPTT PPO updates recorded yet' : null,
+    mapX, mapY, xTicks, yTicks: [-0.5, 0, 0.5, 1.0, 1.5], yFmt: v => v.toFixed(1),
+    series: [
+      { name: 'EV', color: '#38bdf8', pts: rows.map(r => ({ x: r.total_steps / 1000, y: r.explained_var, tip: 'EV: ' + r.explained_var.toFixed(3) })) },
+      { name: 'Ent/10', color: '#a78bfa', pts: rows.map(r => ({ x: r.total_steps / 1000, y: r.entropy / 10, tip: 'Entropy: ' + r.entropy.toFixed(2) })) },
+      { name: 'FeasBCE', color: '#f87171', pts: rows.map(r => ({ x: r.total_steps / 1000, y: r.feas_loss, tip: 'Feas BCE: ' + r.feas_loss.toFixed(3) })) },
+      { name: 'ValLoss', color: '#fb923c', dash: '3,3', pts: rows.map(r => ({ x: r.total_steps / 1000, y: Math.min(1.5, r.val_loss), tip: 'Val Loss: ' + r.val_loss.toFixed(3) })) },
+    ]
+  });
+})();
 
-      lockstepRewardChart.data.datasets[0].data = smoothSeries(rawLsRew, 4);
-      lockstepRewardChart.update('none');
+// 3A. Arena Curriculum & Transfer Matrix
+(function() {
+  const tbody = document.querySelector('#arenaTable tbody');
+  const diffs = DATA.lockstepSummary?.curriculum_difficulty || {};
+  const stats = DATA.lockstepSummary?.per_arena_stats || {};
+  const tPer = DATA.transferEval?.lockstep_transfer?.per_arena || {};
+  tbody.innerHTML = DATA.lockstepArenas.map(a => {
+    const d = diffs[a] ?? 0;
+    const st = stats[a] || { passed: 0, total: 0 };
+    const gymPct = st.total > 0 ? ((st.passed / st.total) * 100).toFixed(1) + '% (' + st.passed + '/' + st.total + ')' : '—';
+    const tr = tPer[a];
+    const trTxt = tr ? tr.pass_rate_pct.toFixed(1) + '% (' + tr.passed + '/' + tr.total + ')' : '—';
+    return '<tr><td><code>' + a + '</code></td><td><span class="pill pill-ok">D' + d + '/3</span></td><td>' + gymPct + '</td><td>' + trTxt + '</td></tr>';
+  }).join('');
+})();
 
-      lockstepAimChart.data.datasets[0].data = smoothSeries(rawLsGoldAim, 2);
-      lockstepAimChart.data.datasets[1].data = smoothSeries(rawLsOnPolAim, 2);
-      lockstepAimChart.data.datasets[2].data = smoothSeries(rawLsYawStd, 2);
-      lockstepAimChart.update('none');
+// 3B. Lockstep Survival Trajectory
+(function() {
+  const rows = DATA.survivalHist || [];
+  const xs = rows.map(r => r.total_steps / 1000);
+  const maxX = xs.length ? Math.max(1, Math.max(...xs)) : 10;
+  const maxY = rows.length ? Math.max(10, ...rows.map(r => Math.max(r.unique_items, r.blocks_mined))) : 20;
+  const mapX = (x) => 48 + (x / Math.max(0.1, maxX)) * (680 - 70);
+  const mapY = (y) => 22 + (1 - Math.max(0, Math.min(maxY, y)) / maxY) * (260 - 52);
+  drawLineChart('svgSurvival', {
+    empty: rows.length === 0 ? 'No Lockstep Survival updates yet — run train_lockstep_survival.bat' : null,
+    mapX, mapY,
+    yTicks: [0, Math.round(maxY * 0.25), Math.round(maxY * 0.5), Math.round(maxY * 0.75), maxY],
+    series: [
+      { name: 'Items', color: '#38bdf8', pts: rows.map(r => ({ x: r.total_steps / 1000, y: r.unique_items, tip: 'Items: ' + r.unique_items })) },
+      { name: 'Mined', color: '#4ade80', pts: rows.map(r => ({ x: r.total_steps / 1000, y: r.blocks_mined, tip: 'Mined: ' + r.blocks_mined })) },
+      { name: 'Biomes', color: '#fbbf24', pts: rows.map(r => ({ x: r.total_steps / 1000, y: r.unique_biomes, tip: 'Biomes: ' + r.unique_biomes })) },
+    ]
+  });
+})();
 
-      lockstepSpeedChart.data.datasets[0].data = smoothSeries(rawLsTps, 1);
-      lockstepSpeedChart.data.datasets[1].data = smoothSeries(rawLsCps, 2);
-      lockstepSpeedChart.update('none');
-    }
+// 4. 7-Domain MINEbench Cards
+(function() {
+  const grid = document.getElementById('domainGrid');
+  const hist = DATA.history || [];
+  grid.innerHTML = DATA.domainBuckets.map(dom => {
+    const color = DATA.domainColors[dom] || '#38bdf8';
+    const pts = hist.filter(h => h.domainBreakdown && h.domainBreakdown[dom]).map(h => h.domainBreakdown[dom]);
+    const latest = pts.length ? pts[pts.length - 1] : { passed: 0, total: 0, passRate: 0, meanScore: 0 };
+    const peak = pts.length ? Math.max(...pts.map(p => p.passRate)) : 0;
+    const last5 = pts.slice(-5);
+    const prev5 = pts.slice(-10, -5);
+    const avgL = last5.length ? last5.reduce((s, p) => s + p.passRate, 0) / last5.length : 0;
+    const avgP = prev5.length ? prev5.reduce((s, p) => s + p.passRate, 0) / prev5.length : avgL;
+    const delta = prev5.length ? avgL - avgP : 0;
+    return '<div class="domain-card">' +
+      '<div style="display:flex;justify-content:space-between;align-items:center">' +
+        '<strong style="font-size:12.5px;color:' + color + '">' + dom + '</strong>' +
+        '<span class="pill ' + (delta > 0.5 ? 'pill-ok' : delta < -0.5 ? 'pill-bad' : 'pill-warn') + '">' + (delta >= 0 ? '+' : '') + delta.toFixed(1) + '%</span>' +
+      '</div>' +
+      '<div style="font-size:22px;font-weight:700;margin:6px 0 2px">' + latest.passRate.toFixed(1) + '%</div>' +
+      '<div style="font-size:11.5px;color:var(--muted)">Score ' + latest.meanScore.toFixed(1) + ' · ' + latest.passed + '/' + latest.total + ' · Peak ' + peak.toFixed(1) + '%</div>' +
+      '<div class="progress-bg"><div class="progress-fill" style="width:' + Math.min(100, latest.passRate) + '%;background:' + color + '"></div></div>' +
+    '</div>';
+  }).join('');
+})();
 
-    window.setLockstepPassScale = function(mode) {
-      lockPassScaleMode = mode === 'full' ? 'full' : 'auto';
-      document.getElementById('btnLockPassZoom').classList.toggle('active', lockPassScaleMode === 'auto');
-      document.getElementById('btnLockPassFull').classList.toggle('active', lockPassScaleMode === 'full');
-      lockstepPassChart.options.scales.y.max = lockPassScaleMode === 'full' ? 100 : autoLsPassCeiling;
-      lockstepPassChart.update('none');
-    };
+// 5. Audit Table Tabs
+function switchAuditTab(kind) {
+  document.getElementById('tabMine').classList.toggle('active', kind === 'mine');
+  document.getElementById('tabLock').classList.toggle('active', kind === 'lock');
+  const tbl = document.getElementById('auditTable');
+  if (kind === 'mine') {
+    const rows = [...(DATA.history || [])].reverse().slice(0, 20);
+    tbl.innerHTML = '<thead><tr><th>Iter</th><th>Score</th><th>Pass%</th><th>Held-Out</th><th>Survival Tier</th><th>Milestone / Note</th></tr></thead><tbody>' +
+      (rows.length ? rows.map(h =>
+        '<tr><td><b>I' + h.iteration + '</b></td><td>' + h.meanScore.toFixed(1) + '</td><td>' + h.passRate.toFixed(1) + '% (' + h.tasksPassed + '/' + h.totalTasks + ')</td><td>' + (typeof h.heldOutMeanScore === 'number' ? h.heldOutMeanScore.toFixed(1) : '—') + '</td><td>' + (h.survivalCampaign?.techTierReached || '—') + '</td><td>' + (h.milestone || '') + '</td></tr>'
+      ).join('') : '<tr><td colspan="6" style="color:var(--muted)">No MINEbench iterations recorded yet.</td></tr>') + '</tbody>';
+  } else {
+    const rows = [...(DATA.lockstepHist || [])].reverse().slice(0, 25);
+    tbl.innerHTML = '<thead><tr><th>Update</th><th>Ticks</th><th>TPS</th><th>Win%</th><th>Diff</th><th>Rew</th><th>EV</th><th>Entropy</th><th>FeasBCE</th></tr></thead><tbody>' +
+      (rows.length ? rows.map(r =>
+        '<tr><td>#' + r.ppo_update + '</td><td>' + r.total_steps.toLocaleString() + '</td><td>' + r.tps.toFixed(0) + '</td><td>' + r.win_rate_pct.toFixed(1) + '%</td><td>' + r.mean_difficulty.toFixed(2) + '</td><td>' + r.mean_rew.toFixed(4) + '</td><td>' + r.explained_var.toFixed(3) + '</td><td>' + r.entropy.toFixed(2) + '</td><td>' + r.feas_loss.toFixed(3) + '</td></tr>'
+      ).join('') : '<tr><td colspan="9" style="color:var(--muted)">No Lockstep BPTT PPO updates recorded yet.</td></tr>') + '</tbody>';
+  }
+}
+switchAuditTab((DATA.lockstepHist || []).length > (DATA.history || []).length ? 'lock' : 'mine');
 
-    window.setSmoothingMode = function(enableSma) {
-      useSma3 = Boolean(enableSma);
-      document.getElementById('btnSmoothRaw').classList.toggle('active', !useSma3);
-      document.getElementById('btnSmoothSma').classList.toggle('active', useSma3);
-      refreshLineCharts();
-    };
-
-    window.setCategoryMetric = function(metricKey) {
-      activeCatMetric = metricKey === 'meanScore' ? 'meanScore' : 'passRate';
-      document.getElementById('btnCatPass').classList.toggle('active', activeCatMetric === 'passRate');
-      document.getElementById('btnCatMean').classList.toggle('active', activeCatMetric === 'meanScore');
-      refreshLineCharts();
-    };
-
-    window.setAllCategoriesVisible = function(visible) {
-      domainBuckets.forEach((_, i) => {
-        categoryCompositeChart.setDatasetVisibility(i, Boolean(visible));
-      });
-      categoryCompositeChart.update('none');
-    };
-  </script>
+function exportSummaryJson() {
+  const blob = new Blob([JSON.stringify(DATA, null, 2)], { type: 'application/json' });
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(blob);
+  a.download = 'neurocraft_v3_telemetry_snapshot.json';
+  a.click();
+}
+</script>
 </body>
 </html>`;
+}
+
+export function generateTrainingVisuals(): void {
+  const rootDir = process.cwd();
+  const resultsDir = path.resolve(rootDir, 'minebench', 'results');
+  const neuralResultsDir = path.resolve(rootDir, 'neural_lab', 'results');
+  const ckptDir = path.resolve(rootDir, 'neural_lab', 'checkpoints');
+
+  const statePath = path.join(resultsDir, 'training_state.json');
+  const replayPath = path.join(resultsDir, 'rl_replay_buffer.jsonl');
+
+  const state: PersistentTrainingState = readJsonSafe<PersistentTrainingState>(statePath) || {
+    sessionCount: 0,
+    currentIteration: 0,
+    totalEpisodesPlayed: 0,
+    bestPassRate: 0,
+    bestMeanScore: 0,
+    bestIteration: 0,
+    latestMeanScore: 0,
+    latestPassRate: 0,
+    latestReward: 0,
+    lastSavedAt: new Date().toISOString(),
+    history: [],
+  };
+
+  const history: IterationRecord[] = state.history || [];
+  backfillHistoricalDomains(history, replayPath);
+
+  const lockstepHist = readJsonlSafe<LockstepHistoryRow>(path.join(neuralResultsDir, 'lockstep_history.jsonl'));
+  const lockstepSummary = readJsonSafe<any>(path.join(neuralResultsDir, 'lockstep_motor_summary.json'));
+  const survivalHist = readJsonlSafe<LockstepSurvivalRow>(path.join(neuralResultsDir, 'lockstep_survival_history.jsonl'));
+  const survivalSummary = readJsonSafe<any>(path.join(neuralResultsDir, 'lockstep_survival_summary.json'));
+  const transferEval = readJsonSafe<any>(path.join(neuralResultsDir, 'transfer_eval.json'));
+
+  const stage2Avail =
+    countJsonlLines(path.join(resultsDir, 'grpo_verified_trajectories.jsonl')) +
+    countJsonlLines(path.join(resultsDir, 'dpo_pairs.jsonl'));
+
+  const checkpoints = {
+    bc: fs.existsSync(path.join(ckptDir, 'motor_policy_bc.pt')),
+    latest: fs.existsSync(path.join(ckptDir, 'motor_policy_latest.pt')),
+    best: fs.existsSync(path.join(ckptDir, 'motor_policy_best.pt')),
+  };
+
+  fs.mkdirSync(resultsDir, { recursive: true });
+
+  // 1. Export CSV
+  const csvPath = path.join(resultsDir, 'training_history.csv');
+  const csvRows = [
+    'iteration,phase,timestamp,mean_score,pass_rate_pct,tasks_passed,total_tasks,held_out_score,held_out_pass_pct,slm_initial_loss,slm_final_loss,survival_tier,survival_advancements,dragon_survival_score,milestone',
+  ];
+  for (const h of history) {
+    csvRows.push(
+      `${h.iteration},"${h.phase || ''}","${h.timestamp}",${h.meanScore},${h.passRate},${h.tasksPassed},${h.totalTasks},${h.heldOutMeanScore ?? ''},${h.heldOutPassRate ?? ''},${h.slmInitialLoss ?? ''},${h.slmFinalLoss ?? ''},"${h.survivalCampaign?.techTierReached ?? ''}",${h.survivalCampaign?.advancementsUnlocked?.length ?? ''},${h.dragonSurvivalScore ?? ''},"${h.milestone || ''}"`
+    );
+  }
+  fs.writeFileSync(csvPath, csvRows.join('\n'), 'utf-8');
+
+  // 2. Render SVG
+  const svgPath = path.join(resultsDir, 'training_curves.svg');
+  fs.writeFileSync(svgPath, renderSvgChart(history, lockstepHist, state), 'utf-8');
+
+  // 3. Render Interactive v3 HTML Dashboard
+  const htmlPath = path.join(resultsDir, 'training_dashboard.html');
+  fs.writeFileSync(
+    htmlPath,
+    renderHtmlDashboard({
+      history,
+      state,
+      lockstepHist,
+      lockstepSummary,
+      survivalHist,
+      survivalSummary,
+      transferEval,
+      stage2Avail,
+      checkpoints,
+    }),
+    'utf-8'
+  );
+  console.log(`[GraphGen v3] Updated ${htmlPath}, ${svgPath}, and ${csvPath}`);
 }
 
 if (require.main === module) {

@@ -31,6 +31,7 @@ from neural_lab.train_lockstep_motor import (
     RESULTS_DIR,
     FabricLockstepEnv,
     obs_list_to_tensors,
+    refresh_training_dashboard,
 )
 
 TRANSFER_REPORT_PATH = RESULTS_DIR / "transfer_eval.json"
@@ -178,6 +179,7 @@ def main() -> int:
 
     with open(TRANSFER_REPORT_PATH, "w", encoding="utf-8") as f:
         json.dump(report, f, indent=2)
+    refresh_training_dashboard()
     print(f"[TransferEval] Saved report to {TRANSFER_REPORT_PATH}")
     print(json.dumps(report, indent=2))
     return 0

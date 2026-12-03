@@ -47,6 +47,7 @@ from neural_lab.train_lockstep_motor import (
     _pack_replay_obs,
     load_gold_sequences,
     obs_list_to_tensors,
+    refresh_training_dashboard,
     run_bptt_ppo_update,
     save_gold_sequences,
 )
@@ -539,6 +540,7 @@ def train_lockstep_survival(
     }
     with open(SURVIVAL_METRICS_PATH, "w", encoding="utf-8") as mf:
         json.dump(metrics, mf, indent=2)
+    refresh_training_dashboard()
     print(json.dumps(metrics, indent=2))
     return metrics
 

@@ -1046,8 +1046,20 @@ def train_lockstep_motor(
     }
     with open(LOCKSTEP_METRICS_PATH, "w", encoding="utf-8") as mf:
         json.dump(summary, mf, indent=2)
+    refresh_training_dashboard()
     print(json.dumps(summary, indent=2))
     return summary
+
+
+def refresh_training_dashboard() -> None:
+    """Regenerates minebench/results/training_dashboard.html after Lockstep runs."""
+    node_exe = ROOT_DIR / ".runtime" / "node" / "node.exe"
+    gen_js = ROOT_DIR / "minebench" / "dist" / "minebench" / "generate_training_graphs.js"
+    if node_exe.exists() and gen_js.exists():
+        try:
+            subprocess.run([str(node_exe), str(gen_js)], cwd=str(ROOT_DIR), capture_output=True, timeout=15)
+        except Exception:
+            pass
 
 
 if __name__ == "__main__":
