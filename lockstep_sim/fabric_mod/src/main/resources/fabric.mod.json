@@ -6,10 +6,13 @@
   "description": "Zero-sleep lockstep tick controller and multi-arena RL bridge for NeuroCraft System 1 training.",
   "authors": ["NeuroCraft"],
   "license": "MIT",
-  "environment": "server",
+  "environment": "*",
   "entrypoints": {
     "server": [
       "com.neurocraft.lockstep.LockstepMod"
+    ],
+    "client": [
+      "com.neurocraft.lockstep.client.TurntableClientMod"
     ]
   },
   "mixins": [
