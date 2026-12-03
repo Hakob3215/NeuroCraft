@@ -5,6 +5,7 @@ import net.minecraft.core.registries.BuiltInRegistries;
 import net.minecraft.resources.ResourceLocation;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.world.entity.Entity;
+import net.minecraft.world.entity.ExperienceOrb;
 import net.minecraft.world.entity.LivingEntity;
 import net.minecraft.world.entity.monster.Creeper;
 import net.minecraft.world.entity.monster.Enemy;
@@ -265,7 +266,7 @@ public final class StateEncoder {
         float[][] radar = new float[16][12];
         Vec3 botPos = bot.position();
         AABB box = bot.getBoundingBox().inflate(48.0);
-        List<Entity> all = level.getEntities(bot, box, e -> e.isAlive() && e != bot);
+        List<Entity> all = level.getEntities(bot, box, e -> e.isAlive() && e != bot && !(e instanceof ExperienceOrb));
         all.sort((a, b) -> {
             String na = entityName(a);
             String nb = entityName(b);

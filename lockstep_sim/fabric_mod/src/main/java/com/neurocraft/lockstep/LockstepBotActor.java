@@ -23,6 +23,7 @@ import net.minecraft.world.InteractionHand;
 import net.minecraft.world.damagesource.DamageSource;
 import net.minecraft.world.entity.Entity;
 import net.minecraft.world.entity.EquipmentSlot;
+import net.minecraft.world.entity.ExperienceOrb;
 import net.minecraft.world.entity.LivingEntity;
 import net.minecraft.world.entity.item.ItemEntity;
 import net.minecraft.world.entity.projectile.AbstractArrow;
@@ -519,6 +520,20 @@ public class LockstepBotActor extends ServerPlayer {
         List<ItemEntity> items = this.level().getEntitiesOfClass(ItemEntity.class, box, Entity::isAlive);
         for (ItemEntity item : items) {
             item.playerTouch(this);
+        }
+        // Vanilla XP orb magnetization (<= 8 blocks) & absorption on contact
+        AABB xpBox = this.getBoundingBox().inflate(8.0, 4.0, 8.0);
+        List<ExperienceOrb> orbs = this.level().getEntitiesOfClass(ExperienceOrb.class, xpBox, Entity::isAlive);
+        for (ExperienceOrb orb : orbs) {
+            Vec3 toBot = new Vec3(this.getX() - orb.getX(), this.getY() + 0.5 - orb.getY(), this.getZ() - orb.getZ());
+            double distSq = toBot.lengthSqr();
+            if (distSq <= 2.25) {
+                this.takeXpDelay = 0;
+                orb.playerTouch(this);
+            } else if (distSq < 64.0) {
+                double factor = 1.0 - Math.sqrt(distSq) / 8.0;
+                orb.setDeltaMovement(orb.getDeltaMovement().add(toBot.normalize().scale(factor * factor * 0.15)));
+            }
         }
     }
 
