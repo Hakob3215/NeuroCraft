@@ -347,9 +347,10 @@ class ReplayRecorder:
     visitor-friendly showcase playlist (combat, parkour, survival) as .json.gz files.
     """
 
-    def __init__(self, output_dir: Path, mode: str = "gym", max_chunks_per_episode: int = 120):
+    def __init__(self, output_dir: Path, mode: str = "gym", max_chunks_per_episode: int = 120, policy_mode: str = "stochastic"):
         self.output_dir = Path(output_dir)
         self.mode = mode
+        self.policy_mode = policy_mode
         self.max_chunks_per_episode = max_chunks_per_episode
         self.active: Dict[int, _EpisodeBuffer] = {}
         self.completed: List[_EpisodeBuffer] = []
@@ -485,9 +486,9 @@ class ReplayRecorder:
         if manifest_path.exists():
             try:
                 old = json.loads(manifest_path.read_text(encoding="utf-8"))
-                # Remove old files from this mode so replays/ stays clean
+                # Remove old files matching BOTH this mode AND this policy_mode so stochastic & deterministic coexist!
                 for e in old.get("replays", []):
-                    if e.get("mode") == self.mode:
+                    if e.get("mode") == self.mode and e.get("policy_mode", "stochastic") == self.policy_mode:
                         old_f = self.output_dir.parent / e.get("file", "")
                         if old_f.exists():
                             old_f.unlink(missing_ok=True)
@@ -498,17 +499,18 @@ class ReplayRecorder:
 
         new_entries: List[Dict[str, Any]] = []
         surv_idx = 0
+        pm_prefix = "det_" if self.policy_mode == "deterministic" else ""
         for cat, buf in selected:
             meta_cat, nice_name, short_desc = ARENA_META.get(buf.arena_type, (cat, buf.arena_type, ""))
             if cat == "survival":
                 surv_idx += 1
-                replay_id = f"survival_{surv_idx:02d}"
+                replay_id = f"{pm_prefix}survival_{surv_idx:02d}"
                 biome_label = " & ".join(_nice_biome(b) for b in buf.biomes_visited[:2]) if buf.biomes_visited else "Overworld"
                 title = f"{biome_label} Survival"
                 outcome = "survival"
                 summary = f"Autonomous exploration & mining ({buf.tick_cursor / 20.0:.0f}s) · {buf.total_blocks_mined} blocks mined"
             else:
-                replay_id = f"{meta_cat}_{buf.arena_type}"
+                replay_id = f"{pm_prefix}{meta_cat}_{buf.arena_type}"
                 title = nice_name
                 outcome = "victory" if buf.passed else "attempt"
                 if buf.passed:
@@ -518,6 +520,7 @@ class ReplayRecorder:
 
             fname = f"{replay_id}.json.gz"
             payload = buf.to_payload(replay_id, meta_cat, outcome, title, summary)
+            payload["policy_mode"] = self.policy_mode
             gz_path = self.output_dir / fname
             raw_bytes = json.dumps(payload, separators=(",", ":")).encode("utf-8")
             with gzip.open(gz_path, "wb", compresslevel=9) as gz:
@@ -530,6 +533,7 @@ class ReplayRecorder:
                     "category": meta_cat,
                     "outcome": outcome,
                     "mode": buf.mode,
+                    "policy_mode": self.policy_mode,
                     "arena_type": buf.arena_type,
                     "title": title,
                     "summary": summary,

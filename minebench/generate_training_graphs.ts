@@ -1489,6 +1489,7 @@ function renderHtmlDashboard(history: IterationRecord[], state: PersistentTraini
     // 7. MOD-06A .. MOD-06D: Fabric 1.20.4 Lockstep Bulk Motor RL Panels
     const lsLabels = lockstepData.map(r => (r.cumulative_chunks >= 1000 ? (r.cumulative_chunks / 1000).toFixed(1) + 'k' : String(r.cumulative_chunks)));
     const rawLsPass = lockstepData.map(r => r.pass_rate_pct ?? null);
+    const rawLsDetEval = lockstepData.map(r => r.eval_pass_rate_pct ?? null);
     const rawLsRew = lockstepData.map(r => r.mean_chunk_reward ?? null);
     const rawLsGoldAim = lockstepData.map(r => r.gold_aim_error_deg ?? null);
     const rawLsOnPolAim = lockstepData.map(r => r.onpolicy_aim_error_deg ?? null);
@@ -1496,7 +1497,7 @@ function renderHtmlDashboard(history: IterationRecord[], state: PersistentTraini
     const rawLsTps = lockstepData.map(r => r.rollout_tps ?? null);
     const rawLsCps = lockstepData.map(r => r.e2e_cps ?? null);
 
-    const validLsPass = rawLsPass.filter(v => v !== null && Number.isFinite(v));
+    const validLsPass = [...rawLsPass, ...rawLsDetEval].filter(v => v !== null && Number.isFinite(v));
     const maxLsPassRaw = validLsPass.length > 0 ? Math.max(...validLsPass) : 0;
     const autoLsPassCeiling =
       maxLsPassRaw <= 4 ? 5 : maxLsPassRaw <= 8 ? 10 : maxLsPassRaw <= 20 ? 25 : maxLsPassRaw <= 40 ? 50 : 100;
@@ -1508,7 +1509,7 @@ function renderHtmlDashboard(history: IterationRecord[], state: PersistentTraini
         labels: lsLabels,
         datasets: [
           {
-            label: 'Lockstep Pass Rate (%)',
+            label: 'Stochastic Train Pass %',
             data: smoothSeries(rawLsPass, 2),
             borderColor: '#15803d',
             backgroundColor: 'rgba(21, 128, 61, 0.14)',
@@ -1518,6 +1519,19 @@ function renderHtmlDashboard(history: IterationRecord[], state: PersistentTraini
             fill: true,
             spanGaps: true,
             tension: 0.15,
+          },
+          {
+            label: 'Deterministic Eval Pass % (Zero-Noise)',
+            data: rawLsDetEval,
+            borderColor: '#d97706',
+            backgroundColor: 'rgba(217, 119, 6, 0.12)',
+            borderWidth: 2.4,
+            borderDash: [5, 3],
+            pointRadius: 3,
+            pointHoverRadius: 5,
+            fill: false,
+            spanGaps: true,
+            tension: 0.12,
           }
         ]
       },

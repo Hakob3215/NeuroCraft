@@ -407,6 +407,7 @@ let playhead = 0.0;
 let isPlaying = true;
 let playbackSpeed = 1.0;
 let camMode = 'free';
+let policyFilter = 'deterministic';
 let inspectorOpen = false;
 let activeThoughtIndex = -1;
 let lastAnimTime = performance.now();
@@ -853,8 +854,19 @@ async function loadReplay(entry) {
   }
 }
 
+function getFilteredReplays(manifest) {
+  const all = manifest?.replays || [];
+  const hasDet = all.some((r) => (r.policy_mode || 'stochastic') === 'deterministic');
+  if (!hasDet) return all;
+  return all.filter((r) => {
+    // Open-world survival clips appear in both views so the sidebar is always complete
+    if (r.category === 'survival') return true;
+    return (r.policy_mode || 'stochastic') === policyFilter;
+  });
+}
+
 function renderPlaylist(manifest) {
-  const replays = manifest.replays || [];
+  const replays = getFilteredReplays(manifest);
   playlistCount.textContent = `${replays.length} clips`;
   playlistContainer.innerHTML = '';
 
@@ -935,10 +947,26 @@ document.querySelectorAll('.spd-btn').forEach((btn) => {
   });
 });
 
-document.querySelectorAll('.seg-btn').forEach((btn) => {
+document.querySelectorAll('.mode-btn').forEach((btn) => {
+  btn.addEventListener('click', () => {
+    const nextPolicy = btn.dataset.policy;
+    if (nextPolicy === policyFilter) return;
+    document.querySelectorAll('.mode-btn').forEach((b) => b.classList.remove('active'));
+    btn.classList.add('active');
+    policyFilter = nextPolicy;
+    if (!manifestData) return;
+    const prevArena = currentReplay?.arena_type;
+    renderPlaylist(manifestData);
+    const filtered = getFilteredReplays(manifestData);
+    const matching = filtered.find((r) => r.arena_type === prevArena) || filtered[0];
+    if (matching) loadReplay(matching);
+  });
+});
+
+document.querySelectorAll('.cam-btn').forEach((btn) => {
   btn.addEventListener('click', () => {
     const prevMode = camMode;
-    document.querySelectorAll('.seg-btn').forEach((b) => b.classList.remove('active'));
+    document.querySelectorAll('.cam-btn').forEach((b) => b.classList.remove('active'));
     btn.classList.add('active');
     camMode = btn.dataset.cam;
     controls.enabled = camMode !== 'pov';
@@ -1003,8 +1031,9 @@ async function init() {
     if (!res.ok) throw new Error(`manifest.json returned HTTP ${res.status}`);
     manifestData = await res.json();
     renderPlaylist(manifestData);
-    if (manifestData.replays && manifestData.replays.length > 0) {
-      await loadReplay(manifestData.replays[0]);
+    const initialList = getFilteredReplays(manifestData);
+    if (initialList.length > 0) {
+      await loadReplay(initialList[0]);
     } else {
       loadingOverlay.classList.add('hidden');
     }

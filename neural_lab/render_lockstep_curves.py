@@ -90,8 +90,9 @@ def render_lockstep_curves(history_path: Path = HISTORY_PATH, out_path: Path = O
     # Band 1: Auto-zoomed Pass Rate % (left axis) + Mean Chunk Reward (right axis)
     pl, pt, pr, pb = plot_box(bands[0][0], bands[0][1])
     passes = [float(r.get("pass_rate_pct", 0.0)) for r in rows]
+    det_evals = [float(r["eval_pass_rate_pct"]) for r in rows if r.get("eval_pass_rate_pct") is not None]
     rews = [float(r.get("mean_chunk_reward", 0.0)) for r in rows]
-    raw_max_pass = max(passes) if passes else 0.0
+    raw_max_pass = max(passes + det_evals) if (passes or det_evals) else 0.0
     if raw_max_pass <= 4.0:
         max_pass = 5.0
     elif raw_max_pass <= 8.0:
@@ -109,9 +110,10 @@ def render_lockstep_curves(history_path: Path = HISTORY_PATH, out_path: Path = O
     rew_hi = max_rew + pad_rew
     rew_span = max(1e-4, rew_hi - rew_lo)
 
+    det_str = f"   |   AMBER: DET EVAL ({det_evals[-1]:.1f}%)" if det_evals else ""
     draw.text(
         (pl, bands[0][0] + 35 * S),
-        f"GREEN: PASS % (0-{max_pass:.0f}%)   |   BLUE: MEAN CHUNK REWARD ({rew_lo:+.2f}..{rew_hi:+.2f})   |   LATEST REW: {rews[-1]:+.4f}",
+        f"GREEN: PASS % (0-{max_pass:.0f}%){det_str}   |   BLUE: REW ({rew_lo:+.2f}..{rew_hi:+.2f})   |   LATEST: {rews[-1]:+.4f}",
         fill=MUTED,
         font=f_axis,
     )
@@ -126,9 +128,12 @@ def render_lockstep_curves(history_path: Path = HISTORY_PATH, out_path: Path = O
         draw.line([(pl, y_zero), (pr, y_zero)], fill="#93c5fd", width=1 * S)
     map_x = lambda x: pl + ((x - min_x) / span_x) * (pr - pl)
     pts_pass = [(map_x(x), pb - (max(0.0, min(max_pass, float(r.get("pass_rate_pct", 0.0)))) / max_pass) * (pb - pt)) for x, r in zip(xs, rows)]
+    pts_det = [(map_x(x), pb - (max(0.0, min(max_pass, float(r["eval_pass_rate_pct"]))) / max_pass) * (pb - pt)) for x, r in zip(xs, rows) if r.get("eval_pass_rate_pct") is not None]
     pts_rew = [(map_x(x), pb - (max(0.0, min(1.0, (float(r.get("mean_chunk_reward", 0.0)) - rew_lo) / rew_span))) * (pb - pt)) for x, r in zip(xs, rows)]
     draw_polyline(draw, pts_rew, "#2563eb", 3 * S)
     draw_polyline(draw, pts_pass, "#15803d", 3 * S)
+    if pts_det:
+        draw_polyline(draw, pts_det, "#d97706", 3 * S)
 
     # Band 2: Aim Error & Yaw Std (0..16 deg)
     pl, pt, pr, pb = plot_box(bands[1][0], bands[1][1])
