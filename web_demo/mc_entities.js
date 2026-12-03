@@ -1,39 +1,69 @@
 import * as THREE from 'three';
 
-const MC_ASSETS_BASE = 'https://cdn.jsdelivr.net/gh/InventivetalentDev/minecraft-assets@1.20.4/assets/minecraft/textures';
+const MC_ASSETS_BASE = 'https://cdn.jsdelivr.net/gh/InventivetalentDev/minecraft-assets@1.20.4/assets/minecraft';
+const PRISMARINE_ENTITIES_URL = 'https://cdn.jsdelivr.net/gh/PrismarineJS/prismarine-viewer@master/viewer/lib/entity/entities.json';
 const PX = 1 / 16; // 1 Minecraft pixel = 0.0625 blocks
 
+// Small map for the few Bedrock -> Java 1.20.4 texture path differences
+const TEXTURE_ALIASES = {
+  'textures/entity/steve': 'textures/entity/player/wide/steve',
+  'textures/entity/alex': 'textures/entity/player/slim/alex',
+  'textures/entity/arrow': 'textures/entity/projectiles/arrow',
+  'textures/entity/arrows': 'textures/entity/projectiles/arrow',
+  'textures/entity/pig/pig': 'textures/entity/pig/pig',
+  'textures/entity/cow/cow': 'textures/entity/cow/cow',
+  'textures/entity/sheep/sheep': 'textures/entity/sheep/sheep',
+  'textures/entity/chicken': 'textures/entity/chicken',
+  'textures/entity/bat': 'textures/entity/bat',
+  'textures/entity/enderman/enderman': 'textures/entity/enderman/enderman',
+  'textures/entity/zombie/zombie': 'textures/entity/zombie/zombie',
+  'textures/entity/skeleton/skeleton': 'textures/entity/skeleton/skeleton',
+  'textures/entity/creeper/creeper': 'textures/entity/creeper/creeper',
+  'textures/entity/spider/spider': 'textures/entity/spider/spider',
+  'textures/entity/fish/cod': 'textures/entity/fish/cod',
+  'textures/entity/squid/squid': 'textures/entity/squid/squid',
+  'textures/entity/dolphin': 'textures/entity/dolphin',
+};
+
+let prismarineEntities = null;
 const entityTexCache = new Map();
+const extrudedItemCache = new Map();
 const texLoader = new THREE.TextureLoader();
 texLoader.setCrossOrigin('anonymous');
 
-function loadNearestTexture(relPath) {
-  if (entityTexCache.has(relPath)) return entityTexCache.get(relPath);
+export async function initEntityRegistry() {
+  if (prismarineEntities) return prismarineEntities;
+  try {
+    const res = await fetch(PRISMARINE_ENTITIES_URL);
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    prismarineEntities = await res.json();
+  } catch (err) {
+    console.warn('[mc_entities] Could not load Prismarine entities.json:', err);
+    prismarineEntities = {};
+  }
+  return prismarineEntities;
+}
 
-  const tex = texLoader.load(`${MC_ASSETS_BASE}/${relPath}`);
+function loadNearestTexture(relPath) {
+  const cleanPath = (TEXTURE_ALIASES[relPath] || relPath).replace(/^\/+/, '');
+  const fullRel = cleanPath.endsWith('.png') ? cleanPath : `${cleanPath}.png`;
+  const withPrefix = fullRel.startsWith('textures/') ? fullRel : `textures/${fullRel}`;
+  if (entityTexCache.has(withPrefix)) return entityTexCache.get(withPrefix);
+
+  const tex = texLoader.load(`${MC_ASSETS_BASE}/${withPrefix}`);
   tex.magFilter = THREE.NearestFilter;
   tex.minFilter = THREE.NearestFilter;
   tex.generateMipmaps = false;
   tex.colorSpace = THREE.SRGBColorSpace;
-  entityTexCache.set(relPath, tex);
+  entityTexCache.set(withPrefix, tex);
   return tex;
 }
 
-function makeEntityMaterial(relPath, _fallbackHex = 0x94a3b8, opts = {}) {
-  return new THREE.MeshLambertMaterial({
-    map: loadNearestTexture(relPath),
-    alphaTest: 0.1,
-    transparent: Boolean(opts.transparent),
-    side: opts.doubleSide ? THREE.DoubleSide : THREE.FrontSide,
-    ...opts,
-  });
-}
-
 /**
- * Applies exact Mojang Minecraft box UV unwrapping to a Three.js BoxGeometry.
+ * Exact Mojang/Bedrock box UV unwrapping.
  * Three.js BoxGeometry face order: 0:+X, 1:-X, 2:+Y, 3:-Y, 4:+Z (Front), 5:-Z (Back)
  */
-function makeMcBox(w, h, d, u, v, texW, texH, mat, inflate = 0) {
+function makeMcBox(w, h, d, u, v, texW, texH, mat, inflate = 0, mirror = false) {
   const geo = new THREE.BoxGeometry(
     (w + inflate * 2) * PX,
     (h + inflate * 2) * PX,
@@ -56,72 +86,176 @@ function makeMcBox(w, h, d, u, v, texW, texH, mat, inflate = 0) {
     uv.setXY(base + 3, u1, vBot);
   };
 
-  // Standard Mojang net:
-  //          [Top w×d]   [Bot w×d]
-  // [Right d×h][Front w×h][Left d×h][Back w×h]
-  setFace(0, u,             v + d, d, h);       // +X (character's left / viewer's right when facing +Z)
-  setFace(1, u + d + w,     v + d, d, h);       // -X (character's right)
-  setFace(2, u + d,         v,     w, d);       // +Y (top)
-  setFace(3, u + d + w,     v,     w, d);       // -Y (bottom)
-  setFace(4, u + d,         v + d, w, h);       // +Z (front face)
-  setFace(5, u + d + w + d, v + d, w, h);       // -Z (back face)
+  // Prismarine/Bedrock geometry faces -Z as front; we rotate root Y by PI so front faces +Z.
+  // With mirror support matching Bedrock ModelPart:
+  if (!mirror) {
+    setFace(0, u + d + w,     v + d, d, h);       // +X
+    setFace(1, u,             v + d, d, h);       // -X
+    setFace(2, u + d,         v,     w, d);       // +Y
+    setFace(3, u + d + w,     v,     w, d);       // -Y
+    setFace(4, u + d + w + d, v + d, w, h);       // +Z (back in Bedrock, becomes -Z after PI flip)
+    setFace(5, u + d,         v + d, w, h);       // -Z (front in Bedrock, becomes +Z after PI flip)
+  } else {
+    setFace(0, u,             v + d, d, h, true);
+    setFace(1, u + d + w,     v + d, d, h, true);
+    setFace(2, u + d,         v,     w, d, true);
+    setFace(3, u + d + w,     v,     w, d, true);
+    setFace(4, u + d + w + d, v + d, w, h, true);
+    setFace(5, u + d,         v + d, w, h, true);
+  }
   uv.needsUpdate = true;
-
   return new THREE.Mesh(geo, mat);
 }
 
-const extrudedItemCache = new Map();
+/**
+ * Universal data-driven builder for ALL 95 Minecraft entities from PrismarineJS entities.json.
+ * Builds full parent-child bone hierarchy with exact Mojang pivot points for automatic animation!
+ */
+function buildFromPrismarineDef(def, textureOverride = null, { extraArmor = false, heldItem = '' } = {}) {
+  const geom = def.geometry?.default || Object.values(def.geometry || {})[0];
+  if (!geom || !Array.isArray(geom.bones)) return null;
+
+  const texW = geom.texturewidth || 64;
+  const texH = geom.textureheight || 32;
+  const rawTex = textureOverride || def.textures?.default || 'textures/entity/zombie/zombie';
+  const mat = new THREE.MeshLambertMaterial({
+    map: loadNearestTexture(rawTex),
+    alphaTest: 0.1,
+    transparent: true,
+    side: THREE.DoubleSide,
+  });
+
+  const root = new THREE.Group();
+  const modelFlip = new THREE.Group();
+  // Bedrock geometry faces -Z; rotate 180 deg so entity front faces +Z (matching Minecraft yRot=0)
+  modelFlip.rotation.y = Math.PI;
+  root.add(modelFlip);
+
+  const boneGroups = {};
+  const bonePivots = {};
+
+  // Pass 1: Create a Group for every bone at its world pivot
+  for (const b of geom.bones) {
+    const g = new THREE.Group();
+    g.name = b.name;
+    const pv = b.pivot || [0, 0, 0];
+    boneGroups[b.name] = g;
+    bonePivots[b.name] = [pv[0] * PX, pv[1] * PX, pv[2] * PX];
+  }
+
+  // Pass 2: Attach parent-child hierarchy with relative pivot offsets & initial rotations
+  for (const b of geom.bones) {
+    const g = boneGroups[b.name];
+    const [px, py, pz] = bonePivots[b.name];
+    if (b.parent && boneGroups[b.parent]) {
+      const [ppx, ppy, ppz] = bonePivots[b.parent];
+      g.position.set(px - ppx, py - ppy, pz - ppz);
+      boneGroups[b.parent].add(g);
+    } else {
+      g.position.set(px, py, pz);
+      modelFlip.add(g);
+    }
+
+    if (Array.isArray(b.rotation)) {
+      g.rotation.order = 'ZYX';
+      g.rotation.set(
+        THREE.MathUtils.degToRad(-b.rotation[0]),
+        THREE.MathUtils.degToRad(-b.rotation[1]),
+        THREE.MathUtils.degToRad(b.rotation[2])
+      );
+    }
+    g.userData.baseRotX = g.rotation.x;
+    g.userData.baseRotY = g.rotation.y;
+    g.userData.baseRotZ = g.rotation.z;
+
+    // Build all cubes belonging to this bone
+    for (const c of b.cubes || []) {
+      const [ox, oy, oz] = c.origin || [0, 0, 0];
+      const [sx, sy, sz] = c.size || [1, 1, 1];
+      const [u, v] = Array.isArray(c.uv) ? c.uv : [0, 0];
+      const inflate = c.inflate || 0;
+      const mirror = c.mirror !== undefined ? Boolean(c.mirror) : Boolean(b.mirror);
+      const mesh = makeMcBox(sx, sy, sz, u, v, texW, texH, mat, inflate, mirror);
+
+      // Center of cube relative to bone pivot
+      const cx = (ox + sx * 0.5) * PX - px;
+      const cy = (oy + sy * 0.5) * PX - py;
+      const cz = (oz + sz * 0.5) * PX - pz;
+      mesh.position.set(cx, cy, cz);
+      g.add(mesh);
+    }
+  }
+
+  // Optional Iron Armor overlay (for PvP Duel armored opponent)
+  if (extraArmor) {
+    const armor1 = new THREE.MeshLambertMaterial({ map: loadNearestTexture('textures/models/armor/iron_layer_1'), alphaTest: 0.1, transparent: true, side: THREE.DoubleSide });
+    const armor2 = new THREE.MeshLambertMaterial({ map: loadNearestTexture('textures/models/armor/iron_layer_2'), alphaTest: 0.1, transparent: true, side: THREE.DoubleSide });
+    if (boneGroups.head) {
+      const helm = makeMcBox(8, 8, 8, 0, 0, 64, 32, armor1, 0.75);
+      helm.position.set(0, 4 * PX, 0);
+      boneGroups.head.add(helm);
+    }
+    if (boneGroups.body) {
+      const chest = makeMcBox(8, 12, 4, 16, 16, 64, 32, armor1, 0.6);
+      const [px, py, pz] = bonePivots.body;
+      chest.position.set(-px, 18 * PX - py, -pz);
+      boneGroups.body.add(chest);
+    }
+    if (boneGroups.rightLeg) {
+      const rl = makeMcBox(4, 12, 4, 0, 16, 64, 32, armor2, 0.45);
+      rl.position.set(0, -6 * PX, 0);
+      boneGroups.rightLeg.add(rl);
+    }
+    if (boneGroups.leftLeg) {
+      const ll = makeMcBox(4, 12, 4, 0, 16, 64, 32, armor2, 0.45, true);
+      ll.position.set(0, -6 * PX, 0);
+      boneGroups.leftLeg.add(ll);
+    }
+  }
+
+  // Optional held item attached to rightArm / rightItem bone
+  const armBone = boneGroups.rightArm || boneGroups.rightItem || boneGroups.arm0;
+  let heldMesh = null;
+  if (heldItem && armBone) {
+    heldMesh = makeHeldItemMesh(heldItem, true);
+    armBone.add(heldMesh);
+  }
+
+  root.userData = {
+    bodyMat: mat,
+    bones: boneGroups,
+    headPivot: boneGroups.head || null,
+    armPivot: armBone || null,
+    leftArmPivot: boneGroups.leftArm || boneGroups.arm1 || null,
+    heldMesh,
+    heldName: heldItem,
+    modelFlip,
+  };
+  return root;
+}
 
 /**
- * Builds a real 1-pixel-thick 3D extruded Minecraft item mesh from a 16x16 item PNG
- * (or a miniature 3D block cube for held blocks), positioned & angled cleanly in the
- * character's right hand (+Z forward).
+ * Universal Minecraft item/block renderer:
+ * Automatically tries textures/item/<name>.png (extruded 1px-thick 3D voxel item),
+ * and falls back to textures/block/<name>.png (miniature 3D held block) — zero hardcoded lists!
  */
-function makeHeldItemSprite(itemName) {
-  const clean = (itemName || '').replace(/^minecraft:/, '');
-  const isBlock = clean.includes('cobblestone') || clean.includes('stone') || clean.includes('planks')
-    || clean.includes('log') || clean.includes('dirt') || clean.includes('sand')
-    || clean.includes('crafting_table') || clean.includes('furnace');
-
-  if (isBlock) {
-    const cube = new THREE.Mesh(
-      new THREE.BoxGeometry(0.36, 0.36, 0.36),
-      new THREE.MeshLambertMaterial({ map: loadNearestTexture(`block/${clean}.png`) })
-    );
-    cube.position.set(0, -10.5 * PX, 3.5 * PX);
-    cube.rotation.set(0.35, 0.65, 0.2);
-    return cube;
-  }
-
-  let rel = 'item/iron_sword.png';
-  if (clean.includes('bow')) rel = 'item/bow.png';
-  else if (clean.includes('sword') || clean.includes('pickaxe') || clean.includes('axe') || clean.includes('shovel')) {
-    rel = `item/${clean}.png`;
-  }
-
+function makeHeldItemMesh(itemName, inBedrockFlippedFrame = false) {
+  const clean = (itemName || '').replace(/^minecraft:/, '').trim();
   const holder = new THREE.Group();
-  // Position right in the bottom of the right hand, pointing forward (+Z)
-  holder.position.set(0, -10 * PX, 2.5 * PX);
-  // In Minecraft item PNGs, handle is bottom-left (0,0) and tip is top-right (1,1).
-  // Rotating Y by -PI/2 maps +X -> +Z (forward); Z tilt aims the 45° diagonal blade forward & slightly up.
-  holder.rotation.set(0, -Math.PI / 2, -0.22);
+  // In Bedrock-flipped frame (rotated PI on Y), forward is -Z!
+  const zSign = inBedrockFlippedFrame ? -1 : 1;
+  holder.position.set(0, -10 * PX, zSign * 2.5 * PX);
+  holder.rotation.set(0, inBedrockFlippedFrame ? Math.PI / 2 : -Math.PI / 2, -0.22);
 
-  if (extrudedItemCache.has(rel)) {
-    holder.add(extrudedItemCache.get(rel).clone());
+  if (!clean || clean === 'empty') return holder;
+
+  const cacheKey = `${clean}`;
+  if (extrudedItemCache.has(cacheKey)) {
+    holder.add(extrudedItemCache.get(cacheKey).clone());
     return holder;
   }
 
-  // Fallback plane while PNG loads, then swap to true 3D 1-pixel-thick extruded voxel item
-  const fallbackPlane = new THREE.Mesh(
-    new THREE.PlaneGeometry(0.72, 0.72),
-    new THREE.MeshBasicMaterial({ map: loadNearestTexture(rel), alphaTest: 0.4, side: THREE.DoubleSide })
-  );
-  fallbackPlane.position.set(0.24, 0.24, 0);
-  holder.add(fallbackPlane);
-
-  const img = new Image();
-  img.crossOrigin = 'anonymous';
-  img.onload = () => {
+  const buildExtrudedFromImg = (img) => {
     const w = img.width || 16;
     const h = img.height || 16;
     const c = document.createElement('canvas');
@@ -131,7 +265,6 @@ function makeHeldItemSprite(itemName) {
     const data = ctx.getImageData(0, 0, w, h).data;
 
     const pxSize = 0.72 / w;
-    const depth = pxSize; // 1 pixel thick, just like Minecraft!
     const opaque = [];
     for (let y = 0; y < h; y++) {
       for (let x = 0; x < w; x++) {
@@ -143,12 +276,11 @@ function makeHeldItemSprite(itemName) {
     }
     if (!opaque.length) return;
 
-    const boxGeo = new THREE.BoxGeometry(pxSize, pxSize, depth);
+    const boxGeo = new THREE.BoxGeometry(pxSize, pxSize, pxSize);
     const mat = new THREE.MeshLambertMaterial({ color: 0xffffff });
     const inst = new THREE.InstancedMesh(boxGeo, mat, opaque.length);
     const dummy = new THREE.Object3D();
     const col = new THREE.Color();
-    // Anchor handle (bottom-left around pixel (3, h-4)) near origin (0,0,0)
     const ox = 3.0;
     const oy = h - 3.5;
     for (let i = 0; i < opaque.length; i++) {
@@ -161,169 +293,81 @@ function makeHeldItemSprite(itemName) {
     }
     inst.instanceMatrix.needsUpdate = true;
     if (inst.instanceColor) inst.instanceColor.needsUpdate = true;
-
-    extrudedItemCache.set(rel, inst);
-    holder.remove(fallbackPlane);
+    extrudedItemCache.set(cacheKey, inst);
     holder.add(inst.clone());
   };
-  img.src = `${MC_ASSETS_BASE}/${rel}`;
+
+  // Try item/<name>.png first; if 404, automatically render as miniature 3D block/<name>.png!
+  const itemImg = new Image();
+  itemImg.crossOrigin = 'anonymous';
+  itemImg.onload = () => buildExtrudedFromImg(itemImg);
+  itemImg.onerror = () => {
+    const cube = new THREE.Mesh(
+      new THREE.BoxGeometry(0.36, 0.36, 0.36),
+      new THREE.MeshLambertMaterial({ map: loadNearestTexture(`textures/block/${clean}.png`) })
+    );
+    cube.position.set(0.12, 0.05, 0);
+    cube.rotation.set(0.35, 0.65, 0.2);
+    extrudedItemCache.set(cacheKey, cube);
+    holder.add(cube.clone());
+  };
+  itemImg.src = `${MC_ASSETS_BASE}/textures/item/${clean}.png`;
   return holder;
 }
 
-/**
- * Builds an authentic Minecraft humanoid (Steve / Zombie / Iron-Armored PvP Fighter)
- */
-function buildHumanoid(skinPath, fallbackHex, { zombieArms = false, ironArmor = false, heldItem = '' } = {}) {
-  const root = new THREE.Group();
-  const scale = 0.9375; // Exact Mojang PlayerRenderer / Humanoid scale (1.875 blocks tall)
-  const model = new THREE.Group();
-  model.scale.set(scale, scale, scale);
-  root.add(model);
-
-  const mat = makeEntityMaterial(skinPath, fallbackHex, { doubleSide: false });
-  const overlayMat = makeEntityMaterial(skinPath, fallbackHex, { transparent: true, doubleSide: true });
-
-  // Head pivot at y = 24px (1.5 blocks)
-  const headPivot = new THREE.Group();
-  headPivot.position.set(0, 24 * PX, 0);
-  const head = makeMcBox(8, 8, 8, 0, 0, 64, 64, mat);
-  head.position.y = 4 * PX;
-  const hat = makeMcBox(8, 8, 8, 32, 0, 64, 64, overlayMat, 0.5);
-  hat.position.y = 4 * PX;
-  headPivot.add(head, hat);
-
-  // Torso (y = 12..24px)
-  const torso = makeMcBox(8, 12, 4, 16, 16, 64, 64, mat);
-  torso.position.y = 18 * PX;
-  const jacket = makeMcBox(8, 12, 4, 16, 32, 64, 64, overlayMat, 0.25);
-  jacket.position.y = 18 * PX;
-
-  // Arms (pivoted at shoulder y = 22px)
-  const rightArmPivot = new THREE.Group();
-  rightArmPivot.position.set(-6 * PX, 22 * PX, 0);
-  const rightArm = makeMcBox(4, 12, 4, 40, 16, 64, 64, mat);
-  rightArm.position.y = -4 * PX;
-  rightArmPivot.add(rightArm);
-
-  const leftArmPivot = new THREE.Group();
-  leftArmPivot.position.set(6 * PX, 22 * PX, 0);
-  const leftArm = makeMcBox(4, 12, 4, 32, 48, 64, 64, mat);
-  leftArm.position.y = -4 * PX;
-  leftArmPivot.add(leftArm);
-
-  // Legs (pivoted at hip y = 12px)
-  const rightLegPivot = new THREE.Group();
-  rightLegPivot.position.set(-2 * PX, 12 * PX, 0);
-  const rightLeg = makeMcBox(4, 12, 4, 0, 16, 64, 64, mat);
-  rightLeg.position.y = -6 * PX;
-  rightLegPivot.add(rightLeg);
-
-  const leftLegPivot = new THREE.Group();
-  leftLegPivot.position.set(2 * PX, 12 * PX, 0);
-  const leftLeg = makeMcBox(4, 12, 4, 16, 48, 64, 64, mat);
-  leftLeg.position.y = -6 * PX;
-  leftLegPivot.add(leftLeg);
-
-  if (ironArmor) {
-    const armor1 = makeEntityMaterial('models/armor/iron_layer_1.png', 0xd4d4d8, { transparent: true, doubleSide: true });
-    const armor2 = makeEntityMaterial('models/armor/iron_layer_2.png', 0xd4d4d8, { transparent: true, doubleSide: true });
-    const helm = makeMcBox(8, 8, 8, 0, 0, 64, 32, armor1, 0.75); helm.position.y = 4 * PX;
-    headPivot.add(helm);
-    const chest = makeMcBox(8, 12, 4, 16, 16, 64, 32, armor1, 0.6); chest.position.y = 18 * PX;
-    model.add(chest);
-    const rPauldron = makeMcBox(4, 12, 4, 40, 16, 64, 32, armor1, 0.55); rPauldron.position.y = -4 * PX;
-    rightArmPivot.add(rPauldron);
-    const lPauldron = makeMcBox(4, 12, 4, 40, 16, 64, 32, armor1, 0.55); lPauldron.position.y = -4 * PX;
-    leftArmPivot.add(lPauldron);
-    const rLegArm = makeMcBox(4, 12, 4, 0, 16, 64, 32, armor2, 0.45); rLegArm.position.y = -6 * PX;
-    rightLegPivot.add(rLegArm);
-    const lLegArm = makeMcBox(4, 12, 4, 0, 16, 64, 32, armor2, 0.45); lLegArm.position.y = -6 * PX;
-    leftLegPivot.add(lLegArm);
-  }
-
-  let heldMesh = null;
-  if (heldItem) {
-    heldMesh = makeHeldItemSprite(heldItem);
-    rightArmPivot.add(heldMesh);
-  }
-
-  if (zombieArms) {
-    rightArmPivot.rotation.x = -Math.PI * 0.48;
-    leftArmPivot.rotation.x = -Math.PI * 0.48;
-  }
-
-  model.add(headPivot, torso, jacket, rightArmPivot, leftArmPivot, rightLegPivot, leftLegPivot);
-  root.userData = {
-    headPivot,
-    armPivot: rightArmPivot,
-    leftArmPivot,
-    leftLeg: leftLegPivot,
-    rightLeg: rightLegPivot,
-    heldMesh,
-    heldName: heldItem,
-    zombieArms,
-  };
-  return root;
-}
-
 export function createAuthenticBotMesh() {
-  return buildHumanoid('entity/player/wide/steve.png', 0x06b6d4, {
-    zombieArms: false,
-    ironArmor: false,
-    heldItem: 'iron_sword',
-  });
+  // Use Prismarine's official player/humanoid skeleton if loaded, else minimal fallback
+  const def = prismarineEntities?.player || prismarineEntities?.zombie;
+  if (def) {
+    const m = buildFromPrismarineDef(def, 'textures/entity/player/wide/steve', { heldItem: 'iron_sword' });
+    if (m) {
+      m.scale.set(0.9375, 0.9375, 0.9375);
+      m.userData.isPlayer = true;
+      return m;
+    }
+  }
+  const fallback = new THREE.Group();
+  fallback.userData = { bones: {}, headPivot: new THREE.Group(), armPivot: new THREE.Group() };
+  return fallback;
 }
 
 export function updateBotHeldItem(botMesh, heldName) {
   const clean = heldName || '';
   if (botMesh.userData.heldName === clean) return;
   botMesh.userData.heldName = clean;
+  const arm = botMesh.userData.armPivot;
+  if (!arm) return;
   if (botMesh.userData.heldMesh) {
-    botMesh.userData.armPivot.remove(botMesh.userData.heldMesh);
+    arm.remove(botMesh.userData.heldMesh);
     botMesh.userData.heldMesh = null;
   }
   if (clean && clean !== 'empty') {
-    const sp = makeHeldItemSprite(clean);
-    botMesh.userData.armPivot.add(sp);
-    botMesh.userData.heldMesh = sp;
+    const m = makeHeldItemMesh(clean, true);
+    arm.add(m);
+    botMesh.userData.heldMesh = m;
   }
 }
 
 export function createAuthenticMobMesh(type, arenaType = '') {
-  // 1. Experience Orb — glowing Minecraft XP sprite
-  if (type.includes('experience_orb')) {
+  const cleanType = String(type || '').replace(/^minecraft:/, '').toLowerCase();
+
+  // Experience Orb — glowing Minecraft XP sprite
+  if (cleanType === 'experience_orb') {
     const g = new THREE.Group();
-    const mat = new THREE.SpriteMaterial({
-      map: loadNearestTexture('entity/experience_orb.png', 0xa3e635),
-      color: 0xbef264,
-      transparent: true,
-    });
-    // Crop top-left 16x16 cell of the 64x64 orb sheet
-    mat.map.repeat.set(0.25, 0.25);
-    mat.map.offset.set(0, 0.75);
+    const map = loadNearestTexture('textures/entity/experience_orb');
+    const mat = new THREE.SpriteMaterial({ map, color: 0xbef264, transparent: true });
+    map.repeat.set(0.25, 0.25);
+    map.offset.set(0, 0.75);
     const sp = new THREE.Sprite(mat);
     sp.scale.set(0.32, 0.32, 0.32);
     sp.position.y = 0.26;
     g.add(sp);
-    g.userData = { isOrb: true };
+    g.userData = { isOrb: true, bones: {} };
     return g;
   }
 
-  // 2. Arrow projectile
-  if (type.includes('arrow')) {
-    const g = new THREE.Group();
-    const mat = makeEntityMaterial('entity/projectiles/arrow.png', 0xfef08a, { transparent: true, doubleSide: true });
-    const p1 = new THREE.Mesh(new THREE.PlaneGeometry(0.16, 0.65), mat);
-    p1.rotation.x = Math.PI / 2;
-    const p2 = new THREE.Mesh(new THREE.PlaneGeometry(0.16, 0.65), mat);
-    p2.rotation.set(Math.PI / 2, 0, Math.PI / 2);
-    g.add(p1, p2);
-    g.userData = { isProjectile: true };
-    return g;
-  }
-
-  // 3. Dropped item
-  if (type.includes('item')) {
+  // Dropped item entity
+  if (cleanType === 'item') {
     const g = new THREE.Group();
     const it = new THREE.Mesh(
       new THREE.BoxGeometry(0.28, 0.28, 0.28),
@@ -331,188 +375,113 @@ export function createAuthenticMobMesh(type, arenaType = '') {
     );
     it.position.y = 0.28;
     g.add(it);
-    g.userData = { isItem: true };
+    g.userData = { isItem: true, bones: {} };
     return g;
   }
 
-  // 4. Spider (64x32 + glowing spider_eyes.png)
-  if (type.includes('spider')) {
-    const g = new THREE.Group();
-    const mat = makeEntityMaterial('entity/spider/spider.png', 0x262228);
-    const eyesMat = new THREE.MeshBasicMaterial({
-      map: loadNearestTexture('entity/spider_eyes.png', 0xef4444),
-      transparent: true,
-      blending: THREE.AdditiveBlending,
-      depthWrite: false,
-    });
-
-    const head = makeMcBox(8, 8, 8, 32, 4, 64, 32, mat);
-    head.position.set(0, 9 * PX, 6 * PX);
-    const headEyes = makeMcBox(8, 8, 8, 32, 4, 64, 32, eyesMat, 0.15);
-    headEyes.position.copy(head.position);
-
-    const neck = makeMcBox(6, 6, 6, 0, 0, 64, 32, mat);
-    neck.position.set(0, 9 * PX, 0);
-
-    const abdomen = makeMcBox(10, 8, 12, 0, 12, 64, 32, mat);
-    abdomen.position.set(0, 9 * PX, -9 * PX);
-
-    g.add(head, headEyes, neck, abdomen);
-
-    const legAnglesY = [-0.75, -0.35, 0.35, 0.75];
-    for (const side of [-1, 1]) {
-      for (let k = 0; k < 4; k++) {
-        const legPivot = new THREE.Group();
-        legPivot.position.set(side * 4 * PX, 9 * PX, (k - 1.5) * 2.5 * PX);
-        const leg = makeMcBox(16, 2, 2, 18, 0, 64, 32, mat);
-        leg.position.x = side * 8 * PX;
-        legPivot.add(leg);
-        legPivot.rotation.z = side * -0.58;
-        legPivot.rotation.y = side * legAnglesY[k];
-        g.add(legPivot);
+  // Look up ANY of the 95 Minecraft entities directly from PrismarineJS entities.json!
+  const def = prismarineEntities?.[cleanType];
+  if (def) {
+    const isPvpOpp = arenaType === 'pvp_duel_melee' && cleanType === 'zombie';
+    const held = isPvpOpp ? 'iron_sword' : cleanType === 'skeleton' ? 'bow' : '';
+    const mesh = buildFromPrismarineDef(def, null, { extraArmor: isPvpOpp, heldItem: held });
+    if (mesh) {
+      if (cleanType === 'zombie' || cleanType === 'skeleton' || cleanType === 'player') {
+        mesh.scale.set(0.9375, 0.9375, 0.9375);
       }
+      if (cleanType === 'zombie' && !isPvpOpp) {
+        mesh.userData.zombieArms = true;
+        if (mesh.userData.bones.rightArm) mesh.userData.bones.rightArm.rotation.x = Math.PI * 0.45;
+        if (mesh.userData.bones.leftArm) mesh.userData.bones.leftArm.rotation.x = Math.PI * 0.45;
+      }
+      if (cleanType === 'skeleton') {
+        mesh.userData.bowArms = true;
+        if (mesh.userData.bones.rightArm) mesh.userData.bones.rightArm.rotation.x = Math.PI * 0.45;
+        if (mesh.userData.bones.leftArm) mesh.userData.bones.leftArm.rotation.x = Math.PI * 0.42;
+      }
+      if (cleanType === 'creeper') {
+        mesh.userData.isCreeper = true;
+      }
+      if (cleanType === 'spider' || cleanType === 'cave_spider') {
+        // Add glowing red spider_eyes.png overlay to head bone
+        const headBone = mesh.userData.bones.head;
+        if (headBone) {
+          const eyesMat = new THREE.MeshBasicMaterial({
+            map: loadNearestTexture('textures/entity/spider_eyes'),
+            transparent: true,
+            blending: THREE.AdditiveBlending,
+            depthWrite: false,
+          });
+          const eyesBox = makeMcBox(8, 8, 8, 32, 4, 64, 32, eyesMat, 0.12);
+          eyesBox.position.set(0, 0, -4 * PX);
+          headBone.add(eyesBox);
+        }
+      }
+      return mesh;
     }
-    g.userData = { bodyMat: mat };
-    return g;
   }
 
-  // 5. Creeper (64x32 exact CreeperModel)
-  if (type.includes('creeper')) {
-    const g = new THREE.Group();
-    const mat = makeEntityMaterial('entity/creeper/creeper.png', 0x4ab53c);
-    const head = makeMcBox(8, 8, 8, 0, 0, 64, 32, mat);
-    head.position.set(0, 22 * PX, 0);
-    const torso = makeMcBox(8, 12, 4, 16, 16, 64, 32, mat);
-    torso.position.set(0, 12 * PX, 0);
-
-    const legOffsets = [
-      [-2, 4], [2, 4], [-2, -4], [2, -4],
-    ];
-    for (const [lx, lz] of legOffsets) {
-      const leg = makeMcBox(4, 6, 4, 0, 16, 64, 32, mat);
-      leg.position.set(lx * PX, 3 * PX, lz * PX);
-      g.add(leg);
-    }
-    g.add(head, torso);
-    g.userData = { bodyMat: mat, isCreeper: true };
-    return g;
-  }
-
-  // 6. Skeleton (64x32 thin bones + real bow.png)
-  if (type.includes('skeleton')) {
-    const g = new THREE.Group();
-    const model = new THREE.Group();
-    model.scale.set(0.9375, 0.9375, 0.9375);
-    g.add(model);
-
-    const mat = makeEntityMaterial('entity/skeleton/skeleton.png', 0xd8d8d8, { transparent: true, doubleSide: true });
-    const head = makeMcBox(8, 8, 8, 0, 0, 64, 32, mat);
-    head.position.set(0, 28 * PX, 0);
-    const torso = makeMcBox(8, 12, 4, 16, 16, 64, 32, mat);
-    torso.position.set(0, 18 * PX, 0);
-
-    const rArmPivot = new THREE.Group();
-    rArmPivot.position.set(-5 * PX, 22 * PX, 0);
-    const rArm = makeMcBox(2, 12, 2, 40, 16, 64, 32, mat);
-    rArm.position.y = -4 * PX;
-    rArmPivot.add(rArm, makeHeldItemSprite('bow'));
-    rArmPivot.rotation.x = -Math.PI * 0.45;
-
-    const lArmPivot = new THREE.Group();
-    lArmPivot.position.set(5 * PX, 22 * PX, 0);
-    const lArm = makeMcBox(2, 12, 2, 40, 16, 64, 32, mat);
-    lArm.position.y = -4 * PX;
-    lArmPivot.add(lArm);
-    lArmPivot.rotation.x = -Math.PI * 0.42;
-
-    const rLeg = makeMcBox(2, 12, 2, 0, 16, 64, 32, mat);
-    rLeg.position.set(-2 * PX, 6 * PX, 0);
-    const lLeg = makeMcBox(2, 12, 2, 0, 16, 64, 32, mat);
-    lLeg.position.set(2 * PX, 6 * PX, 0);
-
-    model.add(head, torso, rArmPivot, lArmPivot, rLeg, lLeg);
-    g.userData = { bodyMat: mat };
-    return g;
-  }
-
-  // 7. PvP Melee Duel Opponent (Iron Armored Fighter + Iron Sword)
-  if (arenaType === 'pvp_duel_melee' || type.includes('player') || type.includes('vindicator') || type.includes('pillager')) {
-    return buildHumanoid('entity/zombie/zombie.png', 0xcbd5e1, {
-      zombieArms: false,
-      ironArmor: true,
-      heldItem: 'iron_sword',
-    });
-  }
-
-  // 8. Zombie (64x64 exact Mojang ZombieModel)
-  if (type.includes('zombie')) {
-    return buildHumanoid('entity/zombie/zombie.png', 0x4f8342, {
-      zombieArms: true,
-      ironArmor: false,
-      heldItem: '',
-    });
-  }
-
-  // 9. Cod (32x32 exact CodModel)
-  if (type.includes('cod') || type.includes('salmon') || type.includes('fish')) {
-    const g = new THREE.Group();
-    const mat = makeEntityMaterial('entity/fish/cod.png', 0xb59b78);
-    const body = makeMcBox(2, 4, 7, 0, 0, 32, 32, mat);
-    body.position.set(0, 3 * PX, 0);
-    const head = makeMcBox(2, 4, 3, 11, 0, 32, 32, mat);
-    head.position.set(0, 3 * PX, 5 * PX);
-    const tail = makeMcBox(0.5, 4, 4, 22, 3, 32, 32, mat);
-    tail.position.set(0, 3 * PX, -5.5 * PX);
-    g.add(body, head, tail);
-    g.userData = { isPassive: true };
-    return g;
-  }
-
-  // 10. Squid (64x32 exact SquidModel with 8 tentacles)
-  if (type.includes('squid')) {
-    const g = new THREE.Group();
-    const mat = makeEntityMaterial('entity/squid/squid.png', 0x2a4066);
-    const body = makeMcBox(12, 16, 12, 0, 0, 64, 32, mat);
-    body.position.y = 14 * PX;
-    g.add(body);
-    for (let i = 0; i < 8; i++) {
-      const ang = (i / 8) * Math.PI * 2;
-      const tent = makeMcBox(2, 14, 2, 48, 0, 64, 32, mat);
-      tent.position.set(Math.cos(ang) * 4 * PX, 3 * PX, Math.sin(ang) * 4 * PX);
-      g.add(tent);
-    }
-    g.userData = { isPassive: true };
-    return g;
-  }
-
-  // 11. Dolphin (64x64 exact DolphinModel)
-  if (type.includes('dolphin')) {
-    const g = new THREE.Group();
-    const mat = makeEntityMaterial('entity/dolphin.png', 0x9db4c8);
-    const body = makeMcBox(8, 7, 13, 22, 0, 64, 64, mat);
-    body.position.set(0, 5 * PX, 0);
-    const head = makeMcBox(8, 7, 6, 0, 0, 64, 64, mat);
-    head.position.set(0, 5 * PX, 9.5 * PX);
-    const nose = makeMcBox(4, 2, 4, 0, 13, 64, 64, mat);
-    nose.position.set(0, 3 * PX, 14.5 * PX);
-    const tail = makeMcBox(4, 5, 11, 0, 19, 64, 64, mat);
-    tail.position.set(0, 5 * PX, -12 * PX);
-    const fin = makeMcBox(1, 4, 5, 51, 0, 64, 64, mat);
-    fin.position.set(0, 10 * PX, -1 * PX);
-    fin.rotation.x = -0.35;
-    g.add(body, head, nose, tail, fin);
-    g.userData = { isPassive: true };
-    return g;
-  }
-
-  // Neutral fallback
+  // Fallback for unknown non-living entities
   const g = new THREE.Group();
   const neutral = new THREE.Mesh(
-    new THREE.BoxGeometry(0.45, 0.45, 0.45),
+    new THREE.BoxGeometry(0.42, 0.42, 0.42),
     new THREE.MeshLambertMaterial({ color: 0x94a3b8 })
   );
   neutral.position.y = 0.25;
   g.add(neutral);
-  g.userData = { bodyMat: neutral.material };
+  g.userData = { bodyMat: neutral.material, bones: {} };
   return g;
+}
+
+/**
+ * Universal bone-based walking, scuttling, swimming & wing-flapping animator for ALL 95 entities!
+ */
+export function animateEntityBones(mesh, timeTick, isMoving, { attacking = false, pitchDeg = 0, sneaking = false } = {}) {
+  const bones = mesh.userData.bones || {};
+  const swing = isMoving ? Math.sin(timeTick * 0.65) * 0.65 : 0;
+
+  // Head pitch (for player/bot)
+  if (mesh.userData.isPlayer && bones.head) {
+    bones.head.rotation.x = (-pitchDeg * Math.PI) / 180;
+    if (bones.body) bones.body.rotation.x = sneaking ? -0.35 : 0;
+  }
+
+  // Humanoid legs (leftLeg / rightLeg)
+  if (bones.leftLeg)  bones.leftLeg.rotation.x  = (bones.leftLeg.userData.baseRotX || 0) + swing;
+  if (bones.rightLeg) bones.rightLeg.rotation.x = (bones.rightLeg.userData.baseRotX || 0) - swing;
+
+  // Quadruped / Creeper / Spider legs (leg0..leg7)
+  for (let i = 0; i < 8; i++) {
+    const leg = bones[`leg${i}`];
+    if (!leg) continue;
+    const sign = (i % 2 === 0) ? 1 : -1;
+    // Spider legs scuttle around Y/Z; quadruped & creeper legs swing around X
+    if (bones.leg4) {
+      leg.rotation.y = (leg.userData.baseRotY || 0) + sign * swing * 0.45;
+    } else {
+      leg.rotation.x = (leg.userData.baseRotX || 0) + sign * swing * 0.85;
+    }
+  }
+
+  // Arms (respecting Zombie outstretched arms, Skeleton bow pose, and attack swing)
+  if (bones.rightArm) {
+    if (attacking) {
+      bones.rightArm.rotation.x = Math.PI * 0.65;
+    } else if (!mesh.userData.zombieArms && !mesh.userData.bowArms) {
+      bones.rightArm.rotation.x = (bones.rightArm.userData.baseRotX || 0) + swing * 0.7;
+    }
+  }
+  if (bones.leftArm && !mesh.userData.zombieArms && !mesh.userData.bowArms) {
+    bones.leftArm.rotation.x = (bones.leftArm.userData.baseRotX || 0) - swing * 0.7;
+  }
+
+  // Wings (chickens, bees, bats, Ender Dragon)
+  const flap = Math.sin(timeTick * 1.2) * 0.55;
+  if (bones.wing0) bones.wing0.rotation.z = flap;
+  if (bones.wing1) bones.wing1.rotation.z = -flap;
+  if (bones.leftWing)  bones.leftWing.rotation.z  = flap;
+  if (bones.rightWing) bones.rightWing.rotation.z = -flap;
+
+  // Fish / Dolphin tail swish
+  if (bones.tail) bones.tail.rotation.y = Math.sin(timeTick * 0.9) * 0.35;
 }
