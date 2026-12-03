@@ -28,3 +28,8 @@ This log records every systemic defect, architectural fix, and verification run 
 4. **Checkpoint Log Label Mismatch (`minebench/train_loop.ts`)**
    - **Symptom:** Console summary printed `motor_policy_v3_latest.pt` / `motor_policy_v3_best.pt` instead of the canonical v3 filenames `motor_policy_latest.pt` / `motor_policy_best.pt`.
    - **Fix:** Updated log labels in `minebench/train_loop.ts` to match `motor_policy_latest.pt` and `motor_policy_best.pt`.
+
+## Cycle 1 Lockstep Entropy & LR Tuning (`01:17 AM`)
+5. **6-Head Summed Entropy Scaling & PPO LR (`neural_lab/train_lockstep_motor.py`)**
+   - **Symptom:** Summed 6-head entropy drifted upward toward ~14.0–15.1 (uniform random) under `ent_coef=0.015`, while `lr=1.5e-4` kept `clip_frac` elevated.
+   - **Fix:** Lowered `ent_coef` from `0.015` to `0.0025` and lowered default `lr` from `1.5e-4` to `7.5e-5` (function default and `--lr` CLI default) to keep entropy in the ~5–8 range and `clip_frac < 0.20`.

@@ -447,7 +447,7 @@ def run_bptt_ppo_update(
     gamma: float = 0.99,
     gae_lambda: float = 0.95,
     clip_eps: float = 0.2,
-    ent_coef: float = 0.015,
+    ent_coef: float = 0.0025,
     vf_coef: float = 0.5,
     feas_coef: float = 0.25,
     gold_seqs: Optional[List[Dict[str, torch.Tensor]]] = None,
@@ -663,7 +663,7 @@ def train_lockstep_motor(
     seq_len: int = 16,
     ppo_epochs: int = 3,
     minibatch_envs: int = 4,
-    lr: float = 1.5e-4,
+    lr: float = 7.5e-5,
     init_difficulty: int = 0,
     port: int = 25600,
     max_minutes: Optional[float] = None,
@@ -1070,7 +1070,7 @@ if __name__ == "__main__":
     parser.add_argument("--seq-len", type=int, default=16)
     parser.add_argument("--ppo-epochs", type=int, default=3)
     parser.add_argument("--minibatch-envs", type=int, default=4)
-    parser.add_argument("--lr", type=float, default=1.5e-4)
+    parser.add_argument("--lr", type=float, default=7.5e-5)
     parser.add_argument("--init-difficulty", type=int, default=0)
     parser.add_argument("--minutes", type=float, default=None)
     parser.add_argument("--port", type=int, default=25600)
