@@ -1,7 +1,7 @@
 """
 Curates real NeuroCraft episodes across Passing (Wins), In-Between (Partial Progress),
-and Failing (Exploratory) tiers and renders 16-angle 4x4 turntable orbit + 720p POV
-videos via the actual Mojang 1.20.4 Fabric client (`TurntableRecorder`).
+and Failing (Exploratory) tiers and renders 4-angle 2x2 native 720p HD turntable orbit +
+720p POV videos via the actual Mojang 1.20.4 Fabric client (`TurntableRecorder`).
 """
 
 import argparse
@@ -93,9 +93,9 @@ def _load_episodes(input_dirs: List[Path]) -> List[Dict[str, Any]]:
 
 def _curate_tiers(
     pool: List[Dict[str, Any]],
-    n_pass: int = 5,
-    n_partial: int = 5,
-    n_fail: int = 5,
+    n_pass: int = 4,
+    n_partial: int = 3,
+    n_fail: int = 2,
 ) -> List[Dict[str, Any]]:
     passing = [e for e in pool if e["passed"]]
     non_pass = [e for e in pool if not e["passed"]]
@@ -133,16 +133,18 @@ def _curate_tiers(
             selected_partial.append(e)
 
     remaining_fails = [e for e in non_pass if e not in selected_partial]
-    remaining_fails.sort(key=lambda e: (e["progress_score"], e["duration_ticks"]))
+    non_surv_fails = [e for e in remaining_fails if e["arena_type"] != "open_world_survival"]
+    fail_pool = non_surv_fails if len(non_surv_fails) >= n_fail else remaining_fails
+    fail_pool.sort(key=lambda e: (e["arena_type"] == "open_world_survival", e["progress_score"], e["duration_ticks"]))
     selected_fail: List[Dict[str, Any]] = []
     used_arenas_fail = set()
-    for e in remaining_fails:
+    for e in fail_pool:
         if len(selected_fail) >= n_fail:
             break
         if e["arena_type"] not in used_arenas_fail:
             selected_fail.append(e)
             used_arenas_fail.add(e["arena_type"])
-    for e in remaining_fails:
+    for e in fail_pool:
         if len(selected_fail) >= n_fail:
             break
         if e not in selected_fail:
@@ -163,12 +165,12 @@ def _curate_tiers(
 
 
 def main() -> int:
-    parser = argparse.ArgumentParser(description="Curate and render 16-angle 4x4 Orbit + POV MP4s via Minecraft 1.20.4 client")
+    parser = argparse.ArgumentParser(description="Curate and render 4-angle 2x2 HD Orbit + 720p POV MP4s via Minecraft 1.20.4 client")
     parser.add_argument("--input-dirs", nargs="+", required=True, help="Directories with recorded *.json.gz episodes")
     parser.add_argument("--output-dir", type=str, default=str(DEFAULT_OUTPUT_DIR), help="Destination web_demo/videos directory")
-    parser.add_argument("--pass-count", type=int, default=5)
-    parser.add_argument("--partial-count", type=int, default=5)
-    parser.add_argument("--fail-count", type=int, default=5)
+    parser.add_argument("--pass-count", type=int, default=4)
+    parser.add_argument("--partial-count", type=int, default=3)
+    parser.add_argument("--fail-count", type=int, default=2)
     parser.add_argument("--limit", type=int, default=0, help="Optional max episodes to render (e.g., 1 for smoke test)")
     args = parser.parse_args()
 
@@ -244,6 +246,20 @@ def main() -> int:
         if not orbit_p.exists() or orbit_p.stat().st_size < 1024 or not pov_p.exists() or pov_p.stat().st_size < 1024:
             print(f"[turntable] WARNING: Missing/empty output for {e['id']}; skipping from manifest.")
             continue
+        rendered_duration_sec = e["duration_sec"]
+        summary_text = e["summary"]
+        if tel_p.exists():
+            try:
+                tel_meta = json.loads(tel_p.read_text(encoding="utf-8")).get("meta", {})
+                if isinstance(tel_meta.get("durationSec"), (int, float)) and tel_meta["durationSec"] > 0:
+                    rendered_duration_sec = round(float(tel_meta["durationSec"]), 2)
+                    if abs(rendered_duration_sec - e["duration_sec"]) >= 0.5:
+                        summary_text = summary_text.replace(
+                            f"({int(round(e['duration_sec']))}s)",
+                            f"({int(round(rendered_duration_sec))}s)",
+                        )
+            except Exception:
+                pass
         manifest_items.append({
             "id": e["id"],
             "title": e["title"],
@@ -251,12 +267,12 @@ def main() -> int:
             "category": e["category"],
             "cameraMode": e["cameraMode"],
             "passed": e["passed"],
-            "durationSec": e["duration_sec"],
+            "durationSec": rendered_duration_sec,
             "totalReward": e["total_reward"],
             "totalDamage": e["total_damage"],
             "blocksPlaced": e["blocks_placed"],
             "blocksMined": e["blocks_mined"],
-            "summary": e["summary"],
+            "summary": summary_text,
             "orbitVideo": orbit_p.name,
             "povVideo": pov_p.name,
             "telemetry": tel_p.name if tel_p.exists() else None,
@@ -264,7 +280,7 @@ def main() -> int:
 
     manifest = {
         "version": "1.20.4",
-        "grid": {"cols": 4, "rows": 4, "angles": 16, "tileW": 640, "tileH": 360},
+        "grid": {"cols": 2, "rows": 2, "angles": 4, "tileW": 1280, "tileH": 720, "angleOffsetDeg": 45},
         "counts": {
             "total": len(manifest_items),
             "pass": sum(1 for m in manifest_items if m["tier"] == "pass"),

@@ -2,17 +2,17 @@
 
 Portfolio web showcase playing real **Minecraft 1.20.4** footage recorded directly from the Mojang client (`TurntableRecorder` Fabric client mod):
 
-- **16-Angle 360° Drag-to-Orbit (`*_orbit.mp4`)**: All 16 angles (every 22.5°) packed into a single hardware-decoded `2560×1440` (4×4 grid) 30 FPS MP4 — drag horizontally or use `← / →` / `⟲ / ⟳` to orbit seamlessly with 0 ms latency.
+- **4-Angle Native 720p HD 360° Orbit (`*_orbit.mp4`)**: Four diagonal isometric camera angles (`45°`, `135°`, `225°`, `315°`) packed into a single hardware-decoded `2560×1440` (2×2 grid of `1280×720` tiles) 20 FPS MP4 — drag horizontally or use `← / →` / `⟲ / ⟳` to switch camera views with 0 ms latency and crisp 1:1 HD clarity.
 - **1st-Person Agent POV (`*_pov.mp4`)**: Toggle `Agent POV` (`V`) to switch to full `1280×720` first-person gameplay synced at the exact same timestamp.
-- **15 Curated Runs Across Tiers**: Filter across **5 Passing (Wins)**, **5 In-Between (Partial Progress)**, and **5 Fails (Exploratory)** spanning Combat Arenas, Sky Parkour, Ravine Bridging, and Open-World Survival.
+- **9 Curated Runs Across Tiers**: Filter across **4 Passing (Wins)**, **3 In-Between (Partial Progress)**, and **2 Fails (Exploratory)** spanning Combat Arenas, Sky Parkour, Ravine Bridging, and Open-World Survival.
 - **Neural Inspector**: Collapsed by default; toggles live System 2 planner thoughts/`toolCall` and System 1 `V(s)`, `tool_gate`, `aim Δ`, and live inputs synced to playback time.
 
 ## Re-Rendering Showcase Videos
 
 ```bash
 neural_lab\.venv\Scripts\python.exe neural_lab\render_turntable_videos.py ^
-  --input-dirs scratch\turntable_raw\exp scratch\turntable_raw\det scratch\turntable_raw\surv ^
-  --pass-count 5 --partial-count 5 --fail-count 5 --limit 15
+  --input-dirs scratch\turntable_raw\exp scratch\turntable_raw\exp2 scratch\turntable_raw\det scratch\turntable_raw\surv ^
+  --pass-count 4 --partial-count 3 --fail-count 2
 ```
 
 Or automatically once every 4 hours during long training runs via:

@@ -10,8 +10,10 @@ import com.mojang.blaze3d.pipeline.TextureTarget;
 import com.mojang.blaze3d.platform.NativeImage;
 import com.mojang.blaze3d.systems.RenderSystem;
 import com.mojang.blaze3d.vertex.PoseStack;
+import net.minecraft.client.CameraType;
+import net.minecraft.client.CloudStatus;
+import net.minecraft.client.GraphicsStatus;
 import net.minecraft.client.Minecraft;
-import net.minecraft.client.gui.screens.TitleScreen;
 import net.minecraft.client.multiplayer.ClientLevel;
 import net.minecraft.client.player.RemotePlayer;
 import net.minecraft.core.BlockPos;
@@ -25,11 +27,9 @@ import net.minecraft.world.entity.Entity;
 import net.minecraft.world.entity.EntityType;
 import net.minecraft.world.entity.EquipmentSlot;
 import net.minecraft.world.entity.LivingEntity;
-import net.minecraft.world.entity.monster.Creeper;
 import net.minecraft.world.item.Item;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.item.Items;
-import net.minecraft.client.CameraType;
 import net.minecraft.world.level.GameRules;
 import net.minecraft.world.level.GameType;
 import net.minecraft.world.level.LevelSettings;
@@ -38,7 +38,6 @@ import net.minecraft.world.level.block.Block;
 import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.level.levelgen.WorldOptions;
-import net.minecraft.world.level.levelgen.presets.WorldPreset;
 import net.minecraft.world.level.levelgen.presets.WorldPresets;
 
 import java.io.BufferedOutputStream;
@@ -53,7 +52,6 @@ import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
-import java.util.Locale;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
@@ -63,28 +61,31 @@ import java.util.zip.GZIPInputStream;
 /**
  * Automated Minecraft 1.20.4 client renderer that loads recorded Lockstep episodes
  * inside a flat singleplayer world and captures:
- *   1. A 4x4 16-angle 360-degree turntable orbit video (<id>_orbit.mp4, 2560x1440 = 16 x 640x360)
+ *   1. A 2x2 4-angle 360-degree native 720p HD turntable orbit video (<id>_orbit.mp4, 2560x1440 = 4 x 1280x720)
  *   2. A crisp 1280x720 1st-person POV video (<id>_pov.mp4)
  *   3. A synced <id>.telemetry.json sidecar for the browser Neural Inspector HUD.
  */
 public final class TurntableRecorder {
-    private static final int NUM_ANGLES = 16;
-    private static final int GRID_COLS = 4;
-    private static final int TILE_W = 640;
-    private static final int TILE_H = 360;
+    private static final int NUM_ANGLES = 4;
+    private static final int GRID_COLS = 2;
+    private static final int GRID_ROWS = 2;
+    private static final int TILE_W = 1280;
+    private static final int TILE_H = 720;
     private static final int ORBIT_W = TILE_W * GRID_COLS; // 2560
-    private static final int ORBIT_H = TILE_H * GRID_COLS; // 1440
+    private static final int ORBIT_H = TILE_H * GRID_ROWS; // 1440
     private static final int POV_W = 1280;
     private static final int POV_H = 720;
-    private static final double BASE_Y = 64.0;
+    private static final float ANGLE_OFFSET_DEG = 45.0f;
+    private static final double BASE_Y = 100.0;
 
     public static volatile double camX = 0.0;
-    public static volatile double camY = 70.0;
+    public static volatile double camY = 106.0;
     public static volatile double camZ = 0.0;
     public static volatile float camYaw = 0.0f;
     public static volatile float camPitch = 25.0f;
 
     private static volatile boolean cameraOverrideActive = false;
+    private static volatile boolean hidingLocalPlayer = false;
     private static volatile RenderTarget overrideTarget = null;
 
     private static boolean configured = false;
@@ -96,6 +97,10 @@ public final class TurntableRecorder {
     private static JsonObject jobSpec = null;
     private static JsonArray episodesArray = null;
     private static int episodeCursor = 0;
+
+    // Tracks all stage/delta blocks placed across episodes for fast, leak-free cleanup
+    private static final Set<BlockPos> globalPlacedBlocks = new HashSet<>();
+    private static final Set<BlockPos> globalFluidBlocks = new HashSet<>();
 
     // Active episode state
     private static EpisodeRunner activeRunner = null;
@@ -110,6 +115,10 @@ public final class TurntableRecorder {
 
     public static boolean hasCameraOverride() {
         return cameraOverrideActive;
+    }
+
+    public static boolean isHidingLocalPlayer() {
+        return hidingLocalPlayer;
     }
 
     public static RenderTarget getOverrideTarget() {
@@ -174,8 +183,16 @@ public final class TurntableRecorder {
             gr.getRule(GameRules.RULE_RANDOMTICKING).set(0, mc.getSingleplayerServer());
             srvLevel.setDayTime(6000L);
             srvLevel.setWeatherParameters(6000, 0, false, false);
+
+            // Deterministic crisp showcase render settings
             mc.options.hideGui = true;
+            mc.options.graphicsMode().set(GraphicsStatus.FANCY);
+            mc.options.bobView().set(false);
+            mc.options.fov().set(70);
+            mc.options.renderDistance().set(8);
+            mc.options.cloudStatus().set(CloudStatus.OFF);
             mc.options.setCameraType(CameraType.THIRD_PERSON_BACK);
+
             // Clear Screen overlay if any modal (pause/chat) appeared
             if (mc.screen != null) {
                 mc.setScreen(null);
@@ -240,6 +257,7 @@ public final class TurntableRecorder {
     private static void finishAndStop(Minecraft mc) {
         finishedAll = true;
         cameraOverrideActive = false;
+        hidingLocalPlayer = false;
         overrideTarget = null;
         mc.options.hideGui = false;
         mc.stop();
@@ -261,8 +279,9 @@ public final class TurntableRecorder {
         private double stageCenterY = BASE_Y + 1.2;
         private double stageCenterZ = 0.5;
         private double stageRadius = 13.0;
+        private boolean isSurvival = false;
         private int frameIdx = 0;
-        private int settleTicks = 8;
+        private int settleTicks = 10;
 
         private RemotePlayer botActor = null;
         private float lastBotHp = 20.0f;
@@ -275,8 +294,7 @@ public final class TurntableRecorder {
         private Process povProc = null;
         private OutputStream povIn = null;
 
-        private TextureTarget orbitTarget = null;
-        private TextureTarget povTarget = null;
+        private TextureTarget frameTarget = null;
         private final byte[] orbitAtlasRgba = new byte[ORBIT_W * ORBIT_H * 4];
         private final byte[] povRgba = new byte[POV_W * POV_H * 4];
 
@@ -301,99 +319,44 @@ public final class TurntableRecorder {
             ServerLevel sl = mc.getSingleplayerServer().overworld();
             // Flag 2 | 16 (UPDATE_CLIENTS | UPDATE_KNOWN_SHAPE) prevents fluid/kelp neighbor cascade spillover
             final int SILENT_SET = 2 | 16;
-
-            // 1. Clear full perimeter [-42..42, BASE_Y-26..BASE_Y+32, -42..42] cleanly with air inside inner arena pit
-            // - Combat arenas get flat grass ground at BASE_Y-1.
-            // - Open-world survival keeps pure air inside [-30..30] down to BASE_Y-26 so natural terrain/valleys aren't buried.
-            // - Sky Parkour keeps pure open sky/void down to BASE_Y-26 (so islands float cleanly in air).
-            // - Ravine Bridge keeps a deep ravine chasm inside [-28..28].
-            BlockPos.MutableBlockPos mp = new BlockPos.MutableBlockPos();
             BlockState air = Blocks.AIR.defaultBlockState();
-            BlockState grass = Blocks.GRASS_BLOCK.defaultBlockState();
-            BlockState dirt = Blocks.DIRT.defaultBlockState();
-            String arenaType = episodeJson.has("arena_type") ? episodeJson.get("arena_type").getAsString() : "";
-            boolean isSkyParkour = "agility_sky_parkour".equals(arenaType);
-            boolean isRavine = "agility_ravine_bridge".equals(arenaType);
-            boolean isSurvival = "open_world_survival".equals(arenaType);
-            for (int x = -42; x <= 42; x++) {
-                for (int z = -42; z <= 42; z++) {
-                    boolean inner = Math.abs(x) <= 28 && Math.abs(z) <= 28;
-                    for (int y = (int) BASE_Y - 26; y <= (int) BASE_Y + 32; y++) {
-                        mp.set(x, y, z);
-                        BlockState target = air;
-                        if (isSkyParkour) {
-                            // Open sky everywhere under islands; distant flat ground far below
-                            if (!inner && y == (int) BASE_Y - 1) target = grass;
-                            else if (!inner && y < (int) BASE_Y - 1) target = dirt;
-                        } else if (isRavine) {
-                            if (inner) {
-                                if (y <= (int) BASE_Y - 16) target = Blocks.SMOOTH_STONE.defaultBlockState();
-                            } else {
-                                if (y == (int) BASE_Y - 1) target = grass;
-                                else if (y < (int) BASE_Y - 1) target = dirt;
+
+            // 1. Fast, leak-free cleanup of all blocks and fluid spread placed by previous episodes
+            for (BlockPos prevPos : globalPlacedBlocks) {
+                sl.setBlock(prevPos, air, SILENT_SET);
+                cl.setBlock(prevPos, air, 3);
+            }
+            globalPlacedBlocks.clear();
+            if (!globalFluidBlocks.isEmpty()) {
+                BlockPos.MutableBlockPos fmp = new BlockPos.MutableBlockPos();
+                for (BlockPos fp : globalFluidBlocks) {
+                    int fyMin = Math.max(-60, fp.getY() - 30);
+                    int fyMax = Math.min(315, fp.getY() + 1);
+                    for (int fx = fp.getX() - 4; fx <= fp.getX() + 4; fx++) {
+                        for (int fz = fp.getZ() - 4; fz <= fp.getZ() + 4; fz++) {
+                            for (int fy = fyMin; fy <= fyMax; fy++) {
+                                fmp.set(fx, fy, fz);
+                                sl.setBlock(fmp, air, SILENT_SET);
+                                cl.setBlock(fmp, air, 3);
                             }
-                        } else if (isSurvival) {
-                            if (inner) {
-                                if (y <= (int) BASE_Y - 24) target = dirt;
-                            } else {
-                                if (y == (int) BASE_Y - 1) target = grass;
-                                else if (y < (int) BASE_Y - 1) target = dirt;
-                            }
-                        } else {
-                            if (y == (int) BASE_Y - 1) target = grass;
-                            else if (y < (int) BASE_Y - 1) target = dirt;
                         }
-                        sl.setBlock(mp, target, SILENT_SET);
-                        cl.setBlock(mp, target, 3);
                     }
                 }
+                globalFluidBlocks.clear();
             }
+            placedStageBlocks.clear();
 
-            // 2. Place recorded blocks centered around (0, BASE_Y, 0) within [-28..28] stage bounds + compute spatial center
-            JsonArray palette = episodeJson.getAsJsonArray("block_palette");
-            JsonArray worldBlocks = episodeJson.getAsJsonArray("world_blocks");
-            double sumX = 0, sumY = 0, sumZ = 0;
-            int minBlockX = Integer.MAX_VALUE, maxBlockX = Integer.MIN_VALUE;
-            int minBlockY = Integer.MAX_VALUE, maxBlockY = Integer.MIN_VALUE;
-            int minBlockZ = Integer.MAX_VALUE, maxBlockZ = Integer.MIN_VALUE;
-            int countPlaced = 0;
-            for (JsonElement el : worldBlocks) {
-                JsonArray row = el.getAsJsonArray();
-                int rx = row.get(0).getAsInt();
-                int ry = row.get(1).getAsInt() + (int) BASE_Y;
-                int rz = row.get(2).getAsInt();
-                if (Math.abs(rx) > 28 || Math.abs(rz) > 28 || ry < (int) BASE_Y - 22 || ry > (int) BASE_Y + 30) continue;
-                int pid = row.get(3).getAsInt();
-                if (pid <= 0 || pid >= palette.size()) continue;
-                String bname = palette.get(pid).getAsString();
-                if ("air".equals(bname) || "cave_air".equals(bname) || "void_air".equals(bname)) continue;
-                ResourceLocation rl = ResourceLocation.tryParse(bname.contains(":") ? bname : "minecraft:" + bname);
-                Block blk = rl != null ? BuiltInRegistries.BLOCK.get(rl) : Blocks.STONE;
-                BlockState st = blk.defaultBlockState();
-                BlockPos pos = new BlockPos(rx, ry, rz);
-                sl.setBlock(pos, st, SILENT_SET);
-                cl.setBlock(pos, st, 3);
-                placedStageBlocks.add(pos);
-                sumX += rx; sumY += ry; sumZ += rz; countPlaced++;
-                if (rx < minBlockX) minBlockX = rx; if (rx > maxBlockX) maxBlockX = rx;
-                if (ry < minBlockY) minBlockY = ry; if (ry > maxBlockY) maxBlockY = ry;
-                if (rz < minBlockZ) minBlockZ = rz; if (rz > maxBlockZ) maxBlockZ = rz;
-            }
-            if (countPlaced > 0) {
-                stageCenterX = 0.5 * (minBlockX + maxBlockX) + 0.5;
-                stageCenterY = Math.max(BASE_Y + 1.0, 0.5 * (minBlockY + maxBlockY));
-                stageCenterZ = 0.5 * (minBlockZ + maxBlockZ) + 0.5;
-                stageRadius = Math.max(10.5, Math.min(18.0, 0.72 * Math.max(maxBlockX - minBlockX, maxBlockZ - minBlockZ)));
-            } else {
-                stageCenterX = 0.5;
-                stageCenterY = BASE_Y + 1.2;
-                stageCenterZ = 0.5;
-                stageRadius = 13.0;
-            }
+            String arenaType = episodeJson.has("arena_type") ? episodeJson.get("arena_type").getAsString() : "";
+            boolean isCombat = arenaType.startsWith("combat_") || "pvp_duel_melee".equals(arenaType);
+            isSurvival = "open_world_survival".equals(arenaType);
 
-            // 3. Parse chunks & tick frames (cap long survival episodes to 360 ticks = 18s so web videos stay compact)
+            // 2. Parse chunks & tick frames FIRST so survival terrain bounds match the rendered trajectory
             chunks = episodeJson.getAsJsonArray("chunks");
             int maxTicksCap = "follow".equals(cameraMode) ? 360 : 400;
+            double minBotX = Double.POSITIVE_INFINITY, maxBotX = Double.NEGATIVE_INFINITY;
+            double minBotY = Double.POSITIVE_INFINITY, maxBotY = Double.NEGATIVE_INFINITY;
+            double minBotZ = Double.POSITIVE_INFINITY, maxBotZ = Double.NEGATIVE_INFINITY;
+
             for (int ci = 0; ci < chunks.size() && frames.size() < maxTicksCap; ci++) {
                 JsonObject ch = chunks.get(ci).getAsJsonObject();
                 JsonArray ticks = ch.getAsJsonArray("ticks");
@@ -403,33 +366,116 @@ public final class TurntableRecorder {
                     tf.tickData = ticks.get(ti).getAsJsonObject();
                     tf.blockDeltas = (ti == 0) ? deltas : null;
                     frames.add(tf);
+
+                    JsonArray b = tf.tickData.getAsJsonArray("b");
+                    double bx = b.get(0).getAsDouble();
+                    double by = b.get(1).getAsDouble() + BASE_Y;
+                    double bz = b.get(2).getAsDouble();
+                    if (bx < minBotX) minBotX = bx; if (bx > maxBotX) maxBotX = bx;
+                    if (by < minBotY) minBotY = by; if (by > maxBotY) maxBotY = by;
+                    if (bz < minBotZ) minBotZ = bz; if (bz > maxBotZ) maxBotZ = bz;
+                }
+            }
+            if (frames.isEmpty()) {
+                minBotX = 0.0; maxBotX = 0.0;
+                minBotY = BASE_Y; maxBotY = BASE_Y;
+                minBotZ = 0.0; maxBotZ = 0.0;
+            }
+
+            // 3. For combat arenas, lay a clean flat grass apron under the stone floor (no dirt-pit walls!)
+            if (isCombat) {
+                BlockState grass = Blocks.GRASS_BLOCK.defaultBlockState();
+                BlockState dirt = Blocks.DIRT.defaultBlockState();
+                for (int x = -34; x <= 34; x++) {
+                    for (int z = -34; z <= 34; z++) {
+                        BlockPos gp1 = new BlockPos(x, (int) BASE_Y - 1, z);
+                        BlockPos gp2 = new BlockPos(x, (int) BASE_Y - 2, z);
+                        sl.setBlock(gp1, grass, SILENT_SET);
+                        cl.setBlock(gp1, grass, 3);
+                        sl.setBlock(gp2, dirt, SILENT_SET);
+                        cl.setBlock(gp2, dirt, 3);
+                        globalPlacedBlocks.add(gp1);
+                        globalPlacedBlocks.add(gp2);
+                    }
                 }
             }
 
-            // Keep spectator client player positioned near stage so chunks render and stay loaded
-            mc.player.setPos(botActor != null ? botActor.getX() : 0.5, BASE_Y + 6.0, botActor != null ? botActor.getZ() : 0.5);
-            mc.player.setOldPosAndRot();
+            // 4. Place recorded blocks cleanly (sky/ravine float in open air; survival spans full trajectory)
+            int xLo = isSurvival ? (int) Math.floor(minBotX) - 26 : -28;
+            int xHi = isSurvival ? (int) Math.ceil(maxBotX) + 26 : 28;
+            int yLo = isSurvival ? Math.max(-55, (int) Math.floor(minBotY) - 18) : (int) BASE_Y - 22;
+            int yHi = isSurvival ? Math.min(310, (int) Math.ceil(maxBotY) + 24) : (int) BASE_Y + 30;
+            int zLo = isSurvival ? (int) Math.floor(minBotZ) - 26 : -28;
+            int zHi = isSurvival ? (int) Math.ceil(maxBotZ) + 26 : 28;
 
-            // Create RemotePlayer actor for NeuroAgent — set unique ID & UUID BEFORE cl.addEntity() so removal never leaks!
+            JsonArray palette = episodeJson.getAsJsonArray("block_palette");
+            JsonArray worldBlocks = episodeJson.getAsJsonArray("world_blocks");
+            int minBlockX = Integer.MAX_VALUE, maxBlockX = Integer.MIN_VALUE;
+            int minBlockY = Integer.MAX_VALUE, maxBlockY = Integer.MIN_VALUE;
+            int minBlockZ = Integer.MAX_VALUE, maxBlockZ = Integer.MIN_VALUE;
+            int countPlaced = 0;
+
+            for (JsonElement el : worldBlocks) {
+                JsonArray row = el.getAsJsonArray();
+                int rx = row.get(0).getAsInt();
+                int ry = row.get(1).getAsInt() + (int) BASE_Y;
+                int rz = row.get(2).getAsInt();
+                if (rx < xLo || rx > xHi || rz < zLo || rz > zHi || ry < yLo || ry > yHi) continue;
+                int pid = row.get(3).getAsInt();
+                if (pid <= 0 || pid >= palette.size()) continue;
+                String bname = palette.get(pid).getAsString();
+                if ("air".equals(bname) || "cave_air".equals(bname) || "void_air".equals(bname)) continue;
+                // Filter out any stale parkour goal blocks leaked into old combat or ravine recordings
+                if (isCombat && ("gold_block".equals(bname) || "emerald_block".equals(bname))) continue;
+                if ("agility_ravine_bridge".equals(arenaType) && row.get(1).getAsInt() >= 0
+                    && ("gold_block".equals(bname) || "emerald_block".equals(bname))) continue;
+
+                ResourceLocation rl = ResourceLocation.tryParse(bname.contains(":") ? bname : "minecraft:" + bname);
+                Block blk = rl != null ? BuiltInRegistries.BLOCK.get(rl) : Blocks.STONE;
+                BlockState st = blk.defaultBlockState();
+                BlockPos pos = new BlockPos(rx, ry, rz);
+                sl.setBlock(pos, st, SILENT_SET);
+                cl.setBlock(pos, st, 3);
+                placedStageBlocks.add(pos);
+                globalPlacedBlocks.add(pos);
+                if ("water".equals(bname) || "flowing_water".equals(bname) || "lava".equals(bname) || "flowing_lava".equals(bname)) {
+                    globalFluidBlocks.add(pos);
+                }
+                countPlaced++;
+                if (rx < minBlockX) minBlockX = rx; if (rx > maxBlockX) maxBlockX = rx;
+                if (ry < minBlockY) minBlockY = ry; if (ry > maxBlockY) maxBlockY = ry;
+                if (rz < minBlockZ) minBlockZ = rz; if (rz > maxBlockZ) maxBlockZ = rz;
+            }
+            if (countPlaced > 0) {
+                stageCenterX = 0.5 * (minBlockX + maxBlockX) + 0.5;
+                stageCenterY = Math.max(BASE_Y + 1.0, 0.5 * (minBlockY + maxBlockY));
+                stageCenterZ = 0.5 * (minBlockZ + maxBlockZ) + 0.5;
+                stageRadius = Math.max(11.5, Math.min(16.5, 0.72 * Math.max(maxBlockX - minBlockX, maxBlockZ - minBlockZ)));
+            } else {
+                stageCenterX = 0.5;
+                stageCenterY = BASE_Y + 1.2;
+                stageCenterZ = 0.5;
+                stageRadius = 13.0;
+            }
+
+            // 5. Create RemotePlayer actor for NeuroAgent — set unique ID BEFORE cl.addEntity()
             int assignedBotId = nextBotEntityId--;
             GameProfile gp = new GameProfile(UUID.randomUUID(), "NeuroAgent");
             botActor = new RemotePlayer(cl, gp);
             botActor.setId(assignedBotId);
             cl.addEntity(botActor);
 
-            // Spawn ffmpeg encoders
-            orbitTarget = new TextureTarget(TILE_W, TILE_H, true, Minecraft.ON_OSX);
-            povTarget = new TextureTarget(POV_W, POV_H, true, Minecraft.ON_OSX);
+            // 6. Create shared 1280x720 TextureTarget and spawn native-20fps high-quality ffmpeg encoders
+            frameTarget = new TextureTarget(TILE_W, TILE_H, true, Minecraft.ON_OSX);
 
             Path orbitPath = outDir.resolve(epId + "_orbit.mp4");
             Path povPath = outDir.resolve(epId + "_pov.mp4");
 
-            // Render 4x4 grid with libx264 crf=30 so 15 episodes stay well within GitHub Pages size limits
             orbitProc = new ProcessBuilder(
                 ffmpegPath, "-y",
                 "-f", "rawvideo", "-vcodec", "rawvideo",
                 "-pix_fmt", "rgba", "-s", ORBIT_W + "x" + ORBIT_H, "-r", "20", "-i", "-",
-                "-r", "30", "-c:v", "libx264", "-preset", "medium", "-crf", "30",
+                "-c:v", "libx264", "-preset", "medium", "-crf", "26", "-maxrate", "7M", "-bufsize", "14M", "-g", "40",
                 "-pix_fmt", "yuv420p", "-movflags", "+faststart",
                 orbitPath.toString()
             ).redirectErrorStream(true).start();
@@ -440,26 +486,29 @@ public final class TurntableRecorder {
                 ffmpegPath, "-y",
                 "-f", "rawvideo", "-vcodec", "rawvideo",
                 "-pix_fmt", "rgba", "-s", POV_W + "x" + POV_H, "-r", "20", "-i", "-",
-                "-r", "30", "-c:v", "libx264", "-preset", "medium", "-crf", "27",
+                "-c:v", "libx264", "-preset", "medium", "-crf", "24", "-maxrate", "3M", "-bufsize", "6M", "-g", "40",
                 "-pix_fmt", "yuv420p", "-movflags", "+faststart",
                 povPath.toString()
             ).redirectErrorStream(true).start();
             povIn = new BufferedOutputStream(povProc.getOutputStream(), 1 << 20);
             drainAsync(povProc);
 
-            // Apply initial frame pose so meshes settle cleanly during settleTicks
+            // 7. Apply initial frame pose, sync spectator player to bot position, and rebuild chunk meshes
             if (!frames.isEmpty()) {
                 applyTickFrame(frames.get(0));
             }
+            mc.player.setPos(botActor.getX(), botActor.getY() + 2.0, botActor.getZ());
+            mc.player.setOldPosAndRot();
             mc.levelRenderer.allChanged();
-            settleTicks = 6;
+            settleTicks = 10;
             TurntableClientMod.LOGGER.info("[Turntable] Prepared {} ({} ticks, {} blocks, mode={})", epId, frames.size(), placedStageBlocks.size(), cameraMode);
         }
 
         boolean stepAndCapture() throws Exception {
             if (settleTicks > 0) {
                 settleTicks--;
-                mc.player.setPos(botActor.getX(), botActor.getY() + 3.0, botActor.getZ());
+                mc.player.setPos(botActor.getX(), botActor.getY() + 2.0, botActor.getZ());
+                mc.player.setOldPosAndRot();
                 return true;
             }
             if (frameIdx >= frames.size()) {
@@ -470,84 +519,100 @@ public final class TurntableRecorder {
             applyTickFrame(tf);
             // Keep spectator near bot so frustum/lighting/chunk sections always stay active
             mc.player.setPos(botActor.getX(), botActor.getY() + 2.0, botActor.getZ());
-
-            // 1. Render all 16 orbit angles into 4x4 grid (hideGUI=true, renderHand=false)
-            botActor.setInvisible(false);
-            mc.options.setCameraType(CameraType.THIRD_PERSON_BACK);
-            mc.gameRenderer.setRenderHand(false);
-            mc.gameRenderer.setRenderBlockOutline(false);
-
-            // Follow camera orbits the moving agent; isometric orbits the stage center blended slightly toward bot so bot never leaves frame
-            double anchorX = "follow".equals(cameraMode)
-                ? botActor.getX()
-                : (stageCenterX * 0.7 + botActor.getX() * 0.3);
-            double anchorY = "follow".equals(cameraMode)
-                ? (botActor.getY() + 1.1)
-                : Math.max(BASE_Y + 1.2, botActor.getY() + 1.0);
-            double anchorZ = "follow".equals(cameraMode)
-                ? botActor.getZ()
-                : (stageCenterZ * 0.7 + botActor.getZ() * 0.3);
-            double radius = "follow".equals(cameraMode) ? 9.5 : Math.max(12.5, stageRadius);
-            float pitchDeg = 32.0f;
-            double pitchRad = Math.toRadians(pitchDeg);
-
-            for (int a = 0; a < NUM_ANGLES; a++) {
-                float yawDeg = a * (360.0f / NUM_ANGLES);
-                double yawRad = Math.toRadians(yawDeg);
-                double horizDist = radius * Math.cos(pitchRad);
-                // Camera positioned on opposite side looking IN toward anchor:
-                // Minecraft yaw=0 looks South (+Z), yaw=90 looks West (-X), yaw=180 North (-Z), yaw=-90 East (+X)
-                // Look vector: (-sin(yaw), 0, +cos(yaw)) -> camera sits at anchor - dir * horizDist
-                camX = anchorX + Math.sin(yawRad) * horizDist;
-                camY = anchorY + radius * Math.sin(pitchRad);
-                camZ = anchorZ - Math.cos(yawRad) * horizDist;
-                camYaw = yawDeg;
-                camPitch = pitchDeg;
-
-                renderToTarget(orbitTarget, TILE_W, TILE_H);
-                int col = a % GRID_COLS;
-                int row = a / GRID_COLS;
-                copyTargetToAtlasTile(orbitTarget, col * TILE_W, row * TILE_H);
-            }
-            orbitIn.write(orbitAtlasRgba);
-
-            // 2. Render 1st-person POV (camera at bot eyes, sync mc.player pos/rot so vanilla 1st-person held item animates too!)
-            botActor.setInvisible(true);
-            mc.gameRenderer.setRenderHand(true);
-            mc.options.setCameraType(CameraType.FIRST_PERSON);
-            mc.player.setItemInHand(InteractionHand.MAIN_HAND, botActor.getMainHandItem().copy());
-            mc.player.setItemInHand(InteractionHand.OFF_HAND, botActor.getOffhandItem().copy());
-            mc.player.absMoveTo(botActor.getX(), botActor.getY(), botActor.getZ(), botActor.getYRot(), botActor.getXRot());
             mc.player.setOldPosAndRot();
-            if (botActor.swinging && mc.player.swingTime == 0) {
-                mc.player.swing(InteractionHand.MAIN_HAND);
-            }
-            mc.player.tickCount = botActor.tickCount;
-            camX = botActor.getX();
-            camY = botActor.getY() + 1.62;
-            camZ = botActor.getZ();
-            camYaw = botActor.getYRot();
-            camPitch = botActor.getXRot();
-            renderToTarget(povTarget, POV_W, POV_H);
-            copyTargetToFlatBuffer(povTarget, povRgba, POV_W, POV_H);
-            povIn.write(povRgba);
 
-            mc.gameRenderer.setRenderHand(false);
-            mc.options.setCameraType(CameraType.THIRD_PERSON_BACK);
-            botActor.setInvisible(false);
+            int origW = mc.getWindow().getWidth();
+            int origH = mc.getWindow().getHeight();
+            try {
+                // Resize gameRenderer & LevelRenderer post-chains (entityTarget, transparencyChain) to exact 1280x720
+                mc.getWindow().setWidth(TILE_W);
+                mc.getWindow().setHeight(TILE_H);
+                mc.gameRenderer.resize(TILE_W, TILE_H);
+
+                // 1. Render 4 diagonal isometric orbit angles (45, 135, 225, 315) into 2x2 grid
+                hidingLocalPlayer = true;
+                botActor.setInvisible(false);
+                mc.options.setCameraType(CameraType.THIRD_PERSON_BACK);
+                mc.gameRenderer.setRenderHand(false);
+                mc.gameRenderer.setRenderBlockOutline(false);
+
+                double anchorX = "follow".equals(cameraMode)
+                    ? botActor.getX()
+                    : (stageCenterX * 0.7 + botActor.getX() * 0.3);
+                double anchorY = "follow".equals(cameraMode)
+                    ? (botActor.getY() + 1.1)
+                    : Math.max(BASE_Y + 1.2, botActor.getY() + 1.0);
+                double anchorZ = "follow".equals(cameraMode)
+                    ? botActor.getZ()
+                    : (stageCenterZ * 0.7 + botActor.getZ() * 0.3);
+                double radius = "follow".equals(cameraMode)
+                    ? (isSurvival ? 10.0 : 8.5)
+                    : Math.max(11.5, Math.min(16.5, stageRadius));
+                float pitchDeg = "follow".equals(cameraMode) ? 27.0f : 30.0f;
+                double pitchRad = Math.toRadians(pitchDeg);
+
+                for (int a = 0; a < NUM_ANGLES; a++) {
+                    float yawDeg = ANGLE_OFFSET_DEG + a * (360.0f / NUM_ANGLES);
+                    double yawRad = Math.toRadians(yawDeg);
+                    double horizDist = radius * Math.cos(pitchRad);
+                    camX = anchorX + Math.sin(yawRad) * horizDist;
+                    camY = anchorY + radius * Math.sin(pitchRad);
+                    camZ = anchorZ - Math.cos(yawRad) * horizDist;
+                    camYaw = yawDeg;
+                    camPitch = pitchDeg;
+
+                    renderToTarget(frameTarget, TILE_W, TILE_H);
+                    int col = a % GRID_COLS;
+                    int row = a / GRID_COLS;
+                    copyTargetToAtlasTile(frameTarget, col * TILE_W, row * TILE_H);
+                }
+                orbitIn.write(orbitAtlasRgba);
+
+                // 2. Render 1st-person POV (1280x720)
+                hidingLocalPlayer = false;
+                botActor.setInvisible(true);
+                mc.gameRenderer.setRenderHand(true);
+                mc.options.setCameraType(CameraType.FIRST_PERSON);
+                mc.player.setItemInHand(InteractionHand.MAIN_HAND, botActor.getMainHandItem().copy());
+                mc.player.setItemInHand(InteractionHand.OFF_HAND, botActor.getOffhandItem().copy());
+                mc.player.absMoveTo(botActor.getX(), botActor.getY(), botActor.getZ(), botActor.getYRot(), botActor.getXRot());
+                mc.player.setOldPosAndRot();
+                if (botActor.swinging && mc.player.swingTime == 0) {
+                    mc.player.swing(InteractionHand.MAIN_HAND);
+                }
+                mc.player.tickCount = botActor.tickCount;
+                camX = botActor.getX();
+                camY = botActor.getY() + 1.62;
+                camZ = botActor.getZ();
+                camYaw = botActor.getYRot();
+                camPitch = botActor.getXRot();
+
+                renderToTarget(frameTarget, POV_W, POV_H);
+                copyTargetToFlatBuffer(frameTarget, povRgba, POV_W, POV_H);
+                povIn.write(povRgba);
+            } finally {
+                hidingLocalPlayer = false;
+                overrideTarget = null;
+                cameraOverrideActive = false;
+                mc.gameRenderer.setRenderHand(false);
+                mc.options.setCameraType(CameraType.THIRD_PERSON_BACK);
+                botActor.setInvisible(false);
+                mc.getWindow().setWidth(origW);
+                mc.getWindow().setHeight(origH);
+                mc.gameRenderer.resize(origW, origH);
+                mc.getMainRenderTarget().bindWrite(true);
+            }
+
             frameIdx++;
             return frameIdx < frames.size();
         }
 
         private void renderToTarget(RenderTarget target, int w, int h) {
-            int origW = mc.getWindow().getWidth();
-            int origH = mc.getWindow().getHeight();
             try {
                 cameraOverrideActive = true;
                 overrideTarget = target;
-                mc.getWindow().setWidth(w);
-                mc.getWindow().setHeight(h);
                 target.bindWrite(true);
+                RenderSystem.viewport(0, 0, w, h);
                 RenderSystem.clear(org.lwjgl.opengl.GL11.GL_COLOR_BUFFER_BIT | org.lwjgl.opengl.GL11.GL_DEPTH_BUFFER_BIT, Minecraft.ON_OSX);
                 PoseStack poseStack = new PoseStack();
                 mc.gameRenderer.renderLevel(1.0f, System.nanoTime(), poseStack);
@@ -555,9 +620,6 @@ public final class TurntableRecorder {
             } finally {
                 overrideTarget = null;
                 cameraOverrideActive = false;
-                mc.getWindow().setWidth(origW);
-                mc.getWindow().setHeight(origH);
-                mc.getMainRenderTarget().bindWrite(true);
             }
         }
 
@@ -593,9 +655,30 @@ public final class TurntableRecorder {
             }
         }
 
+        private static BlockState blockFromSemanticId(int semId) {
+            return switch (semId) {
+                case 0 -> Blocks.AIR.defaultBlockState();
+                case 1 -> Blocks.STONE.defaultBlockState();
+                case 2 -> Blocks.COBBLESTONE.defaultBlockState();
+                case 3 -> Blocks.DIRT.defaultBlockState();
+                case 4 -> Blocks.GRASS_BLOCK.defaultBlockState();
+                case 5 -> Blocks.SAND.defaultBlockState();
+                case 7 -> Blocks.OAK_LOG.defaultBlockState();
+                case 8 -> Blocks.OAK_LEAVES.defaultBlockState();
+                case 9 -> Blocks.OAK_PLANKS.defaultBlockState();
+                case 10 -> Blocks.WATER.defaultBlockState();
+                case 17 -> Blocks.CRAFTING_TABLE.defaultBlockState();
+                case 18 -> Blocks.FURNACE.defaultBlockState();
+                case 19 -> Blocks.CHEST.defaultBlockState();
+                case 24 -> Blocks.STONE_BRICKS.defaultBlockState();
+                default -> Blocks.COBBLESTONE.defaultBlockState();
+            };
+        }
+
         private void applyTickFrame(TickFrame tf) {
             ClientLevel cl = mc.level;
             ServerLevel sl = mc.getSingleplayerServer().overworld();
+            final int SILENT_SET = 2 | 16;
 
             // Block deltas
             if (tf.blockDeltas != null) {
@@ -605,10 +688,13 @@ public final class TurntableRecorder {
                     int ry = d.get(1).getAsInt() + (int) BASE_Y;
                     int rz = d.get(2).getAsInt();
                     int semId = d.get(3).getAsInt();
-                    BlockState st = semId == 0 ? Blocks.AIR.defaultBlockState() : Blocks.COBBLESTONE.defaultBlockState();
+                    BlockState st = blockFromSemanticId(semId);
                     BlockPos pos = new BlockPos(rx, ry, rz);
-                    sl.setBlock(pos, st, 2);
+                    sl.setBlock(pos, st, SILENT_SET);
                     cl.setBlock(pos, st, 3);
+                    if (!st.isAir()) {
+                        globalPlacedBlocks.add(pos);
+                    }
                 }
             }
 
@@ -767,8 +853,7 @@ public final class TurntableRecorder {
             if (povIn != null) { povIn.flush(); povIn.close(); }
             if (orbitProc != null) orbitProc.waitFor();
             if (povProc != null) povProc.waitFor();
-            if (orbitTarget != null) orbitTarget.destroyBuffers();
-            if (povTarget != null) povTarget.destroyBuffers();
+            if (frameTarget != null) frameTarget.destroyBuffers();
 
             writeTelemetrySidecar();
             TurntableClientMod.LOGGER.info("[Turntable] Finished {} ({} frames rendered)", epId, frameIdx);
@@ -780,8 +865,7 @@ public final class TurntableRecorder {
             try { if (povIn != null) povIn.close(); } catch (IOException ignored) {}
             if (orbitProc != null) orbitProc.destroyForcibly();
             if (povProc != null) povProc.destroyForcibly();
-            if (orbitTarget != null) orbitTarget.destroyBuffers();
-            if (povTarget != null) povTarget.destroyBuffers();
+            if (frameTarget != null) frameTarget.destroyBuffers();
         }
 
         private void cleanupWorldEntities() {
@@ -816,8 +900,9 @@ public final class TurntableRecorder {
             String[] actLabels = {"jump", "sprint", "sneak", "attack", "use_item", "swap_slot", "dig_block", "drop_item"};
             JsonArray outFrames = new JsonArray();
             int gTick = 0;
+            int maxOutTicks = frames.size();
 
-            for (int ci = 0; ci < chunks.size(); ci++) {
+            for (int ci = 0; ci < chunks.size() && gTick < maxOutTicks; ci++) {
                 JsonObject ch = chunks.get(ci).getAsJsonObject();
                 while (tCursor < thoughts.size()) {
                     JsonObject th = thoughts.get(tCursor).getAsJsonObject();
@@ -840,7 +925,7 @@ public final class TurntableRecorder {
                 JsonArray actions = ch.getAsJsonArray("actions");
                 JsonArray ticks = ch.getAsJsonArray("ticks");
 
-                for (int lt = 0; lt < ticks.size(); lt++) {
+                for (int lt = 0; lt < ticks.size() && gTick < maxOutTicks; lt++) {
                     JsonObject fr = new JsonObject();
                     fr.addProperty("t", gTick / 20.0);
                     fr.addProperty("tick", gTick);
