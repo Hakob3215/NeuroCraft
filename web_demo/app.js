@@ -59,6 +59,8 @@ class ShowcaseApp {
     this.activeEpisode = null;
 
     this.activeView = 'back';
+    this.viewSrcs = { back: '', front: '', pov: '' };
+    this._loadedViews = new Set();
     this.playing = false;
     this.speed = 1.0;
     this.isScrubbing = false;
@@ -92,12 +94,33 @@ class ShowcaseApp {
     this.stageStatus.classList.toggle('error', isError);
   }
 
-  _seekWhenReady(video, targetTime, loadSeq) {
+  _ensureViewLoaded(viewName, loadSeq) {
+    const vid = this.videos[viewName];
+    const src = this.viewSrcs?.[viewName];
+    if (!vid || !src || loadSeq !== this._loadSeq) return false;
+    if (this._loadedViews.has(viewName)) return true;
+    this._loadedViews.add(viewName);
+    vid.preload = 'auto';
+    vid.src = src;
+    vid.load();
+    return true;
+  }
+
+  _seekWhenReady(video, targetTime, loadSeq, onReady) {
     const applySeek = () => {
       if (loadSeq !== this._loadSeq) return;
       const dur = video.duration;
       const maxT = Number.isFinite(dur) && dur > 0.05 ? dur - 0.02 : targetTime;
       video.currentTime = Math.max(0, Math.min(targetTime, maxT));
+      if (typeof onReady === 'function') {
+        if (video.readyState >= 3) {
+          onReady();
+        } else {
+          video.addEventListener('canplay', () => {
+            if (loadSeq === this._loadSeq) onReady();
+          }, { once: true });
+        }
+      }
     };
     if (video.readyState >= 1) {
       applySeek();
@@ -143,6 +166,26 @@ class ShowcaseApp {
         if (vid === this._activeVideo() && !this.isScrubbing) {
           this.playing = false;
           this._syncPlayButton();
+        }
+      });
+      vid.addEventListener('waiting', () => {
+        if (vid === this._activeVideo() && this.playing) {
+          this._setStatus('Buffering...');
+        }
+      });
+      vid.addEventListener('stalled', () => {
+        if (vid === this._activeVideo() && this.playing) {
+          this._setStatus('Buffering...');
+        }
+      });
+      vid.addEventListener('playing', () => {
+        if (vid === this._activeVideo()) {
+          this._setStatus('');
+        }
+      });
+      vid.addEventListener('canplay', () => {
+        if (vid === this._activeVideo() && !this.playing) {
+          this._setStatus('');
         }
       });
       vid.addEventListener('error', () => {
@@ -221,22 +264,31 @@ class ShowcaseApp {
       btn.classList.toggle('active', btn.dataset.view === viewName);
     }
 
-    this._seekWhenReady(toVid, syncTime, seq);
-    toVid.playbackRate = this.speed;
-    if (shouldPlay) {
-      try {
-        await toVid.play();
-        if (seq === this._loadSeq) {
-          this.playing = true;
-          this._syncPlayButton();
-        }
-      } catch {
-        if (seq === this._loadSeq) {
-          this.playing = false;
-          this._syncPlayButton();
-        }
-      }
+    this._ensureViewLoaded(viewName, seq);
+    if (toVid.readyState < 3) {
+      this._setStatus('Switching view...');
     }
+    toVid.playbackRate = this.speed;
+    this._seekWhenReady(toVid, syncTime, seq, async () => {
+      if (seq !== this._loadSeq || this.activeView !== viewName) return;
+      if (shouldPlay) {
+        try {
+          await toVid.play();
+          if (seq === this._loadSeq) {
+            this.playing = true;
+            this._syncPlayButton();
+            this._setStatus('');
+          }
+        } catch {
+          if (seq === this._loadSeq) {
+            this.playing = false;
+            this._syncPlayButton();
+          }
+        }
+      } else {
+        this._setStatus('');
+      }
+    });
     this._updateTelemetryHud(syncTime);
   }
 
@@ -322,15 +374,30 @@ class ShowcaseApp {
 
     this._setStatus(`Loading ${ep.title}...`);
 
-    for (const v of Object.values(this.videos)) {
+    this._loadedViews.clear();
+    this.viewSrcs = {
+      back: `./videos/${ep.backVideo}`,
+      front: `./videos/${ep.frontVideo}`,
+      pov: `./videos/${ep.povVideo}`
+    };
+    for (const [viewName, v] of Object.entries(this.videos)) {
       v.pause();
+      if (viewName !== this.activeView) {
+        v.preload = 'none';
+        v.removeAttribute('src');
+        v.load();
+      }
     }
-    this.videos.back.src = `./videos/${ep.backVideo}`;
-    this.videos.front.src = `./videos/${ep.frontVideo}`;
-    this.videos.pov.src = `./videos/${ep.povVideo}`;
-    for (const v of Object.values(this.videos)) {
-      v.load();
-    }
+    this._ensureViewLoaded(this.activeView, seq);
+    const activeVid = this._activeVideo();
+    activeVid.addEventListener('canplaythrough', () => {
+      if (seq !== this._loadSeq) return;
+      for (const viewName of Object.keys(this.videos)) {
+        if (viewName !== this.activeView) {
+          this._ensureViewLoaded(viewName, seq);
+        }
+      }
+    }, { once: true });
 
     this.scrubber.max = String(Math.max(0.5, ep.durationSec || 5));
     this.scrubber.value = '0';

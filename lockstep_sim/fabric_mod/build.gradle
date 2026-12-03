@@ -34,3 +34,13 @@ java {
     sourceCompatibility = JavaVersion.VERSION_17
     targetCompatibility = JavaVersion.VERSION_17
 }
+
+tasks.register('syncModJarToServer', Copy) {
+    dependsOn tasks.named('remapJar')
+    from tasks.named('remapJar').flatMap { it.archiveFile }
+    into file('../server/mods')
+}
+
+tasks.named('build') {
+    finalizedBy tasks.named('syncModJarToServer')
+}

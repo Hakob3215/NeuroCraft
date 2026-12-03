@@ -18,6 +18,7 @@ import math
 import os
 from pathlib import Path
 import random
+import shutil
 import signal
 import socket
 import subprocess
@@ -103,10 +104,28 @@ class FabricLockstepEnv:
         except Exception:
             pass
 
+    def _sync_mod_jar(self) -> None:
+        built_jar = ROOT_DIR / "lockstep_sim" / "fabric_mod" / "build" / "libs" / "neurocraft-lockstep-1.0.0.jar"
+        dest_jar = self.server_dir / "mods" / "neurocraft-lockstep-1.0.0.jar"
+        if not built_jar.exists():
+            return
+        try:
+            dest_jar.parent.mkdir(parents=True, exist_ok=True)
+            needs_copy = (
+                not dest_jar.exists()
+                or built_jar.stat().st_size != dest_jar.stat().st_size
+                or built_jar.stat().st_mtime > dest_jar.stat().st_mtime + 0.5
+            )
+            if needs_copy:
+                shutil.copy2(built_jar, dest_jar)
+        except Exception as exc:
+            print(f"[Lockstep v3] Notice: failed to sync mod JAR to {dest_jar}: {exc}")
+
     def start(self) -> None:
         if not self.server_dir.exists():
             raise FileNotFoundError(f"Lockstep server dir missing: {self.server_dir}")
         self._kill_existing_lockstep_jvms()
+        self._sync_mod_jar()
 
         log_dir = self.server_dir / "logs"
         log_dir.mkdir(parents=True, exist_ok=True)

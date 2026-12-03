@@ -643,7 +643,7 @@ public final class TurntableRecorder {
                 ffmpegPath, "-y",
                 "-f", "rawvideo", "-vcodec", "rawvideo",
                 "-pix_fmt", "rgba", "-s", FRAME_W + "x" + FRAME_H, "-r", "20", "-i", "-",
-                "-c:v", "libx264", "-preset", "medium", "-crf", "19", "-maxrate", "8M", "-bufsize", "16M", "-g", "40",
+                "-c:v", "libx264", "-preset", "medium", "-crf", "23", "-maxrate", "3M", "-bufsize", "6M", "-g", "20",
                 "-pix_fmt", "yuv420p", "-movflags", "+faststart",
                 outPath.toString()
             ).redirectErrorStream(true).start();
