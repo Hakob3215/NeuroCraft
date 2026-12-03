@@ -5410,28 +5410,35 @@ test('84. Universal 400ms physics chunk reward, stratified motor gold bank, and 
   );
   assert.equal(activatedOffHandShield, true, 'executeSingleTickAction must allow off-hand shield while holding sword');
 
-  mockShieldSwordBot._lastAttackAt = Date.now() - 500;
+  // Off-axis target (rotated 40 deg off crosshair — previously hit by 99 deg cone) must miss, but whiff still swings & resets cooldown
+  mockShieldSwordBot.entity.yaw = (40 * Math.PI) / 180;
+  mockShieldSwordBot._lastAttackAt = 0;
   await mockCombatClient.executeSingleTickAction(
     mockShieldSwordBot,
-    { delta_yaw: 0, delta_pitch: 0, move_x: 0, move_z: 0, jump: false, sprint: false, sneak: false, attack: true, dig_block: false, drop_item: false, hotbar_slot: -1, state_value: 0, feasibility: 0.5 }
+    { delta_yaw: 0, delta_pitch: 0, move_x: 0, move_z: 0, jump: false, sprint: false, sneak: false, attack: true, use_item: false, dig_block: false, drop_item: false, hotbar_slot: -1, state_value: 0, feasibility: 0.5 }
   );
-  assert.equal(meleeSwingCount, 0, 'iron_sword cooldown (< 630ms) must prevent premature 500ms swing');
+  assert.equal(meleeSwingCount, 1, 'whiffing air must still swing arm');
+  assert.equal(meleeAttackCount, 0, 'off-axis target outside crosshair ray must not be hit');
+  assert.ok(mockShieldSwordBot._lastAttackAt > 0, 'whiffing air must reset _lastAttackAt attack cooldown');
 
-  mockShieldSwordBot.heldItem = { type: 258, name: 'iron_axe', count: 1 };
-  mockShieldSwordBot._lastAttackAt = Date.now() - 700;
+  // Out-of-range target (> 3.0m) along crosshair must miss
+  mockShieldSwordBot.entity.yaw = 0;
+  mockCombatTarget.position = new Vec3(0, 64, -3.6);
   await mockCombatClient.executeSingleTickAction(
     mockShieldSwordBot,
-    { delta_yaw: 0, delta_pitch: 0, move_x: 0, move_z: 0, jump: false, sprint: false, sneak: false, attack: true, dig_block: false, drop_item: false, hotbar_slot: -1, state_value: 0, feasibility: 0.5 }
+    { delta_yaw: 0, delta_pitch: 0, move_x: 0, move_z: 0, jump: false, sprint: false, sneak: false, attack: true, use_item: false, dig_block: false, drop_item: false, hotbar_slot: -1, state_value: 0, feasibility: 0.5 }
   );
-  assert.equal(meleeSwingCount, 0, 'iron_axe cooldown (< 1020ms) must wait full 1020ms axe recharge');
+  assert.equal(meleeSwingCount, 2, 'out-of-range swing must still animate');
+  assert.equal(meleeAttackCount, 0, 'target beyond 3.0m vanilla reach must not be hit');
 
-  mockShieldSwordBot._lastAttackAt = Date.now() - 1050;
+  // Aligned target within 3.0m must hit on crosshair raycast
+  mockCombatTarget.position = new Vec3(0, 64, -2);
   await mockCombatClient.executeSingleTickAction(
     mockShieldSwordBot,
-    { delta_yaw: 0, delta_pitch: 0, move_x: 0, move_z: 0, jump: false, sprint: false, sneak: false, attack: true, dig_block: false, drop_item: false, hotbar_slot: -1, state_value: 0, feasibility: 0.5 }
+    { delta_yaw: 0, delta_pitch: 0, move_x: 0, move_z: 0, jump: false, sprint: false, sneak: false, attack: true, use_item: false, dig_block: false, drop_item: false, hotbar_slot: -1, state_value: 0, feasibility: 0.5 }
   );
-  assert.equal(meleeSwingCount, 1, 'iron_axe cooldown (>= 1020ms) must allow attack once recharged');
-  assert.equal(meleeAttackCount, 1, 'crosshair-aligned target within 3.4m must be hit');
+  assert.equal(meleeSwingCount, 3, 'aligned attack must swing arm');
+  assert.equal(meleeAttackCount, 1, 'crosshair-aligned target within 3.0m must be hit');
 
   // 3. Stratified motor gold reservoir caps eat_food without evicting engage_combat or shoot_bow
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'nc-gold-'));

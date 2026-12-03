@@ -40,6 +40,7 @@ public final class StateEncoder {
     public static final int VOXEL_LEN = 15 * 15 * 15;
 
     private static final Map<String, Integer> BLOCK_TO_ID = new HashMap<>();
+    private static final Map<Integer, String> ID_TO_BLOCK_NAME = new HashMap<>();
     private static final Map<String, Integer> ENTITY_TO_ID = new HashMap<>();
     private static final Map<String, Integer> ITEM_TO_ID = new HashMap<>();
     private static final Map<String, Integer> SKILL_TO_IDX = new HashMap<>();
@@ -74,7 +75,9 @@ public final class StateEncoder {
 
             JsonObject bObj = root.getAsJsonObject("block_to_id");
             for (var entry : bObj.entrySet()) {
-                BLOCK_TO_ID.put(entry.getKey(), entry.getValue().getAsInt());
+                int id = entry.getValue().getAsInt();
+                BLOCK_TO_ID.put(entry.getKey(), id);
+                ID_TO_BLOCK_NAME.putIfAbsent(id, entry.getKey());
             }
             JsonObject eObj = root.getAsJsonObject("entity_to_id");
             for (var entry : eObj.entrySet()) {
@@ -142,6 +145,18 @@ public final class StateEncoder {
         ResourceLocation key = BuiltInRegistries.BLOCK.getKey(block);
         String n = key != null ? key.getPath().toLowerCase(Locale.ROOT) : "air";
         return BLOCK_TO_ID.getOrDefault(n, 0);
+    }
+
+    public static net.minecraft.world.level.block.state.BlockState mapCanonicalIdToBlockState(int canonicalId) {
+        if (canonicalId <= 0) return net.minecraft.world.level.block.Blocks.AIR.defaultBlockState();
+        String name = ID_TO_BLOCK_NAME.get(canonicalId);
+        if (name == null || name.isEmpty() || "air".equals(name)) {
+            return net.minecraft.world.level.block.Blocks.AIR.defaultBlockState();
+        }
+        return BuiltInRegistries.BLOCK
+            .getOptional(new ResourceLocation("minecraft", name))
+            .map(Block::defaultBlockState)
+            .orElse(net.minecraft.world.level.block.Blocks.STONE.defaultBlockState());
     }
 
     public static int[] resolveTargetIds(@Nullable String targetName) {

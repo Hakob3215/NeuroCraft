@@ -360,7 +360,7 @@ public class LockstepBridge {
         if (bot.isSprinting() || (action != null && action.length > 5 && action[5] >= 0.5)) flags |= 2;
         if (action != null && action.length > 7 && action[7] >= 0.5) flags |= 4;
         if (action != null && action.length > 8 && action[8] >= 0.5) flags |= 8;
-        if (action != null && action.length > 10 && action[10] >= 0.5) flags |= 16;
+        if (action != null && action.length > 9 && action[9] >= 0.5) flags |= 16;
         if (bot.onGround()) flags |= 32;
         if (bot.isUsingItem()) flags |= 64;
 

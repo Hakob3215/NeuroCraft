@@ -136,17 +136,19 @@ def _run_periodic_turntable_capture() -> bool:
         surv_dir = TURNTABLE_STAGING_DIR / "surv"
         for d in (exp_dir, det_dir, surv_dir):
             d.mkdir(parents=True, exist_ok=True)
+            for old_f in d.glob("*.json.gz"):
+                old_f.unlink()
 
         subprocess.run(
-            [str(PYTHON_BIN), "neural_lab/train_lockstep_motor.py", "--bench-only", "--arenas", "16", "--total-steps", "4096", "--record-replays", str(exp_dir)],
+            [str(PYTHON_BIN), "neural_lab/train_lockstep_motor.py", "--bench-only", "--arenas", "16", "--total-steps", "32768", "--init-difficulty", "2", "--record-replays", str(exp_dir)],
             cwd=str(ROOT_DIR), check=False,
         )
         subprocess.run(
-            [str(PYTHON_BIN), "neural_lab/train_lockstep_motor.py", "--deterministic", "--bench-only", "--arenas", "8", "--total-steps", "1024", "--record-replays", str(det_dir)],
+            [str(PYTHON_BIN), "neural_lab/train_lockstep_motor.py", "--deterministic", "--bench-only", "--arenas", "8", "--total-steps", "8192", "--init-difficulty", "2", "--record-replays", str(det_dir)],
             cwd=str(ROOT_DIR), check=False,
         )
         subprocess.run(
-            [str(PYTHON_BIN), "neural_lab/train_lockstep_survival.py", "--bench-only", "--bots", "4", "--total-steps", "512", "--record-replays", str(surv_dir)],
+            [str(PYTHON_BIN), "neural_lab/train_lockstep_survival.py", "--bench-only", "--bots", "4", "--total-steps", "4096", "--record-replays", str(surv_dir)],
             cwd=str(ROOT_DIR), check=False,
         )
         res = subprocess.run(

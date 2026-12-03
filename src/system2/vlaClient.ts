@@ -111,7 +111,11 @@ function isHeldBlockItem(bot: Bot, itemName: string): boolean {
   return mapBlockNameToCanonicalId(clean) > 0;
 }
 
-function findCrosshairMeleeTarget(bot: Bot, reach = 3.4): any | null {
+/**
+ * Vanilla 1.20.4 single crosshair ray-to-AABB melee targeter (parity with LockstepBotActor.findMeleeTarget).
+ * Clips against solid blocks when bot.world.raycast is available and checks entity hitboxes with +0.1m pick margin.
+ */
+function findCrosshairMeleeTarget(bot: Bot, reach = 3.0): any | null {
   if (!bot?.entity?.position) return null;
   const yaw = Number(bot.entity.yaw || 0);
   const pitch = Number(bot.entity.pitch || 0);
@@ -119,21 +123,60 @@ function findCrosshairMeleeTarget(bot: Bot, reach = 3.4): any | null {
   const eye = bot.entity.position.offset(0, eyeHeight, 0);
   const cosPitch = Math.cos(pitch);
   const look = new Vec3(-Math.sin(yaw) * cosPitch, Math.sin(pitch), -Math.cos(yaw) * cosPitch);
+  const lookNorm = look.norm();
+  if (lookNorm < 1e-6) return null;
+  const dir = look.scaled(1 / lookNorm);
+
+  let maxDist = reach;
+  try {
+    const blockHit = (bot as any).world?.raycast?.(eye, dir, reach);
+    if (blockHit?.intersect && typeof blockHit.intersect.distanceTo === 'function') {
+      maxDist = Math.min(maxDist, blockHit.intersect.distanceTo(eye));
+    }
+  } catch {}
+  if (maxDist <= 1e-4) return null;
 
   let best: any = null;
-  let bestScore = -1.0;
+  let bestDist = maxDist;
   for (const e of Object.values(bot.entities || {})) {
     if (!e || e === bot.entity || (e as any).isValid === false || !e.position) continue;
     if (e.type !== 'hostile' && e.type !== 'mob' && !(e.type === 'player' && /opponent|dqn|rival|mirror|spar/i.test(e.username || ''))) {
       continue;
     }
-    const targetCenter = e.position.offset(0, Number((e as any).height ?? 1.8) * 0.5, 0);
-    const toTarget = targetCenter.minus(eye);
-    const dist = toTarget.norm();
-    if (dist > reach || dist < 1e-4) continue;
-    const dot = look.dot(toTarget.scaled(1 / dist));
-    if (dot > 0.65 && dot > bestScore) {
-      bestScore = dot;
+    const h = Number((e as any).height ?? 1.8);
+    const halfW = Number((e as any).width ?? 0.6) * 0.5 + 0.1;
+    const minX = e.position.x - halfW, maxX = e.position.x + halfW;
+    const minY = e.position.y - 0.1, maxY = e.position.y + h + 0.1;
+    const minZ = e.position.z - halfW, maxZ = e.position.z + halfW;
+
+    let tMin = 0;
+    let tMax = bestDist;
+    const axes: [number, number, number, number][] = [
+      [eye.x, dir.x, minX, maxX],
+      [eye.y, dir.y, minY, maxY],
+      [eye.z, dir.z, minZ, maxZ],
+    ];
+    let hit = true;
+    for (const [o, d, bMin, bMax] of axes) {
+      if (Math.abs(d) <= 1e-9) {
+        if (o < bMin || o > bMax) {
+          hit = false;
+          break;
+        }
+      } else {
+        const inv = 1 / d;
+        const a = (bMin - o) * inv;
+        const b = (bMax - o) * inv;
+        tMin = Math.max(tMin, Math.min(a, b));
+        tMax = Math.min(tMax, Math.max(a, b));
+        if (tMax < tMin) {
+          hit = false;
+          break;
+        }
+      }
+    }
+    if (hit && tMin <= bestDist) {
+      bestDist = tMin;
       best = e;
     }
   }
@@ -472,30 +515,22 @@ export class VLACompanionClient {
         } catch {}
       }
 
-      // 4. Crosshair-cone melee attack (parity with LockstepBotActor.findMeleeTarget)
+      // 4. Authentic vanilla single-raycast melee attack (always swing & reset cooldown on click)
       const heldLower = cleanMcName(bot.heldItem?.name);
       if (allowAttack && action.attack) {
         try {
-          const nowMs = Date.now();
-          const atkCooldownMs = heldLower.includes('_axe')
-            ? 1020
-            : heldLower.includes('_sword')
-              ? 630
-              : 480;
-          if (nowMs - ((bot as any)._lastAttackAt || 0) >= atkCooldownMs) {
-            bot.swingArm?.('right');
-            const target = findCrosshairMeleeTarget(bot, 3.4);
-            if (target) {
-              if (itemActivated) {
-                try { bot.deactivateItem?.(); } catch {}
-                itemActivated = false;
-                useTicks = 0;
-              }
-              (bot as any)._lastAttackAt = nowMs;
-              bot.attack?.(target);
-              strikes++;
-              options?.onStrike?.();
+          (bot as any)._lastAttackAt = Date.now();
+          bot.swingArm?.('right');
+          const target = findCrosshairMeleeTarget(bot, 3.0);
+          if (target) {
+            if (itemActivated) {
+              try { bot.deactivateItem?.(); } catch {}
+              itemActivated = false;
+              useTicks = 0;
             }
+            bot.attack?.(target);
+            strikes++;
+            options?.onStrike?.();
           }
         } catch {}
       }

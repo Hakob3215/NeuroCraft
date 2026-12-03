@@ -362,13 +362,18 @@ def _pack_replay_obs(obs: Dict[str, Any]) -> Dict[str, Any]:
 
 
 class Replay8TickPacker:
-    """Accumulates 1-tick motor steps into 8-tick segments for ReplayRecorder compatibility."""
+    """Accumulates up to 8 1-tick motor steps into a single replay chunk without dropping frames or metrics."""
 
     def __init__(self, recorder: Any, num_slots: int):
         self.recorder = recorder
         self.action_buf: List[List[List[float]]] = [[] for _ in range(num_slots)]
         self.val_buf: List[List[float]] = [[] for _ in range(num_slots)]
         self.rew_buf: List[float] = [0.0 for _ in range(num_slots)]
+        self.frame_buf: List[List[Dict[str, Any]]] = [[] for _ in range(num_slots)]
+        self.dmg_buf: List[float] = [0.0 for _ in range(num_slots)]
+        self.placed_buf: List[int] = [0 for _ in range(num_slots)]
+        self.mined_buf: List[int] = [0 for _ in range(num_slots)]
+        self.passed_buf: List[bool] = [False for _ in range(num_slots)]
 
     def push_tick(
         self,
@@ -382,15 +387,23 @@ class Replay8TickPacker:
         if self.recorder is None:
             return
         for i, o in enumerate(obs_after):
-            self.action_buf[i].append(actions_1tick[i])
+            self.action_buf[i].append(list(actions_1tick[i]))
             self.val_buf[i].append(float(values[i]))
             self.rew_buf[i] += float(o.get("reward", 0.0))
+            self.frame_buf[i].extend(o.get("tick_frames") or [])
+            self.dmg_buf[i] += float(o.get("damage_dealt", 0.0))
+            self.placed_buf[i] += int(o.get("blocks_placed", 0))
+            self.mined_buf[i] += int(o.get("blocks_mined", 0))
+            self.passed_buf[i] = self.passed_buf[i] or bool(o.get("passed", False))
             if len(self.action_buf[i]) >= 8 or o.get("done", False):
                 chunk = list(self.action_buf[i])
-                while len(chunk) < 8:
-                    chunk.append(chunk[-1])
                 ro = _pack_replay_obs(o)
+                ro["tick_frames"] = list(self.frame_buf[i])
                 ro["reward"] = self.rew_buf[i]
+                ro["damage_dealt"] = self.dmg_buf[i]
+                ro["blocks_placed"] = self.placed_buf[i]
+                ro["blocks_mined"] = self.mined_buf[i]
+                ro["passed"] = self.passed_buf[i]
                 mean_v = sum(self.val_buf[i]) / max(1, len(self.val_buf[i]))
                 self.recorder.record_step(
                     slot_id=i,
@@ -400,9 +413,7 @@ class Replay8TickPacker:
                     tool_gate_prob=0.0,
                     top_tool=tools[i],
                 )
-                self.action_buf[i].clear()
-                self.val_buf[i].clear()
-                self.rew_buf[i] = 0.0
+                self.clear_slot(i)
                 if not o.get("done", False) and self.recorder.needs_world_snapshot(i, o.get("bot_pos", [0, 0, 0])):
                     snap = env.snapshot_world(i, radius=18, y_min=-6, y_max=14)
                     self.recorder.merge_world_snapshot(i, snap)
@@ -413,6 +424,11 @@ class Replay8TickPacker:
         self.action_buf[slot_id].clear()
         self.val_buf[slot_id].clear()
         self.rew_buf[slot_id] = 0.0
+        self.frame_buf[slot_id].clear()
+        self.dmg_buf[slot_id] = 0.0
+        self.placed_buf[slot_id] = 0
+        self.mined_buf[slot_id] = 0
+        self.passed_buf[slot_id] = False
 
 
 def load_gold_sequences(path: Path = MOTOR_GOLD_PATH, max_seqs: int = 256) -> List[Dict[str, torch.Tensor]]:
@@ -664,7 +680,7 @@ def train_lockstep_motor(
     ppo_epochs: int = 3,
     minibatch_envs: int = 4,
     lr: float = 7.5e-5,
-    init_difficulty: int = 0,
+    init_difficulty: int = -1,
     port: int = 25600,
     max_minutes: Optional[float] = None,
     bench_only: bool = False,
@@ -688,11 +704,13 @@ def train_lockstep_motor(
         CHECKPOINT_DIR / "motor_policy_latest.pt",
         CHECKPOINT_DIR / "motor_policy_bc.pt",
     ])
+    loaded_from_latest = False
     for cand in load_candidates:
         if cand.exists():
             raw = torch.load(cand, map_location="cpu", weights_only=False)
             sd = raw.get("model_state_dict", raw) if isinstance(raw, dict) else raw
             model.load_state_dict(sd, strict=True)
+            loaded_from_latest = (cand == CHECKPOINT_DIR / "motor_policy_latest.pt")
             print(f"[Lockstep v3] Loaded RecurrentMotorPolicy weights from {cand} ({param_count:,} params)")
             break
     else:
@@ -704,7 +722,20 @@ def train_lockstep_motor(
     print(f"[Lockstep v3] Loaded {len(gold_seqs)} Curriculum Gold Bank trajectories.")
 
     pool_names = [a for a, _, _ in DEFAULT_ARENA_POOL]
-    curriculum_diff: Dict[str, int] = {a: max(0, min(3, int(init_difficulty))) for a in pool_names}
+    if int(init_difficulty) >= 0:
+        curriculum_diff: Dict[str, int] = {a: max(0, min(3, int(init_difficulty))) for a in pool_names}
+    else:
+        curriculum_diff = {a: 0 for a in pool_names}
+        if loaded_from_latest and LOCKSTEP_METRICS_PATH.exists():
+            try:
+                prev_sum = json.loads(LOCKSTEP_METRICS_PATH.read_text(encoding="utf-8"))
+                saved_diff = prev_sum.get("curriculum_difficulty") or {}
+                for a in pool_names:
+                    if a in saved_diff:
+                        curriculum_diff[a] = max(0, min(3, int(saved_diff[a])))
+                print(f"[Lockstep v3] Resumed curriculum difficulties: {curriculum_diff}")
+            except Exception:
+                pass
     curriculum_hist: Dict[str, Deque[bool]] = {a: deque(maxlen=16) for a in pool_names}
     per_arena_stats: Dict[str, Dict[str, int]] = {a: {"passed": 0, "total": 0} for a in pool_names}
 
@@ -989,25 +1020,26 @@ def train_lockstep_motor(
                 f"Ent={last_stats['entropy']:.2f} FeasBCE={last_stats['feas_loss']:.3f}"
             )
 
-            with open(LOCKSTEP_HISTORY_PATH, "a", encoding="utf-8") as hf:
-                hf.write(
-                    json.dumps(
-                        {
-                            "timestamp": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
-                            "ppo_update": ppo_updates,
-                            "total_steps": total_env_steps,
-                            "tps": round(roll_tps, 1),
-                            "episodes_finished": episodes_finished,
-                            "episodes_passed": episodes_passed,
-                            "win_rate_pct": round(win_pct, 2),
-                            "mean_difficulty": round(mean_diff, 2),
-                            "curriculum_diff": curriculum_diff,
-                            **{k: round(float(v), 4) for k, v in last_stats.items()},
-                        },
-                        separators=(",", ":"),
+            if not bench_only:
+                with open(LOCKSTEP_HISTORY_PATH, "a", encoding="utf-8") as hf:
+                    hf.write(
+                        json.dumps(
+                            {
+                                "timestamp": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+                                "ppo_update": ppo_updates,
+                                "total_steps": total_env_steps,
+                                "tps": round(roll_tps, 1),
+                                "episodes_finished": episodes_finished,
+                                "episodes_passed": episodes_passed,
+                                "win_rate_pct": round(win_pct, 2),
+                                "mean_difficulty": round(mean_diff, 2),
+                                "curriculum_diff": curriculum_diff,
+                                **{k: round(float(v), 4) for k, v in last_stats.items()},
+                            },
+                            separators=(",", ":"),
+                        )
+                        + "\n"
                     )
-                    + "\n"
-                )
 
             if not bench_only and episodes_finished >= 8 and win_pct > best_win_rate:
                 best_win_rate = win_pct
@@ -1044,9 +1076,10 @@ def train_lockstep_motor(
         "peak_vram_mb": round(peak_vram, 1),
         "last_stats": {k: round(float(v), 4) for k, v in last_stats.items()},
     }
-    with open(LOCKSTEP_METRICS_PATH, "w", encoding="utf-8") as mf:
-        json.dump(summary, mf, indent=2)
-    refresh_training_dashboard()
+    if not bench_only:
+        with open(LOCKSTEP_METRICS_PATH, "w", encoding="utf-8") as mf:
+            json.dump(summary, mf, indent=2)
+        refresh_training_dashboard()
     print(json.dumps(summary, indent=2))
     return summary
 
@@ -1071,7 +1104,7 @@ if __name__ == "__main__":
     parser.add_argument("--ppo-epochs", type=int, default=3)
     parser.add_argument("--minibatch-envs", type=int, default=4)
     parser.add_argument("--lr", type=float, default=7.5e-5)
-    parser.add_argument("--init-difficulty", type=int, default=0)
+    parser.add_argument("--init-difficulty", type=int, default=-1, help="0..3 or -1 to auto-resume from lockstep_motor_summary.json")
     parser.add_argument("--minutes", type=float, default=None)
     parser.add_argument("--port", type=int, default=25600)
     parser.add_argument("--bc-checkpoint", type=str, default=None)

@@ -666,23 +666,7 @@ public final class TurntableRecorder {
         }
 
         private static BlockState blockFromSemanticId(int semId) {
-            return switch (semId) {
-                case 0 -> Blocks.AIR.defaultBlockState();
-                case 1 -> Blocks.STONE.defaultBlockState();
-                case 2 -> Blocks.COBBLESTONE.defaultBlockState();
-                case 3 -> Blocks.DIRT.defaultBlockState();
-                case 4 -> Blocks.GRASS_BLOCK.defaultBlockState();
-                case 5 -> Blocks.SAND.defaultBlockState();
-                case 7 -> Blocks.OAK_LOG.defaultBlockState();
-                case 8 -> Blocks.OAK_LEAVES.defaultBlockState();
-                case 9 -> Blocks.OAK_PLANKS.defaultBlockState();
-                case 10 -> Blocks.WATER.defaultBlockState();
-                case 17 -> Blocks.CRAFTING_TABLE.defaultBlockState();
-                case 18 -> Blocks.FURNACE.defaultBlockState();
-                case 19 -> Blocks.CHEST.defaultBlockState();
-                case 24 -> Blocks.STONE_BRICKS.defaultBlockState();
-                default -> Blocks.COBBLESTONE.defaultBlockState();
-            };
+            return com.neurocraft.lockstep.StateEncoder.mapCanonicalIdToBlockState(semId);
         }
 
         private void applyTickFrame(TickFrame tf) {
@@ -911,7 +895,7 @@ public final class TurntableRecorder {
             String curThought = episodeJson.has("prompt") ? episodeJson.get("prompt").getAsString() : "";
             String curTool = "none";
 
-            String[] actLabels = {"jump", "sprint", "sneak", "attack", "use_item", "swap_slot", "dig_block", "drop_item"};
+            String[] actLabels = {"jump", "sprint", "sneak", "attack", "use_item", "dig_block", "drop_item"};
             JsonArray outFrames = new JsonArray();
             int gTick = 0;
             int maxOutTicks = frames.size();

@@ -27,6 +27,7 @@ import net.minecraft.world.entity.ExperienceOrb;
 import net.minecraft.world.entity.LivingEntity;
 import net.minecraft.world.entity.item.ItemEntity;
 import net.minecraft.world.entity.projectile.AbstractArrow;
+import net.minecraft.world.entity.projectile.ProjectileUtil;
 import net.minecraft.world.item.ArmorItem;
 import net.minecraft.world.item.AxeItem;
 import net.minecraft.world.item.BlockItem;
@@ -48,6 +49,7 @@ import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.phys.AABB;
 import net.minecraft.world.phys.BlockHitResult;
+import net.minecraft.world.phys.EntityHitResult;
 import net.minecraft.world.phys.HitResult;
 import net.minecraft.world.phys.Vec3;
 import org.jetbrains.annotations.Nullable;
@@ -304,9 +306,9 @@ public class LockstepBotActor extends ServerPlayer {
             this.getInventory().selected = hotbarSlotCmd;
         }
 
-        // 4. Melee attack (literal Mojang 1.9+ attack cooldown, knockback & damage)
-        if (attack && this.getAttackStrengthScale(0.5f) >= 0.7f) {
-            LivingEntity target = findMeleeTarget(3.4);
+        // 4. Melee attack (authentic vanilla 1.20.4 crosshair raycast + swing-on-click cooldown reset)
+        if (attack) {
+            LivingEntity target = findMeleeTarget(3.0);
             if (target != null) {
                 float beforeHp = target.getHealth();
                 this.attack(target);
@@ -319,6 +321,10 @@ public class LockstepBotActor extends ServerPlayer {
                 if (!target.isAlive() || target.isDeadOrDying()) {
                     this.chunkKills++;
                 }
+            } else {
+                // Whiffing air still swings & resets attack cooldown (kills hold-attack triggerbot)
+                this.swing(InteractionHand.MAIN_HAND);
+                this.resetAttackStrengthTicker();
             }
         }
 
@@ -406,25 +412,25 @@ public class LockstepBotActor extends ServerPlayer {
     private LivingEntity findMeleeTarget(double reach) {
         Vec3 eye = this.getEyePosition();
         Vec3 look = this.getLookAngle();
-        AABB box = this.getBoundingBox().inflate(reach);
-        List<LivingEntity> candidates = this.level().getEntitiesOfClass(
-            LivingEntity.class,
-            box,
-            e -> e != this && e.isAlive() && !(e instanceof LockstepBotActor)
+        Vec3 maxEnd = eye.add(look.scale(reach));
+        BlockHitResult blockHit = this.level().clip(
+            new ClipContext(eye, maxEnd, ClipContext.Block.OUTLINE, ClipContext.Fluid.NONE, this)
         );
-        LivingEntity best = null;
-        double bestScore = -1.0;
-        for (LivingEntity e : candidates) {
-            Vec3 toTarget = e.getBoundingBox().getCenter().subtract(eye);
-            double dist = toTarget.length();
-            if (dist > reach || dist < 1e-4) continue;
-            double dot = look.dot(toTarget.normalize());
-            if (dot > 0.65 && dot > bestScore) {
-                bestScore = dot;
-                best = e;
-            }
-        }
-        return best;
+        double maxDist = (blockHit.getType() == HitResult.Type.BLOCK)
+            ? eye.distanceTo(blockHit.getLocation())
+            : reach;
+        if (maxDist <= 1e-4) return null;
+        Vec3 end = eye.add(look.scale(maxDist));
+        AABB searchBox = this.getBoundingBox().expandTowards(look.scale(maxDist)).inflate(1.0);
+        EntityHitResult hit = ProjectileUtil.getEntityHitResult(
+            this,
+            eye,
+            end,
+            searchBox,
+            e -> e != this && e.isAlive() && e instanceof LivingEntity && !(e instanceof LockstepBotActor),
+            maxDist * maxDist
+        );
+        return (hit != null && hit.getEntity() instanceof LivingEntity le) ? le : null;
     }
 
     private void tryPlaceBlock(BlockItem blockItem, ItemStack stack) {

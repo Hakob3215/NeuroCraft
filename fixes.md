@@ -38,3 +38,22 @@ This log records every systemic defect, architectural fix, and verification run 
 6. **Recipe Ingredients List Parsing (`neural_lab/train_lockstep_survival.py`)**
    - **Symptom:** Cycle 1 `lockstep_survival` (`--live-slm`) crashed immediately with `AttributeError: 'list' object has no attribute 'items'` in `_compute_survival_affordances()` because `mc_recipes_1_20_4.json` stores `ingredients` as `[{"item": ..., "count": ...}]` rather than a `dict`.
    - **Fix:** Updated `_compute_survival_affordances()` to parse both `list[{item, count}]` and `dict` ingredient formats cleanly, so Cycle 2+ `lockstep_survival --live-slm` executes cleanly without interrupting Cycle 1 `server_agent`.
+
+---
+
+## Post-Run Demo & Combat Physics Audit Fixes (`11:15 AM`)
+7. **Dashboard Cumulative Lockstep X-Axis & History Limit (`minebench/generate_training_graphs.ts`)**
+   - **Symptom:** Panels 2A/2B snapped backwards diagonally at every per-run `total_steps` reset and `analyzeTrend` reported a fake negative slope while truncating at 2,000 rows.
+   - **Fix:** Added `accumulateMonotonicSteps()` across appended JSONL runs (`cum_steps`) and raised the JSONL read limit to `20000`.
+8. **Authentic Vanilla Single-Raycast Melee & Cooldown Reset (`LockstepBotActor.java`, `src/system2/vlaClient.ts`)**
+   - **Symptom:** Legacy `dot > 0.65` (`99°`-wide cone, `3.4m` reach) + `target != null && scale >= 0.7f` gating allowed a `+50°/tick` helicopter spin-bot triggerbot in Lockstep that scored `30/30` on melee mobs while scoring `0/3` in real `server.jar` transfer eval.
+   - **Fix:** Replaced `findMeleeTarget` / `findCrosshairMeleeTarget` with a single crosshair raycast clipped by solid blocks (`3.0m` vanilla survival reach + `+0.1m` entity pick radius) using `ProjectileUtil.getEntityHitResult` in Java and slab ray-AABB intersection in TS. Clicking `attack` now always swings and resets attack cooldown even on air whiffs or premature clicks.
+9. **Replay Frame/Metric Accumulation & Turntable Budgets (`neural_lab/train_lockstep_motor.py`, `neural_lab/train_all.py`)**
+   - **Symptom:** Videos were capped at `<= 0.8s` and missed mid-fight damage because `Replay8TickPacker` discarded ticks `0–6` of each 8-tick window and `_run_periodic_turntable_capture()` used v2 8-tick chunk step counts (`1024`/`512`) and Difficulty 0.
+   - **Fix:** Accumulated all 8 `tick_frames`, `damage_dealt`, `blocks_placed`, `blocks_mined`, and `passed` flags in `Replay8TickPacker`; updated `_run_periodic_turntable_capture()` to clear stale staging replays, run `--total-steps 32768 / 8192 / 4096` at `--init-difficulty 2`.
+10. **v3 Canonical Block Deltas & Telemetry Action Labels (`StateEncoder.java`, `LockstepBridge.java`, `TurntableRecorder.java`)**
+    - **Symptom:** `TurntableRecorder.java` decoded block deltas using a legacy 0..24 semantic switch (turning unknown blocks into cobblestone), mislabeled `dig_block`/`drop_item`/`hotbar_slot`, and `LockstepBridge.captureTickFrame` checked `action[10]` instead of `action[9]` for mining flags.
+    - **Fix:** Added `StateEncoder.mapCanonicalIdToBlockState()`, aligned `TurntableRecorder.actLabels` to v3's 12-action tuple, and corrected `action[9]` mining flag encoding.
+11. **Lockstep Curriculum Persistence & `--bench-only` Guard (`neural_lab/train_lockstep_motor.py`)**
+    - **Symptom:** Every `train_all.py` cycle reset curriculum difficulty to `0`, and `--bench-only` turntable captures overwrote `lockstep_motor_summary.json` / appended to `lockstep_history.jsonl`.
+    - **Fix:** Defaulted `--init-difficulty -1` to resume per-arena difficulties from `lockstep_motor_summary.json` when loading `motor_policy_latest.pt`, guarded history/summary writes behind `if not bench_only:`, and reset exploited PPO artifacts back to `motor_policy_bc.pt`.
