@@ -578,8 +578,11 @@ html, body {
 
 .empty-state { padding: 20px; text-align: center; color: var(--text-2); }
 
+@media (max-width: 1220px) {
+  .brand-sub { display: none; }
+  .episode-header { display: none; }
+}
 @media (max-width: 960px) {
   .workspace { grid-template-columns: 210px 1fr 0px; }
   .workspace.inspector-open { grid-template-columns: 210px 1fr 270px; }
-  .brand-sub { display: none; }
 }

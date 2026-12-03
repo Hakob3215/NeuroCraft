@@ -5,7 +5,7 @@ import {
   createAuthenticBotMesh,
   createAuthenticMobMesh,
   initEntityRegistry,
-  updateBotHeldItem,
+  syncEntityEquipment,
 } from './mc_entities.js';
 
 const MC_TEX_BASE = 'https://cdn.jsdelivr.net/gh/InventivetalentDev/minecraft-assets@1.20.4/assets/minecraft/textures/block';
@@ -679,8 +679,8 @@ function applyFrame(tFloat) {
 
   const sneaking = (flags & 1) !== 0;
   const attacking = (flags & 4) !== 0;
+  const blocking = (flags & 8) !== 0 || (flags & 64) !== 0;
   const speedSq = (b1[0] - b0[0]) ** 2 + (b1[2] - b0[2]) ** 2;
-  const stride = speedSq > 0.0005 ? Math.sin(clamped * 0.7) * 0.55 : 0;
 
   botMesh.position.set(bx, by, bz);
   botMesh.rotation.y = (-yawDeg * Math.PI) / 180;
@@ -690,8 +690,16 @@ function applyFrame(tFloat) {
     botMesh.userData.bodyMat.emissive.setHex(botHurt ? 0xdc2626 : 0x000000);
     botMesh.userData.bodyMat.emissiveIntensity = botHurt ? 0.65 : 0.0;
   }
-  animateEntityBones(botMesh, clamped, speedSq > 0.0005, { attacking, pitchDeg, sneaking });
-  updateBotHeldItem(botMesh, held);
+  const botEq = Array.isArray(b0[9]) ? b0[9] : null;
+  syncEntityEquipment(botMesh, {
+    mainhand: held,
+    offhand: botEq ? botEq[0] : '',
+    head: botEq ? botEq[1] : '',
+    chest: botEq ? botEq[2] : '',
+    legs: botEq ? botEq[3] : '',
+    feet: botEq ? botEq[4] : '',
+  });
+  animateEntityBones(botMesh, clamped, speedSq > 0.0005, { attacking, pitchDeg, sneaking, blocking });
   botMesh.visible = camMode !== 'pov';
 
   // Sync mobs
@@ -712,6 +720,17 @@ function applyFrame(tFloat) {
     const ez = e0[4] + (e1[4] - e0[4]) * alpha;
     m.position.set(ex, ey, ez);
     m.rotation.y = (-e0[5] * Math.PI) / 180;
+    const mobEq = Array.isArray(e0[9]) ? e0[9] : null;
+    if (mobEq) {
+      syncEntityEquipment(m, {
+        mainhand: mobEq[0],
+        offhand: mobEq[1],
+        head: mobEq[2],
+        chest: mobEq[3],
+        legs: mobEq[4],
+        feet: mobEq[5],
+      });
+    }
     const mSpdSq = (e1[2] - e0[2]) ** 2 + (e1[4] - e0[4]) ** 2;
     animateEntityBones(m, clamped + id * 1.7, mSpdSq > 0.0003);
 

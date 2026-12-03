@@ -269,14 +269,168 @@ function buildFromPrismarineDef(def, textureOverride = null, { extraArmor = fals
   root.userData = {
     bodyMat: mat,
     bones: boneGroups,
+    bonePivots,
     headPivot: boneGroups.head || null,
     armPivot: rightHandBone || null,
     leftArmPivot: leftHandBone,
     heldMesh,
     heldName: heldItem,
+    equipMeshes: [],
+    equipSig: '',
+    hasShield: false,
     modelFlip,
   };
   return root;
+}
+
+function armorTierFromItem(itemName) {
+  const n = (itemName || '').toLowerCase();
+  if (n.startsWith('netherite_')) return { tier: 'netherite', tint: 0xffffff };
+  if (n.startsWith('diamond_')) return { tier: 'diamond', tint: 0xffffff };
+  if (n.startsWith('iron_')) return { tier: 'iron', tint: 0xffffff };
+  if (n.startsWith('golden_')) return { tier: 'gold', tint: 0xffffff };
+  if (n.startsWith('chainmail_')) return { tier: 'chainmail', tint: 0xffffff };
+  if (n.startsWith('leather_')) return { tier: 'leather', tint: 0xa06540 };
+  if (n.startsWith('turtle_')) return { tier: 'turtle', tint: 0xffffff };
+  return null;
+}
+
+function makeShieldMesh() {
+  const g = new THREE.Group();
+  const mat = new THREE.MeshLambertMaterial({
+    map: loadNearestTexture('textures/entity/shield_base_nopattern'),
+    alphaTest: 0.1,
+    side: THREE.DoubleSide,
+  });
+  // Official Mojang ShieldModel: 12x22x1 plate at UV (0, 0) on 64x64 shield_base_nopattern.png
+  const plate = makeMcBox(12, 22, 1, 0, 0, 64, 64, mat);
+  const handle = makeMcBox(2, 6, 6, 26, 0, 64, 64, mat);
+  handle.position.set(0, 0, 3.5 * PX);
+  g.add(plate, handle);
+  // Mount neatly on the outer left forearm (Bedrock +X side = Three.js -X, wait: leftArmPivot is Bedrock rightArm at -X -> Three.js +X!)
+  g.position.set(-2.5 * PX, -9 * PX, -2 * PX);
+  g.rotation.set(0, Math.PI * 0.42, 0);
+  return g;
+}
+
+/**
+ * Generic 1-to-1 Minecraft equipment renderer for Steve AND all mobs!
+ * Automatically equips ANY armor tier (leather/chainmail/iron/gold/diamond/netherite),
+ * offhand shield (with blocking animation), and mainhand weapon/item from recorded frame data.
+ */
+export function syncEntityEquipment(mesh, equip) {
+  if (!mesh || !mesh.userData || !mesh.userData.bones) return;
+  const mh = equip?.mainhand || '';
+  const oh = equip?.offhand || '';
+  const hd = equip?.head || '';
+  const ch = equip?.chest || '';
+  const lg = equip?.legs || '';
+  const ft = equip?.feet || '';
+  const sig = `${mh}|${oh}|${hd}|${ch}|${lg}|${ft}`;
+  if (mesh.userData.equipSig === sig) return;
+  mesh.userData.equipSig = sig;
+
+  // Clear previous dynamic equipment overlays
+  for (const { parent, child } of mesh.userData.equipMeshes || []) {
+    parent.remove(child);
+  }
+  mesh.userData.equipMeshes = [];
+  mesh.userData.hasShield = oh === 'shield';
+
+  const bones = mesh.userData.bones;
+  const pivots = mesh.userData.bonePivots || {};
+  const attach = (parent, child) => {
+    if (!parent || !child) return;
+    parent.add(child);
+    mesh.userData.equipMeshes.push({ parent, child });
+  };
+
+  // Mainhand weapon / item
+  if (mh && mh !== 'empty' && mesh.userData.armPivot) {
+    // Remove any static initial heldMesh if present
+    if (mesh.userData.heldMesh) {
+      mesh.userData.armPivot.remove(mesh.userData.heldMesh);
+      mesh.userData.heldMesh = null;
+    }
+    attach(mesh.userData.armPivot, makeHeldItemMesh(mh, true));
+  } else if (mesh.userData.heldMesh && mesh.userData.armPivot) {
+    mesh.userData.armPivot.remove(mesh.userData.heldMesh);
+    mesh.userData.heldMesh = null;
+  }
+
+  // Offhand shield (or offhand item)
+  if (oh === 'shield' && mesh.userData.leftArmPivot) {
+    attach(mesh.userData.leftArmPivot, makeShieldMesh());
+  }
+
+  const mkArmorMat = (info, layer) =>
+    new THREE.MeshLambertMaterial({
+      map: loadNearestTexture(`textures/models/armor/${info.tier}_layer_${layer}`),
+      color: info.tint,
+      alphaTest: 0.1,
+      transparent: true,
+      side: THREE.DoubleSide,
+    });
+
+  // Helmet (layer 1)
+  const hdInfo = armorTierFromItem(hd);
+  if (hdInfo && bones.head) {
+    const helm = makeMcBox(8, 8, 8, 0, 0, 64, 32, mkArmorMat(hdInfo, 1), 0.75);
+    helm.position.set(0, 4 * PX, 0);
+    attach(bones.head, helm);
+  }
+
+  // Chestplate + Pauldrons (layer 1)
+  const chInfo = armorTierFromItem(ch);
+  if (chInfo && bones.body) {
+    const chMat = mkArmorMat(chInfo, 1);
+    const bp = pivots.body || [0, 24 * PX, 0];
+    const chest = makeMcBox(8, 12, 4, 16, 16, 64, 32, chMat, 0.6);
+    chest.position.set(-bp[0], 18 * PX - bp[1], -bp[2]);
+    attach(bones.body, chest);
+    if (bones.rightArm) {
+      const rp = makeMcBox(4, 12, 4, 40, 16, 64, 32, chMat, 0.55);
+      rp.position.set(-1 * PX, -4 * PX, 0);
+      attach(bones.rightArm, rp);
+    }
+    if (bones.leftArm) {
+      const lp = makeMcBox(4, 12, 4, 40, 16, 64, 32, chMat, 0.55, true);
+      lp.position.set(1 * PX, -4 * PX, 0);
+      attach(bones.leftArm, lp);
+    }
+  }
+
+  // Leggings (layer 2)
+  const lgInfo = armorTierFromItem(lg);
+  if (lgInfo) {
+    const lgMat = mkArmorMat(lgInfo, 2);
+    if (bones.rightLeg) {
+      const rl = makeMcBox(4, 12, 4, 0, 16, 64, 32, lgMat, 0.45);
+      rl.position.set(0, -6 * PX, 0);
+      attach(bones.rightLeg, rl);
+    }
+    if (bones.leftLeg) {
+      const ll = makeMcBox(4, 12, 4, 0, 16, 64, 32, lgMat, 0.45, true);
+      ll.position.set(0, -6 * PX, 0);
+      attach(bones.leftLeg, ll);
+    }
+  }
+
+  // Boots (layer 1)
+  const ftInfo = armorTierFromItem(ft);
+  if (ftInfo) {
+    const ftMat = mkArmorMat(ftInfo, 1);
+    if (bones.rightLeg) {
+      const rb = makeMcBox(4, 12, 4, 0, 16, 64, 32, ftMat, 0.6);
+      rb.position.set(0, -6 * PX, 0);
+      attach(bones.rightLeg, rb);
+    }
+    if (bones.leftLeg) {
+      const lb = makeMcBox(4, 12, 4, 0, 16, 64, 32, ftMat, 0.6, true);
+      lb.position.set(0, -6 * PX, 0);
+      attach(bones.leftLeg, lb);
+    }
+  }
 }
 
 /**
@@ -443,8 +597,7 @@ export function createAuthenticMobMesh(type, arenaType = '') {
   const def = prismarineEntities?.[cleanType];
   if (def) {
     const isPvpOpp = arenaType === 'pvp_duel_melee' && cleanType === 'zombie';
-    const held = isPvpOpp ? 'iron_sword' : cleanType === 'skeleton' ? 'bow' : '';
-    const mesh = buildFromPrismarineDef(def, null, { extraArmor: isPvpOpp, heldItem: held });
+    const mesh = buildFromPrismarineDef(def, null, { extraArmor: false, heldItem: '' });
     if (mesh) {
       if (cleanType === 'zombie' || cleanType === 'skeleton' || cleanType === 'player') {
         mesh.scale.set(0.9375, 0.9375, 0.9375);
@@ -508,7 +661,7 @@ export function createAuthenticMobMesh(type, arenaType = '') {
 /**
  * Universal bone-based walking, scuttling, swimming & wing-flapping animator for ALL 95 entities!
  */
-export function animateEntityBones(mesh, timeTick, isMoving, { attacking = false, pitchDeg = 0, sneaking = false } = {}) {
+export function animateEntityBones(mesh, timeTick, isMoving, { attacking = false, pitchDeg = 0, sneaking = false, blocking = false } = {}) {
   const bones = mesh.userData.bones || {};
   const swing = isMoving ? Math.sin(timeTick * 0.65) * 0.65 : 0;
 
@@ -546,7 +699,14 @@ export function animateEntityBones(mesh, timeTick, isMoving, { attacking = false
     }
   }
   if (offArm && !mesh.userData.zombieArms && !mesh.userData.bowArms) {
-    offArm.rotation.x = (offArm.userData.baseRotX || 0) - swing * 0.7;
+    if (blocking && mesh.userData.hasShield) {
+      // Raise offhand shield across front chest just like Minecraft blocking!
+      offArm.rotation.x = Math.PI * 0.36;
+      offArm.rotation.y = 0.55;
+    } else {
+      offArm.rotation.x = (offArm.userData.baseRotX || 0) - swing * 0.7;
+      offArm.rotation.y = offArm.userData.baseRotY || 0;
+    }
   }
 
   // Wings (chickens, bees, bats, Ender Dragon)
