@@ -38,7 +38,7 @@ NEURAL_DAEMON_PY = ROOT_DIR / "neural_lab" / "neural_daemon.py"
 RESULTS_DIR = ROOT_DIR / "neural_lab" / "results"
 SUMMARY_PATH = RESULTS_DIR / "train_all_summary.json"
 TURNTABLE_RECORD_STATE_PATH = RESULTS_DIR / "last_turntable_record.json"
-TURNTABLE_STAGING_DIR = ROOT_DIR / "scratch" / "turntable_periodic"
+TURNTABLE_STAGING_DIR = RESULTS_DIR / "turntable_staging"
 RENDER_TURNTABLE_PY = ROOT_DIR / "neural_lab" / "render_turntable_videos.py"
 LATENT_CACHES = [
     RESULTS_DIR / "cached_motor_latents.pt",
