@@ -2477,17 +2477,16 @@ test('49. Zero-loss inference VRAM optimization, step-history inventory dedup, a
   const errMsg = 'Cannot craft stone_pickaxe: Requires 3 cobblestone and 2 stick.';
   assert.equal(compactStepSummaryForHistory(errMsg), errMsg);
 
-  // 2. neural_daemon.py uses output_hidden_states=False, logits_to_keep=1, norm hook, and empty_cache
+  // 2. neural_daemon.py v3 disables output_hidden_states, extracts zero raw latent_h, and clears CUDA cache cleanly
   const rootDir = path.resolve(__dirname, '..', '..');
   const daemonSrc = fs.readFileSync(path.join(rootDir, 'neural_lab', 'neural_daemon.py'), 'utf8');
-  const runSlm = daemonSrc.slice(
-    daemonSrc.indexOf('def _run_slm_sync'),
+  const runBrain3 = daemonSrc.slice(
+    daemonSrc.indexOf('def _run_brain3_sync'),
     daemonSrc.indexOf('async def handle_llm_chat')
   );
-  assert.ok(runSlm.includes('"output_hidden_states": False'), '_run_slm_sync must disable output_hidden_states');
-  assert.ok(runSlm.includes('"logits_to_keep": 1'), '_run_slm_sync must set logits_to_keep=1');
-  assert.ok(runSlm.includes('register_forward_hook'), '_run_slm_sync must capture final-norm latent via forward hook');
-  assert.ok(runSlm.includes('torch.cuda.empty_cache()'), '_run_slm_sync must clear CUDA cache on long prompts/OOM');
+  assert.ok(runBrain3.includes('"output_hidden_states": False'), '_run_brain3_sync must disable output_hidden_states');
+  assert.ok(!runBrain3.includes('register_forward_hook'), '_run_brain3_sync must NOT extract raw hidden latents in v3');
+  assert.ok(runBrain3.includes('torch.cuda.empty_cache()'), '_run_brain3_sync must clear CUDA cache on long prompts/OOM');
 
   // 3. train_loop.ts respawns neural_daemon.py if reload_adapter fails all 3 attempts
   const trainLoopSrc = fs.readFileSync(path.join(rootDir, 'minebench', 'train_loop.ts'), 'utf8');
@@ -5961,6 +5960,123 @@ test('93. BlockItem placement priority, bridge deck reward, and v3 proprio20 hel
 
   const rlPy = fs.readFileSync(path.join(rootDir, 'minebench', 'rl_trainer.py'), 'utf8');
   assert.ok(rlPy.includes('lockstep_surv_'), 'rl_trainer must preserve lockstep_survival equip_armor_or_item records');
+});
+
+test('94. v3 Brain 2 TacticalExecutive, non-blind block perception, and structured spatial/episodic memory', async () => {
+  const fs = require('fs');
+  const os = require('os');
+  const path = require('path');
+  const { TacticalExecutive } = require('../system2/tacticalExecutive');
+  const { System1BotController } = require('../system1/botController');
+  const { EpisodicMemoryStore } = require('../system2/memory/memoryStore');
+  const { VLACompanionClient } = require('../system2/vlaClient');
+
+  // 1. TacticalExecutive compiles subGoals, gates on Brain 1 feasibility, drives 1-tick motor loop, and disables allowAutoPrereqs on craft_item
+  const mcpCalls: any[] = [];
+  let targetBlockSeen: string | null = null;
+  let motorSteps = 0;
+  let ticks = 0;
+  const mockVla = new VLACompanionClient('http://127.0.0.1:8765');
+  (mockVla as any).queryFeasibility = async () => ({ state_value: 0.42, feasibility: 0.78 });
+  (mockVla as any).stepMotorPolicy = async () => {
+    motorSteps++;
+    return {
+      delta_yaw: 1.5, delta_pitch: 0, move_x: 0, move_z: 1,
+      jump: false, sprint: false, sneak: false, attack: false,
+      use_item: false, dig_block: true, drop_item: false, hotbar_slot: -1,
+      state_value: 0.45, feasibility: 0.81,
+    };
+  };
+  (mockVla as any).executeSingleTickAction = async () => {
+    ticks++;
+  };
+
+  const mockBot: any = {
+    entity: { position: new Vec3(0, 64, 0), velocity: new Vec3(0, 0, 0), yaw: 0, pitch: 0, onGround: true },
+    health: 20,
+    food: 20,
+    inventory: { items: () => [] },
+    entities: {},
+    blockAt: () => ({ name: 'air' }),
+  };
+
+  const executive = new TacticalExecutive({
+    getBot: () => mockBot,
+    getWorldState: () => ({
+      position: { x: 0, y: 64, z: 0 },
+      health: 20,
+      food: 20,
+      heldItem: null,
+      inventory: ticks >= 2 ? [{ name: 'pumpkin', count: 1, slot: 0 }] : [],
+      visibleEntities: [],
+      audibleCues: [],
+      nearbyNotableBlocks: [{ name: 'pumpkin', position: { x: 2, y: 64, z: 0 }, distance: 2 }],
+      activeHazard: null,
+      activeSubtask: null,
+    }),
+    setActiveMotorTarget: () => {},
+    setActiveTargetBlock: (blk: string | null) => {
+      if (blk) targetBlockSeen = blk;
+    },
+    executeMCPTool: async (name: string, args: Record<string, any>) => {
+      mcpCalls.push({ name, args });
+      return { success: true, summary: 'Crafted ok' };
+    },
+    vlaClient: mockVla,
+    tickMs: 1,
+  });
+
+  const subRes = await executive.executeDecision({
+    thought: 'Mine nearby pumpkin',
+    subGoal: { skill_type: 'mine', target_block_or_entity: 'pumpkin', timeout_ticks: 20 },
+  });
+  assert.equal(subRes.success, true);
+  assert.equal(subRes.result.status, 'completed');
+  assert.equal(targetBlockSeen, 'pumpkin');
+  assert.equal(motorSteps, 2);
+
+  await executive.executeDecision({
+    thought: 'Craft sticks cleanly without auto-prereqs',
+    toolCall: { name: 'craft_item', arguments: { itemName: 'stick', count: 4, allowAutoPrereqs: true } },
+  });
+  assert.equal(mcpCalls[0].name, 'craft_item');
+  assert.equal(mcpCalls[0].args.allowAutoPrereqs, false, 'Brain 2 must strictly enforce allowAutoPrereqs=false');
+
+  // 2. Non-blind block perception surfaces pumpkins & spawners while filtering bulk stone/dirt
+  const ctrl = new System1BotController();
+  (ctrl as any).reflexEngine = { getActiveHazard: () => null };
+  (ctrl as any).bot = {
+    entity: { position: new Vec3(0, 64, 0), velocity: new Vec3(0, 0, 0), yaw: 0, pitch: 0, onGround: true },
+    health: 20, food: 20, time: { timeOfDay: 1000 }, isRaining: false,
+    inventory: { items: () => [], slots: [] },
+    entities: {},
+    blockAt: (p: Vec3) => {
+      if (p.x === 2 && p.y === 64 && p.z === 0) return { name: 'pumpkin', position: p };
+      if (p.x === -2 && p.y === 64 && p.z === 0) return { name: 'spawner', position: p };
+      if (p.y === 63) return { name: 'stone', position: p };
+      return { name: 'air', position: p };
+    },
+  };
+  const ws = ctrl.buildSanitizedWorldState();
+  const blockNames = new Set((ws.nearbyNotableBlocks || []).map((b: any) => b.name));
+  assert.ok(blockNames.has('pumpkin'), 'Non-blind perception must surface pumpkin');
+  assert.ok(blockNames.has('spawner'), 'Non-blind perception must surface spawner');
+  assert.ok(!blockNames.has('stone'), 'Bulk stone should be excluded when not activeTargetBlock');
+
+  // 3. Structured spatial & episodic memory persists across disk reload
+  const tmpFile = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'nc-mem-')), 'episodic.json');
+  const mem1 = new EpisodicMemoryStore(tmpFile);
+  mem1.recordSpatialLocation('chest', 'chest', { x: 10, y: 65, z: -4 });
+  mem1.recordSpatialLocation('workstation', 'furnace', { x: 12, y: 65, z: -4 });
+  mem1.recordSpatialLocation('death', 'lava', { x: -30, y: 11, z: 22 }, 'Fell in lava');
+  mem1.recordFailedSubGoal('mine', 'diamond_ore', 'No iron_pickaxe equipped', { x: 0, y: 12, z: 0 });
+
+  const mem2 = new EpisodicMemoryStore(tmpFile);
+  const formatted = mem2.formatSpatialMemoryForPrompt();
+  assert.ok(formatted.includes('chest@(10,65,-4)'));
+  assert.ok(formatted.includes('furnace@(12,65,-4)'));
+  assert.ok(formatted.includes('lava@(-30,11,22)'));
+  assert.ok(formatted.includes('No iron_pickaxe equipped'));
 });
 
 

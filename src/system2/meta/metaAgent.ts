@@ -18,6 +18,29 @@ export class HighLevelMetaAgent {
     private readonly memory: EpisodicMemoryStore
   ) {}
 
+  private syncWorldPOIsToSpatialMemory(worldState: SanitizedWorldState): void {
+    for (const blk of worldState.nearbyNotableBlocks || []) {
+      const n = String(blk.name || '').toLowerCase();
+      if (n.includes('chest') || n === 'barrel' || n === 'shulker_box') {
+        this.memory.recordSpatialLocation('chest', n, blk.position);
+      } else if (
+        n === 'crafting_table' ||
+        n === 'furnace' ||
+        n === 'blast_furnace' ||
+        n === 'smoker' ||
+        n === 'anvil' ||
+        n === 'enchanting_table' ||
+        n === 'brewing_stand'
+      ) {
+        this.memory.recordSpatialLocation('workstation', n, blk.position);
+      } else if (n.includes('_ore') || n === 'ancient_debris') {
+        this.memory.recordSpatialLocation('ore_vein', n, blk.position);
+      } else if (n === 'nether_portal' || n === 'end_portal' || n === 'end_portal_frame') {
+        this.memory.recordSpatialLocation('home_or_portal', n, blk.position);
+      }
+    }
+  }
+
   public async evaluatePlayerCommand(
     speaker: string,
     message: string,
@@ -25,6 +48,7 @@ export class HighLevelMetaAgent {
     onSynthesisStart?: () => void
   ): Promise<CognitiveDecision> {
     this.memory.recordChat(speaker, message);
+    this.syncWorldPOIsToSpatialMemory(worldState);
     const trimmed = message.trim();
     const lower = trimmed.toLowerCase();
 
@@ -48,11 +72,16 @@ export class HighLevelMetaAgent {
         ['landmark', 'coords', 'coordinates', 'home', 'base', 'start', speaker],
         worldState.position
       );
+      this.memory.recordSpatialLocation('home_or_portal', 'saved_spot', worldState.position, `Requested by ${speaker}`);
     }
 
     const relevantMemories = this.memory
       .queryRelevantMemories(trimmed, 6)
       .map((m) => m.summary);
+    const spatialSummary = this.memory.formatSpatialMemoryForPrompt();
+    if (spatialSummary !== 'none') {
+      relevantMemories.push(`[SpatialMemory] ${spatialSummary}`);
+    }
 
     const decision = await this.llm.generateCognitiveDecision(
       speaker,
@@ -69,6 +98,11 @@ export class HighLevelMetaAgent {
         ['landmark', 'coords', decision.rememberLandmark.name],
         decision.rememberLandmark.position
       );
+      this.memory.recordSpatialLocation(
+        'home_or_portal',
+        decision.rememberLandmark.name,
+        decision.rememberLandmark.position
+      );
     }
 
     return this.resolveSynthesisIfNeeded(decision, speaker, onSynthesisStart);
@@ -83,9 +117,14 @@ export class HighLevelMetaAgent {
     worldState: SanitizedWorldState,
     onSynthesisStart?: () => void
   ): Promise<CognitiveDecision> {
+    this.syncWorldPOIsToSpatialMemory(worldState);
     const relevantMemories = this.memory
       .queryRelevantMemories(activeGoal, 6)
       .map((m) => m.summary);
+    const spatialSummary = this.memory.formatSpatialMemoryForPrompt();
+    if (spatialSummary !== 'none') {
+      relevantMemories.push(`[SpatialMemory] ${spatialSummary}`);
+    }
 
     const decision = await this.llm.generateGoalContinuationDecision(
       activeGoal,

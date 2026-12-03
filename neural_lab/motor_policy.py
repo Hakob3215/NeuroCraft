@@ -307,23 +307,23 @@ class RecurrentMotorPolicy(nn.Module):
         flat_tbid = target_block_id.reshape(B * L)
         flat_tid = target_id.reshape(B * L)
 
+        gru_dtype = self.gru.weight_ih_l0.dtype
         x_seq = self.encode_observations(
             flat_vox, flat_ent, flat_prop, flat_sk, flat_rel, flat_tbid, flat_tid
-        ).view(B, L, self.d_model).float()
+        ).view(B, L, self.d_model).to(gru_dtype)
 
-        h = self.init_hidden(B, dev) if hidden is None else hidden.to(dev, dtype=torch.float32)
+        h = self.init_hidden(B, dev).to(gru_dtype) if hidden is None else hidden.to(dev, dtype=gru_dtype)
 
-        # Run GRU in float32 for numerical stability; step-by-step only when mid-sequence episode resets exist
+        # Match GRU parameter dtype cleanly (works under both float32 and bfloat16)
         if dones is None or L == 1 or not bool((dones[:, :-1] > 0.5).any().item()):
-            # Note: cuDNN GRU works seamlessly in float32
             with torch.amp.autocast("cuda", enabled=False):
                 gru_out, h_next = self.gru(x_seq, h)
                 if dones is not None and L == 1:
-                    keep = (1.0 - dones[:, 0].to(dev, dtype=torch.float32).clamp(0.0, 1.0)).view(1, B, 1)
+                    keep = (1.0 - dones[:, 0].to(dev, dtype=gru_dtype).clamp(0.0, 1.0)).view(1, B, 1)
                     h_next = h_next * keep
         else:
             outs = []
-            dones_f = dones.to(dev, dtype=torch.float32).clamp(0.0, 1.0)
+            dones_f = dones.to(dev, dtype=gru_dtype).clamp(0.0, 1.0)
             with torch.amp.autocast("cuda", enabled=False):
                 for t in range(L):
                     o_t, h = self.gru(x_seq[:, t : t + 1, :], h)
@@ -333,7 +333,7 @@ class RecurrentMotorPolicy(nn.Module):
                 gru_out = torch.cat(outs, dim=1)
                 h_next = h
 
-        heads = self._heads_from_gru(gru_out)
+        heads = self._heads_from_gru(gru_out.float())
         return heads, h_next
 
     @torch.no_grad()
