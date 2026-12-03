@@ -122,8 +122,21 @@ def _compute_survival_affordances(surv: Dict[str, Any], last_tool_res: str = "")
     for item_name in ("oak_planks", "stick", "crafting_table", "wooden_pickaxe", "stone_pickaxe", "furnace", "iron_sword", "iron_chestplate", "shield"):
         recs = RECIPES_BY_OUT.get(item_name, [])
         for r in recs:
-            ing = r.get("ingredients") or {}
-            if all(sum(v for k, v in inv.items() if k == req or (req == "oak_planks" and k.endswith("_planks"))) >= cnt for req, cnt in ing.items()):
+            raw_ing = r.get("ingredients") or []
+            if isinstance(raw_ing, dict):
+                ing_pairs = list(raw_ing.items())
+            elif isinstance(raw_ing, list):
+                ing_pairs = [
+                    (str(entry.get("item", "")), int(entry.get("count", 1)))
+                    for entry in raw_ing
+                    if isinstance(entry, dict) and entry.get("item")
+                ]
+            else:
+                ing_pairs = []
+            if ing_pairs and all(
+                sum(v for k, v in inv.items() if k == req or (req == "oak_planks" and k.endswith("_planks"))) >= cnt
+                for req, cnt in ing_pairs
+            ):
                 craftable.append(item_name)
                 break
     smeltable = ["raw_iron"] if (inv.get("raw_iron", 0) >= 1 and (inv.get("coal", 0) >= 1 or any("planks" in k for k in inv))) else []

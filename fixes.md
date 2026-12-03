@@ -33,3 +33,8 @@ This log records every systemic defect, architectural fix, and verification run 
 5. **6-Head Summed Entropy Scaling & PPO LR (`neural_lab/train_lockstep_motor.py`)**
    - **Symptom:** Summed 6-head entropy drifted upward toward ~14.0–15.1 (uniform random) under `ent_coef=0.015`, while `lr=1.5e-4` kept `clip_frac` elevated.
    - **Fix:** Lowered `ent_coef` from `0.015` to `0.0025` and lowered default `lr` from `1.5e-4` to `7.5e-5` (function default and `--lr` CLI default) to keep entropy in the ~5–8 range and `clip_frac < 0.20`.
+
+## Cycle 1 Survival Recipe Format Fix (`01:48 AM`)
+6. **Recipe Ingredients List Parsing (`neural_lab/train_lockstep_survival.py`)**
+   - **Symptom:** Cycle 1 `lockstep_survival` (`--live-slm`) crashed immediately with `AttributeError: 'list' object has no attribute 'items'` in `_compute_survival_affordances()` because `mc_recipes_1_20_4.json` stores `ingredients` as `[{"item": ..., "count": ...}]` rather than a `dict`.
+   - **Fix:** Updated `_compute_survival_affordances()` to parse both `list[{item, count}]` and `dict` ingredient formats cleanly, so Cycle 2+ `lockstep_survival --live-slm` executes cleanly without interrupting Cycle 1 `server_agent`.
