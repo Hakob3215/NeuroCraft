@@ -3,198 +3,119 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>NeuroCraft — Autonomous Minecraft AI</title>
-  <link rel="stylesheet" href="styles.css" />
-  <script type="importmap">
-    {
-      "imports": {
-        "three": "https://cdn.jsdelivr.net/npm/three@0.170.0/build/three.module.js",
-        "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.170.0/examples/jsm/"
-      }
-    }
-  </script>
+  <title>NeuroCraft — Minecraft 1.20.4 Replay Showcase</title>
+  <link rel="stylesheet" href="./styles.css" />
 </head>
 <body>
+  <div id="viewport" aria-label="3D Minecraft Replay Viewport"></div>
+
+  <!-- Top Showcase Navigation Bar -->
   <header class="topbar">
     <div class="brand">
-      <span class="brand-cube" aria-hidden="true"></span>
-      <h1>NEUROCRAFT</h1>
-      <span class="brand-sub">Autonomous Minecraft AI</span>
+      <span class="brand-dot" aria-hidden="true"></span>
+      <span class="brand-title">NeuroCraft</span>
+      <span class="brand-sub">1.20.4 Replay Player</span>
     </div>
 
-    <div class="episode-header">
-      <span id="epTitle" class="ep-title">Loading scenario...</span>
-      <span id="epBadge" class="badge badge-neutral">--</span>
-    </div>
+    <div class="topbar-controls">
+      <label class="sr-only" for="scenario-select">Select Replay</label>
+      <select id="scenario-select" class="glass-select" title="Select bundled replay">
+        <option value="">Loading replays...</option>
+      </select>
 
-    <div class="toolbar">
-      <div class="seg-group" role="group" aria-label="Policy mode" title="Compare smooth Zero-Noise (deterministic mean) vs live RL Exploring (stochastic) policy">
-        <button class="seg-btn mode-btn active" data-policy="deterministic" title="Smooth deterministic mean policy (zero exploration jitter)">Zero-Noise</button>
-        <button class="seg-btn mode-btn" data-policy="stochastic" title="Live RL training policy with PPO exploration noise">Exploring</button>
-      </div>
-
-      <div class="seg-group" role="group" aria-label="Camera mode">
-        <button class="seg-btn cam-btn active" data-cam="free" title="Orbit freely around the scene">Free-Cam</button>
-        <button class="seg-btn cam-btn" data-cam="follow" title="Follow behind the agent">Follow</button>
-        <button class="seg-btn cam-btn" data-cam="pov" title="First-person agent POV">Bot POV</button>
-      </div>
-
-      <button id="btnInspector" class="inspector-toggle" type="button" aria-expanded="false" title="Toggle System 2 thoughts, System 1 motor telemetry, and 3D X-Ray overlays">
-        <span class="ins-dot"></span>
-        Neural Inspector
+      <button id="open-file-btn" class="glass-btn" type="button" title="Open a local .mcpr file (and optional .telemetry.json.gz sidecar)">
+        Open .mcpr
       </button>
+      <input id="file-input" type="file" accept=".mcpr,.gz,.json" multiple hidden />
 
-      <a class="repo-link" href="https://github.com/Hakob3215/NeuroCraft" target="_blank" rel="noopener">GitHub ↗</a>
+      <button id="inspector-toggle" class="glass-btn inspector-btn" type="button" aria-expanded="false" aria-controls="inspector-drawer">
+        Neural Inspector / X-Ray
+      </button>
     </div>
   </header>
 
-  <main id="workspace" class="workspace">
-    <!-- Left Sidebar: Visitor-Friendly Scenarios -->
-    <aside class="sidebar-left">
-      <div class="panel-header">
-        <h2>Scenarios</h2>
-        <span id="playlistCount" class="muted">0 clips</span>
+  <!-- Subtle status pill -->
+  <div id="status-badge" class="status-badge" role="status" aria-live="polite"></div>
+
+  <!-- Optional Collapsed-by-Default Neural Inspector Drawer -->
+  <aside id="inspector-drawer" class="inspector-drawer" aria-label="Neural Inspector">
+    <div class="insp-header">
+      <h2>Neural Inspector</h2>
+      <span id="insp-sidecar-badge" class="insp-badge">No Sidecar</span>
+    </div>
+
+    <section class="insp-section">
+      <h3>System 2 · Planner</h3>
+      <div class="insp-row">
+        <span class="insp-label">Goal</span>
+        <span id="insp-goal" class="insp-val">—</span>
       </div>
-      <div id="playlistContainer" class="playlist-scroll">
-        <div class="empty-state">Loading scenarios...</div>
+      <div class="insp-row">
+        <span class="insp-label">Tool Call</span>
+        <code id="insp-tool" class="insp-code">—</code>
       </div>
-    </aside>
+      <p id="insp-thought" class="insp-thought">—</p>
+    </section>
 
-    <!-- Centerpiece: Full 3D Minecraft Viewport + Playback Dock -->
-    <section class="viewport-wrap">
-      <div id="canvasHost" class="canvas-host">
-        <div id="povCrosshair" class="crosshair hidden">+</div>
-
-        <!-- Clean Minecraft-style compact HUD -->
-        <div class="hud-topleft">
-          <div class="hud-row">
-            <span class="hud-k">HP</span>
-            <div class="bar-track"><div id="hpFill" class="bar-fill bar-hp" style="width:100%"></div></div>
-            <span id="hpVal" class="hud-v">20</span>
-          </div>
-          <div class="hud-row">
-            <span class="hud-k">FOOD</span>
-            <div class="bar-track"><div id="foodFill" class="bar-fill bar-food" style="width:100%"></div></div>
-            <span id="foodVal" class="hud-v">20</span>
-          </div>
-          <div class="hud-meta">
-            <span id="hudHeld">Held: empty</span>
-          </div>
+    <section class="insp-section">
+      <h3>System 1 · Motor Head</h3>
+      <div class="insp-grid">
+        <div class="insp-stat">
+          <span class="insp-label">Critic V(s)</span>
+          <span id="insp-value" class="insp-num">—</span>
         </div>
-
-        <!-- Plain-English Agent Thought Bubble (visible in clean showcase mode) -->
-        <div id="thoughtBubble" class="thought-bubble">
-          <div class="tb-label">Agent Thought</div>
-          <div id="tbText" class="tb-text">Initializing...</div>
-        </div>
-
-        <div id="loadingOverlay" class="loading-overlay">
-          <div class="spinner"></div>
-          <span id="loadingText">Loading Minecraft world...</span>
+        <div class="insp-stat">
+          <span class="insp-label">Tool Gate</span>
+          <span id="insp-gate" class="insp-num">—</span>
         </div>
       </div>
-
-      <div class="playback-dock">
-        <div class="dock-controls">
-          <button id="btnStepBack" class="icon-btn" title="Step back 1 tick (Left Arrow)">⏮</button>
-          <button id="btnPlay" class="icon-btn primary" title="Play / Pause (Space)">⏸</button>
-          <button id="btnStepFwd" class="icon-btn" title="Step forward 1 tick (Right Arrow)">⏭</button>
-
-          <div class="speed-group" role="group" aria-label="Playback speed">
-            <button class="spd-btn" data-speed="0.25">0.25×</button>
-            <button class="spd-btn" data-speed="0.5">0.5×</button>
-            <button class="spd-btn active" data-speed="1">1×</button>
-            <button class="spd-btn" data-speed="2">2×</button>
-          </div>
-
-          <span id="tickCounter" class="tick-counter">0.0s / 0.0s</span>
-        </div>
-
-        <div class="scrubber-wrap">
-          <input type="range" id="scrubber" min="0" max="100" value="0" step="1" />
-          <div id="scrubberMarkers" class="scrubber-markers"></div>
-        </div>
+      <div class="insp-row">
+        <span class="insp-label">Aim Δ</span>
+        <span id="insp-aim" class="insp-val">—</span>
+      </div>
+      <div class="insp-row">
+        <span class="insp-label">Actions</span>
+        <span id="insp-action" class="insp-val">—</span>
       </div>
     </section>
 
-    <!-- Right Drawer: Optional Neural Inspector / X-Ray (Collapsed by default) -->
-    <aside id="inspectorDrawer" class="sidebar-right">
-      <div class="panel-header">
-        <h2>Neural Inspector &amp; X-Ray</h2>
-        <button id="btnCloseInspector" class="close-btn" title="Close Neural Inspector">✕</button>
-      </div>
+    <div id="insp-meta" class="insp-footer">Tick 0 • 0 entities • 0 chunks</div>
+  </aside>
 
-      <div class="xray-bar">
-        <span class="xray-label">3D X-RAY</span>
-        <label class="chip-toggle"><input type="checkbox" id="chkAim" /><span>Aim Vector</span></label>
-        <label class="chip-toggle"><input type="checkbox" id="chkVoxels" /><span>15³ Voxels</span></label>
-        <label class="chip-toggle"><input type="checkbox" id="chkRadar" /><span>Entity Radar</span></label>
-      </div>
+  <!-- Bottom Playback & Camera Bar -->
+  <footer class="dock">
+    <div class="dock-left">
+      <button id="play-pause-btn" class="dock-btn primary" type="button">▶ Play</button>
+      <label class="sr-only" for="speed-select">Playback speed</label>
+      <select id="speed-select" class="glass-select compact" title="Playback speed">
+        <option value="0.25">0.25×</option>
+        <option value="0.5">0.5×</option>
+        <option value="1" selected>1×</option>
+        <option value="1.5">1.5×</option>
+        <option value="2">2×</option>
+      </select>
+    </div>
 
-      <div class="panel-subheader">
-        <span>System 2 · Qwen2.5-1.5B</span>
-        <span class="muted">click to jump</span>
-      </div>
-      <div id="activeThoughtCard" class="active-thought-card">
-        <div class="thought-subgoal" id="activeSubgoal">—</div>
-        <div class="thought-body" id="activeThoughtText">Select a scenario to inspect System 2 reasoning.</div>
-        <pre class="thought-json hidden" id="activeToolJson"></pre>
-      </div>
+    <div class="dock-center">
+      <input id="timeline-scrubber" type="range" min="0" max="1000" value="0" step="20" aria-label="Replay timeline" />
+      <span id="time-display" class="time-display">0:00 / 0:00</span>
+    </div>
 
-      <div id="thoughtsStream" class="thoughts-scroll"></div>
+    <div class="dock-right" role="group" aria-label="Camera modes">
+      <button class="cam-pill" data-cam="free" type="button" title="Free-Cam (Orbit + WASD/Space/Shift)">Free-Cam</button>
+      <button class="cam-pill active" data-cam="follow" type="button" title="Follow Camera">Follow</button>
+      <button class="cam-pill" data-cam="pov" type="button" title="First-Person POV">POV</button>
+    </div>
+  </footer>
 
-      <div class="motor-panel">
-        <div class="panel-header compact">
-          <h2>System 1 · 211.4M Motor</h2>
-          <span id="hudPos" class="muted mono">0, 0, 0</span>
-        </div>
+  <!-- Full-Window Drag-and-Drop Overlay -->
+  <div id="drop-overlay" class="drop-overlay" aria-hidden="true">
+    <div class="drop-card">
+      <div class="drop-title">Drop a Minecraft 1.20.4 <code>.mcpr</code> Replay</div>
+      <div class="drop-sub">Optional: include a paired <code>.telemetry.json.gz</code> sidecar for Neural Inspector X-Ray</div>
+    </div>
+  </div>
 
-        <div class="motor-grid">
-          <div class="stat-box">
-            <span class="stat-lbl">Reward</span>
-            <span id="statRew" class="stat-val">0.00</span>
-          </div>
-          <div class="stat-box">
-            <span class="stat-lbl">Cum. Rew</span>
-            <span id="statCumRew" class="stat-val">0.00</span>
-          </div>
-          <div class="stat-box">
-            <span class="stat-lbl">Critic V(s)</span>
-            <span id="statValV" class="stat-val">0.00</span>
-          </div>
-          <div class="stat-box">
-            <span class="stat-lbl">Tool Gate</span>
-            <span id="statGate" class="stat-val">0%</span>
-          </div>
-        </div>
-
-        <div class="motor-vectors">
-          <div class="vec-item">
-            <span class="vec-lbl">ΔAim</span>
-            <span id="statAimDelta" class="vec-val">0.0° / 0.0°</span>
-          </div>
-          <div class="vec-item">
-            <span class="vec-lbl">Move (vx, vz)</span>
-            <span id="statMoveVec" class="vec-val">0.00, 0.00</span>
-          </div>
-          <div class="vec-item">
-            <span class="vec-lbl">Top Tool</span>
-            <span id="statTopTool" class="vec-val tool-mono">none</span>
-          </div>
-        </div>
-
-        <div class="action-pills" id="actionPills">
-          <span class="pill" data-act="jump">JUMP</span>
-          <span class="pill" data-act="sprint">SPRINT</span>
-          <span class="pill" data-act="sneak">SNEAK</span>
-          <span class="pill" data-act="attack">ATTACK</span>
-          <span class="pill" data-act="use">USE</span>
-          <span class="pill" data-act="dig">DIG</span>
-        </div>
-      </div>
-    </aside>
-  </main>
-
-  <script type="module" src="app.js"></script>
+  <script type="module" src="/src/main.js"></script>
 </body>
 </html>

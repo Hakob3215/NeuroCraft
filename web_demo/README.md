@@ -1,27 +1,32 @@
-# NeuroCraft — Static 3D Replay & Audit Viewer (`web_demo/`)
+# NeuroCraft — Minecraft 1.20.4 `.mcpr` Web Replay Player
 
-**Live Demo:** https://hakob3215.github.io/NeuroCraft/
+Static, browser-native 3D player for standard **Minecraft 1.20.4 ReplayMod (`.mcpr`)** recordings, bundled with Vite for GitHub Pages and powered strictly by off-the-shelf PrismarineJS libraries:
 
-Zero-backend Three.js replay viewer for inspecting NeuroCraft's System 2 (`Qwen2.5-Coder-1.5B`) thoughts and System 1 (`211.4M` Multi-Modal Action Transformer) 20Hz motor trajectories directly in the browser or on GitHub Pages.
+- **`jszip`**: Unpacks `.mcpr` archives (`metaData.json` + `recording.tmcpr`).
+- **`minecraft-protocol` (1.20.4)** + **`prismarine-chunk` (1.20.4)**: Decodes raw timestamped Minecraft PLAY clientbound packets (`map_chunk`, `block_change`, `multi_block_change`, `spawn_entity`, `rel_entity_move`, `entity_move_look`, `entity_look`, `entity_teleport`, `entity_head_rotation`, `entity_equipment`, `animation`, `entity_status`, `entity_destroy`).
+- **`prismarine-viewer`**: Authentic Three.js `WorldRenderer` (Web Worker chunk meshing + 1.20.x block atlas/states) and `Entities` (mobs & player models/textures).
+- **Optional Neural Inspector / X-Ray**: Collapsed by default; pairs any `.mcpr` with an optional `<name>.telemetry.json.gz` sidecar synced by timestamp/tick for System 2 thoughts/`toolCall` and System 1 `V(s)`, `tool_gate`, `aim Δ`, and 3D X-Ray overlays. Plain `.mcpr` files without a sidecar play cleanly.
 
-## Features
-- **Audit Playlist**: Curated `.json.gz` episodes grouped into **Top Wins**, **Near Misses**, **0% Failure Audits** (`creeper_kiting`, `ravine_bridge`, `skeleton_duel`), and **Open-World Survival**.
-- **Bot "Thoughts" Timeline**: Synchronized System 2 subgoal, reasoning, `slm_toolCall` JSON, and System 1 event stream (click any thought to jump to that tick).
-- **Camera Modes**: **Free-Cam** (OrbitControls), **Follow**, and first-person **Bot POV** with crosshair.
-- **X-Ray Overlay**: Toggle **Aim Vector**, **15×15×15 Semantic Voxel Grid** (exact 32-class blocks seen by System 1), and **Entity Radar** lock-on lines.
-- **Playback Controls**: Timeline scrubbing, `Space` play/pause, `←`/`→` single-tick stepping, and slow-mo (`0.1×` – `2×`).
+## Local Development
 
-## View Locally
 ```bash
-python -m http.server -d web_demo 8080
+cd web_demo
+npm install
+npm run prepare-assets
+npm run dev
 ```
-Then open `http://localhost:8080`.
 
-## Record Fresh Replays (`--record-replays`)
+## Production Build & Preview
+
 ```bash
-# Lockstep 7-Arena Gym (Top Wins, Near Misses, 0% Failure Audits)
-.\neural_lab\.venv\Scripts\python.exe neural_lab\train_lockstep_motor.py --arenas 14 --total-chunks 3072 --bench-only --record-replays web_demo\replays
+cd web_demo
+npm run build
+npm run preview
+```
 
-# Lockstep Open-World Survival (with live System 2 thoughts & toolCalls)
-.\neural_lab\.venv\Scripts\python.exe neural_lab\train_lockstep_survival.py --bots 4 --total-chunks 256 --slm-interval 16 --live-slm --bench-only --record-replays web_demo\replays
+## Regenerating Bundled 1.20.4 `.mcpr` Fixtures
+
+```bash
+cd web_demo
+npm run gen-fixtures
 ```
