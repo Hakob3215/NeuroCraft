@@ -32,6 +32,7 @@ function formatCompassAngle(deg) {
 class TurntableShowcaseApp {
   constructor() {
     this.canvas = document.getElementById('stage-canvas');
+    this.stageEl = this.canvas.closest('.stage');
     this.ctx = this.canvas.getContext('2d');
     this.orbitVideo = document.getElementById('orbit-video');
     this.povVideo = document.getElementById('pov-video');
@@ -51,6 +52,7 @@ class TurntableShowcaseApp {
     this.orbitRightBtn = document.getElementById('orbit-right-btn');
     this.angleReadout = document.getElementById('angle-readout');
     this.povToggleBtn = document.getElementById('pov-toggle-btn');
+    this.scaleToggleBtn = document.getElementById('scale-toggle-btn');
 
     this.inspectorToggle = document.getElementById('inspector-toggle');
     this.inspectorDrawer = document.getElementById('inspector-drawer');
@@ -78,6 +80,7 @@ class TurntableShowcaseApp {
 
     this.angleIndex = 0;
     this.povMode = false;
+    this.fitMode = false;
     this.playing = false;
     this.speed = 1.0;
     this.isScrubbing = false;
@@ -85,11 +88,40 @@ class TurntableShowcaseApp {
     this.telemetryFrames = [];
     this._loadSeq = 0;
 
+    this._applyCanvasScale();
     this._syncAngleReadout();
     this._syncPlayButton();
     this._bindEvents();
     this._renderLoop();
     this._loadManifest();
+  }
+
+  _applyCanvasScale() {
+    if (this.stageEl) {
+      this.stageEl.classList.toggle('fit-mode', this.fitMode);
+    }
+    if (this.scaleToggleBtn) {
+      this.scaleToggleBtn.classList.toggle('active', !this.fitMode);
+      this.scaleToggleBtn.textContent = this.fitMode ? 'Fit' : '1:1 HD';
+    }
+    if (this.fitMode) {
+      this.canvas.style.width = '';
+      this.canvas.style.height = '';
+      return;
+    }
+    const dpr = Math.max(1, window.devicePixelRatio || 1);
+    const maxCssW = Math.max(320, window.innerWidth - 36);
+    const maxCssH = Math.max(180, window.innerHeight - 152);
+    const nativeW = this.tileW / dpr;
+    const nativeH = this.tileH / dpr;
+    const scale = Math.min(1, maxCssW / nativeW, maxCssH / nativeH);
+    this.canvas.style.width = `${Math.round(nativeW * scale)}px`;
+    this.canvas.style.height = `${Math.round(nativeH * scale)}px`;
+  }
+
+  toggleScaleMode() {
+    this.fitMode = !this.fitMode;
+    this._applyCanvasScale();
   }
 
   _activeVideo() {
@@ -207,8 +239,12 @@ class TurntableShowcaseApp {
     this.orbitLeftBtn.addEventListener('click', () => this._stepAngle(-1));
     this.orbitRightBtn.addEventListener('click', () => this._stepAngle(1));
 
-    // Agent POV toggle
+    // Agent POV & 1:1 Scale toggles
     this.povToggleBtn.addEventListener('click', () => this.togglePov());
+    if (this.scaleToggleBtn) {
+      this.scaleToggleBtn.addEventListener('click', () => this.toggleScaleMode());
+    }
+    window.addEventListener('resize', () => this._applyCanvasScale());
 
     // Neural Inspector toggle (collapsed by default)
     this.inspectorToggle.addEventListener('click', () => {
@@ -272,6 +308,8 @@ class TurntableShowcaseApp {
         this._stepAngle(1);
       } else if (e.code === 'KeyV') {
         this.togglePov();
+      } else if (e.code === 'KeyF') {
+        this.toggleScaleMode();
       }
     });
   }
@@ -355,6 +393,7 @@ class TurntableShowcaseApp {
 
       this.canvas.width = this.tileW;
       this.canvas.height = this.tileH;
+      this._applyCanvasScale();
       this.angleIndex = 0;
       this._syncAngleReadout();
 
