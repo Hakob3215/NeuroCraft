@@ -5902,7 +5902,7 @@ test('91. Headless Fabric 1.20.4 Lockstep mod v3 parity and anti-explosion pass 
   assert.ok(encoderSrc.includes('new float[20]') && encoderSrc.includes('new int[VOXEL_LEN]') && encoderSrc.includes('new float[16][12]'), 'StateEncoder must match exact v3 tensor shapes');
 
   const arenaSrc = fs.readFileSync(path.join(modDir, 'ArenaManager.java'), 'utf8');
-  assert.ok(arenaSrc.includes('s.episodeKills > 0 && s.episodeDamageDealt >= 10.0'), 'Combat arenas must require genuine bot kills + damage (no creeper self-explosion false pass)');
+  assert.ok(arenaSrc.includes('s.episodeKills > 0 && s.episodeDamageDealt >= minDmg'), 'Combat arenas must require genuine bot kills + damage (no creeper self-explosion false pass)');
 
   const mixinSrc = fs.readFileSync(path.join(modDir, 'mixin', 'MinecraftServerMixin.java'), 'utf8');
   assert.ok(mixinSrc.includes('waitUntilNextTick()V') && mixinSrc.includes('onLockstepBarrier'), 'MinecraftServerMixin must redirect waitUntilNextTick into LockstepBridge');

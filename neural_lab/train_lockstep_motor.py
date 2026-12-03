@@ -96,7 +96,7 @@ class FabricLockstepEnv:
         try:
             ps_cmd = (
                 "Get-CimInstance Win32_Process -Filter \"Name = 'java.exe'\" | "
-                f"Where-Object {{ $_.CommandLine -like '*neurocraft.lockstep.port={self.port}*' }} | "
+                f"Where-Object {{ $_.CommandLine -like '*neurocraft.port={self.port}*' -or $_.CommandLine -like '*neurocraft.lockstep*' }} | "
                 "ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }"
             )
             subprocess.run(["powershell", "-NoProfile", "-Command", ps_cmd], capture_output=True, timeout=8)
@@ -117,7 +117,7 @@ class FabricLockstepEnv:
             f"-Xms1G",
             f"-Xmx{self.heap_gb}G",
             "-Dneurocraft.lockstep=true",
-            f"-Dneurocraft.lockstep.port={self.port}",
+            f"-Dneurocraft.port={self.port}",
             "-jar",
             "fabric-server-launch.jar",
             "nogui",

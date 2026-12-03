@@ -20,55 +20,56 @@ All development, training, and benchmarking in NeuroCraft are governed by Richar
 
 ---
 
-## 2. The Unified Hierarchical VLA Architecture: Rich Presence, SLM Intents & 211.4M Motor Head
+## 2. The Unified v3 Three-Brain Architecture: Grounded Brain 3, Brain 2 Executive & ~9.72M Brain 1 Motor Policy
 
-NeuroCraft connects a **cognitive LLM planner (System 2)** and a **211.4M multi-modal motor transformer (System 1)** through shared rich sensory presence and strict combinatorial MCP tools:
+NeuroCraft v3 strictly separates cognitive, tactical, and sensorimotor timescales behind a **frozen, stationary goal interface** inside an RTX 5060 `<= 6.0 GB` VRAM envelope (~2.0 GB actual active footprint):
 
 ```
-Prompt / Macro Goal + Rich Grounded World State (46-slot Inv, Affordances, 360° Radar, Horizon Stack)
+Macro Goal + Non-Blind World State + Structured Spatial Memory + Recipe Book (MC 1.20.4)
         │
         ▼
 ┌────────────────────────────────────────────────────────────────────────────────────────┐
-│  SYSTEM 2: Cognitive SLM (Qwen2.5-Coder-1.5B + QLoRA + HierarchicalGoalPlanner)        │
-│   • Decomposes long-term goals & sub-goals; monitors failure / replan triggers          │
-│   • Produces discrete JSON Intention + per-bot 1,536-dim Latent Intention Vector (h)   │
+│  BRAIN 3: Strategic Planner (Event-Driven, ~0.05–0.2 Hz)                               │
+│   • Qwen/Qwen2.5-3B-Instruct 4-bit NF4 (auto fallback: Qwen2.5-Coder-1.5B BF16)        │
+│   • Frozen in Stage 1; Stage-2 offline GRPO/DPO QLoRA gated (--min-trajectories 500)   │
+│   • Emits structured SubGoalSpec + optional MCP toolCall (no raw latent_h vectors!)    │
 └────────────────────────────────────────┬───────────────────────────────────────────────┘
-                                         │ h ∈ ℝ¹⁵³⁶ + Live 3D Sensory Context
+                                         │ SubGoalSpec + Combinatorial GUI Checks
                                          ▼
 ┌────────────────────────────────────────────────────────────────────────────────────────┐
-│  85-TOKEN MULTI-MODAL CONTEXT MEMORY [B, 85, 1024]                                     │
-│   • 4 SLM Latent Intention Tokens (projected from per-bot h ∈ ℝ¹⁵³⁶)                  │
-│   • 1 Bodily Proprioception Token (24-dim HP, food, velocity, aim, target, gear flags) │
-│   • 16 Entity Radar Tokens (360° top-16 mobs, players, items, crystals: [16, 12])      │
-│   • 64 Spatial 3D Voxel Patch Tokens (15×15×15 32-class semantic blocks -> 4×4×4 grid) │
+│  BRAIN 2: Tactical Executive (`src/system2/tacticalExecutive.ts`, ~1–2 Hz)             │
+│   • Compiles SubGoalSpec -> Frozen GoalSpec + `matches_target_block` channel           │
+│   • Executes atomic GUI MCP tools (`craft_item`, `smelt_item`, `equip`, `manage_chest`,│
+│     read-only `lookup_recipe`) strictly with `allowAutoPrereqs = false`                │
+│   • Queries Brain 1 SayCan feasibility V(s, g) / P(success); tracks stalls & hazards   │
 └────────────────────────────────────────┬───────────────────────────────────────────────┘
+                                         │ Frozen Goal Conditioning [28] (Stationary)
                                          ▼
 ┌────────────────────────────────────────────────────────────────────────────────────────┐
-│  SYSTEM 1: 211.4M Multi-Modal Action Transformer (`action_head.py`) + 1.1M Reflex      │
-│   • Uses BOTH the SLM intent h AND live 3D data to predict 8-tick (400ms @ 20Hz) chunks│
-│   • Continuous Physics: (Δyaw, Δpitch, vx, vz) + [jump, sprint, sneak, attack,         │
-│     use_item, swap_slot, dig_block, drop_item]                                         │
-│   • Discrete Tool Dispatch (`tool_dispatch_head` across 24 tools + `tool_gate_head`)   │
-│   • Lifecycle Feedback (`subgoal_completed`, `should_replan`, Critic V(s))              │
+│  BRAIN 1: Unified Recurrent 20Hz Motor Policy (`neural_lab/motor_policy.py`, ~9.72M)   │
+│   • Replaces legacy 211.4M ActionHead + 1.1M VoxelReflexPolicy + ReflexEngine overrides│
+│   • 15×15×15 full MC 1.20.4 Registry (1,088 vocab -> 16-d emb + 6 affordance channels) │
+│   • Top-16 360° Entity Radar [16, 12] + 20-dim Egocentric Proprioception               │
+│   • 2-layer Cross-Attention + 2-layer GRU (hidden=512) -> 1-Tick (50ms) Closed-Loop    │
+│   • Mu-law yaw (21 bins) / pitch (15 bins) + factorized actions + Critic V & Feas head │
 └───────────────────┬───────────────────────────────────────────┬────────────────────────┘
-                    │ Combinatorial GUI / Recipe Math           │ Continuous 20Hz Control
+                    │ Combinatorial GUI / Recipe Math           │ Pure 20Hz Control
                     ▼                                           ▼
         ┌──────────────────────────┐                ┌──────────────────────────┐
-        │     MCP TOOL LAYER       │                │   SUB-TICK REFLEX CORE   │
-        │  - 3x3 Crafting Matching │                │  - 20Hz Camera & Motion  │
-        │  - Furnace Smelt Cycles  │                │  - 1.1M VoxelReflexPolicy│
-        │  - Chest & Slot Swaps    │                │  - Shield / Creeper Kite │
+        │     MCP TOOL LAYER       │                │   HEADLESS / LIVE SIM    │
+        │  - Recipe Book Lookup    │                │  - 1-Tick BPTT PPO + BC  │
+        │  - 3x3 Crafting & Smelt  │                │  - Lockstep Gym/Survival │
+        │  - Chest & Slot Swaps    │                │  - Mineflayer 1.20.4     │
         └──────────────────────────┘                └──────────────────────────┘
 ```
 
-### 1. Rich Informative Presence for Both Brains
-- **System 2 Presence (`llmClient.ts` & `goalPlanner.ts`)**: `computeGroundedAffordances(state)` surfaces objective, non-prescriptive situational awareness: gear & minimum tool durability %, nearby workstations, items immediately craftable from current inventory, smeltable ores + fuel availability, 360° resource clusters, nearby entities, and the active `HierarchicalGoalPlanner` horizon stack (`Macro Goal`, `Sub-Goal [idx/total]`, failure alerts).
-- **System 1 Multi-Modal Presence (`vlaClient.ts` & `action_head.py`)**: `MinecraftActionHead` (~211.4M parameters, 12 Transformer Decoder layers, 16 heads, `d_model=1024`) cross-attends over **85 rich tokens** combining 4 SLM intent tokens (`h`), 24-dim proprioception, 16 entity radar vectors, and 64 3D spatial patches built from **32-class semantic block IDs** (`0..31` — air, stone, cobble, water, lava, ores, logs, crafting tables, furnaces, gold/emerald goal blocks, levers/doors, etc.), never blind binary cubes.
-- **No Procedural Crutches (`allowAutoPrereqs = false`)**: The execution layer must never silently auto-craft sub-ingredients (planks, sticks, crafting tables) or inject synthetic heuristic nudges solving gameplay for the model. Missing prerequisite items must fail cleanly with grounded inventory feedback.
+### 1. Non-Blind Grounded Presence & Frozen Interface
+- **Brain 3 Grounded Presence (`llmClient.ts`, `metaAgent.ts`, `memoryStore.ts`, `recipeBook.ts`, `botController.ts`)**: Excludes only bulk terrain (`stone`, `dirt`, `sand`, `deepslate`, `netherrack`, leaves) while always surfacing the active target block so pumpkins, spawners, chests, portals, ores, and entities are never hidden. `EpisodicMemoryStore` persists structured spatial POIs (`chests`, `workstations`, `oreVeins`, `homeOrPortals`, `deathLocations`, `recentFailedSubGoals`), and `lookup_recipe` grounds exact MC 1.20.4 crafting/smelting formulas (`mc_recipes_1_20_4.json`).
+- **Parity Across Lockstep & Live Server (`StateEncoder.java` <-> `vlaClient.ts`)**: Both encoders emit identical base64 `uint16[3375]` canonical block IDs (`mc_1_20_4_vocab.json`, 1,058 MC 1.20.4 blocks), `proprio20`, 16-slot `entities`, and stationary frozen `goal_spec` (`skill_type`, `target_rel_pos`, `target_id`, `target_block_id`). On GPU, 5 static physical affordance channels + dynamic `matches_target_block` (`voxel_ids == target_block_id`) give Brain 1 zero-shot awareness of any target block.
+- **No Procedural Crutches (`allowAutoPrereqs = false`)**: The execution layer must never silently auto-craft sub-ingredients (planks, sticks, crafting tables) or inject runtime heuristic steering overrides solving gameplay for Brain 1. `ReflexEngine` is strictly read-only hazard telemetry.
 
-### 2. Dual Outputs: Tick-Future Physical Control + Tool Dispatch + Replanning
-- **Tick-Future Actions & Tool Dispatch**: Guided by both $h$ and live 3D voxels/entities, the 211.4M Motor Head outputs continuous camera/movement trajectories alongside discrete action activations (`dig_block`, `drop_item`, `attack`, `use_item`, `swap_slot`), discrete MCP tool dispatch logits (`24 CANONICAL_MOTOR_TOOLS` for crafting, smelting, equipping, chest transfers, etc.), and `should_replan` / `subgoal_completed` signals.
-- **Full Reflex Output Consumption**: In `reflexEngine.ts`, all outputs from `VoxelReflexPolicy` (continuous aim deltas, directional strafing/backpedaling, sprint-jumping, shields, and reactive attacks) remain active at sub-tick speed.
+### 2. Closed-Loop 1-Tick Control, Offline BC & Curriculum RL
+- **Single Motor Brain**: `RecurrentMotorPolicy` (~9.72M parameters) owns 100% of 20Hz physical control at 1-tick closed-loop resolution with GRU episodic working memory, mu-law categorical camera bins, SayCan feasibility estimation, and truncated BPTT PPO (`seq_len=16`, `pretrain_motor_bc.py` offline cold-start BC, and per-arena `0->3` curriculum).
 
 ---
 
@@ -136,9 +137,9 @@ Any script running continuous loops must handle interruption cleanly and without
 
 ## 6. Hardware & Memory Envelope (RTX 5060 Laptop GPU, 8GB)
 
-- **VRAM Ceiling**: Never allocate more than 6.0 GB of VRAM. Maintain at least **2.0 GB of free headroom** during both inference and QLoRA/ACT/PPO updates (`SLM ~3.05 GB` + `211.4M Multi-Modal Action Head ~422.7 MB BF16` + `1.1M Reflex / ChunkScan ~20 MB` $\approx$ `3.5–3.8 GB` active inference footprint).
-- **Dynamic Offloading & Reversible LoRA Hot-Reload**: During QLoRA backpropagation, send `POST /pause_slm` to offload the SLM to CPU memory, run gradient updates, and hot-reload updated LoRA/ACT/PPO weights with `POST /reload_adapter` using reversible `merge_adapter()` / `unmerge_adapter()` (never stacking $\Delta W$ into $W_0$ across loops).
-- **Zero-Disk-Bloat Checkpoints**: Keep only `*_latest`, `*_best`, base `voxel_reflex_policy.pt`, and early diagnostic loop checkpoints (`loop <= 4`).
+- **VRAM Ceiling**: Strictly never allocate more than **6.0 GB (6,144 MiB)** of VRAM. Active inference keeps at least **4.0 GB of headroom** (`Qwen/Qwen2.5-3B-Instruct` 4-bit NF4 + `RecurrentMotorPolicy` ~9.72M FP32 = **~2.01–2.06 GB** total allocated/peak VRAM).
+- **Clean Training Offload & Hot-Reload**: During offline BPTT PPO or Stage-2 gated QLoRA backpropagation (`--min-trajectories 500`), send `POST /pause_brain3` (alias `/pause_slm`) to free Brain 3 & offload Brain 1 off CUDA, then reload updated `motor_policy` + Brain 3 cleanly with `POST /reload_models` (alias `/reload_adapter`).
+- **Zero-Disk-Bloat Checkpoints**: Keep only `motor_policy_latest.pt`, `motor_policy_best.pt`, `motor_policy_bc.pt`, and optional Stage-2 LoRA adapters.
 
 ---
 
