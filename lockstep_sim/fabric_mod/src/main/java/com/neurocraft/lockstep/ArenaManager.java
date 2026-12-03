@@ -155,9 +155,10 @@ public class ArenaManager {
             e.discard();
         }
 
-        // Reset 25x25 floor and air volume
+        // Reset 25x25 floor and wider air volume so parkour platforms at oz+13..14 never leak into other arenas
+        fill(ox - 16, oy - 1, oz - 16, ox + 16, oy - 1, oz + 16, Blocks.AIR);
         fill(ox - 12, oy - 1, oz - 12, ox + 12, oy - 1, oz + 12, Blocks.STONE);
-        fill(ox - 12, oy, oz - 12, ox + 12, oy + 12, oz + 12, Blocks.AIR);
+        fill(ox - 16, oy, oz - 16, ox + 16, oy + 12, oz + 16, Blocks.AIR);
 
         switch (arenaType) {
             case "agility_sky_parkour" -> setupParkourArena(s);

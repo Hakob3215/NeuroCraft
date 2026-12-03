@@ -142,7 +142,7 @@ def _hours_since_last_turntable() -> float:
 
 
 def _run_periodic_turntable_capture() -> bool:
-    """Periodically harvests real episodes and renders 16-angle 4x4 Orbit + POV MP4s via the 1.20.4 client."""
+    """Periodically harvests real episodes and renders 4-angle 2x2 HD Orbit + POV MP4s via the 1.20.4 client."""
     print("[train_all] Periodic 360 turntable capture starting...")
     try:
         exp_dir = TURNTABLE_STAGING_DIR / "exp"
@@ -167,7 +167,7 @@ def _run_periodic_turntable_capture() -> bool:
             [
                 str(PYTHON_BIN), str(RENDER_TURNTABLE_PY),
                 "--input-dirs", str(exp_dir), str(det_dir), str(surv_dir),
-                "--pass-count", "5", "--partial-count", "5", "--fail-count", "5", "--limit", "15",
+                "--pass-count", "4", "--partial-count", "3", "--fail-count", "2", "--limit", "9",
             ],
             cwd=str(ROOT_DIR), check=False,
         )

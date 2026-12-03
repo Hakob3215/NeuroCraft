@@ -1,8 +1,9 @@
 /**
  * NeuroCraft Real Minecraft 1.20.4 360° Turntable Showcase Player
  *
- * Plays hardware-decoded 4x4 16-angle 360° Orbit MP4 + 720p 1st-person POV MP4
- * captured directly from the Mojang 1.20.4 Fabric client, synced to live Neural Inspector telemetry.
+ * Plays hardware-decoded 2x2 4-angle native 720p HD Orbit MP4 (2560x1440) +
+ * 720p 1st-person POV MP4 captured directly from the Mojang 1.20.4 Fabric client,
+ * synced to live Neural Inspector telemetry.
  */
 
 function formatTime(sec) {
@@ -12,12 +13,29 @@ function formatTime(sec) {
   return `${m}:${String(rem).padStart(2, '0')}`;
 }
 
+function formatCompassAngle(deg) {
+  const norm = ((Math.round(deg) % 360) + 360) % 360;
+  const dirs = [
+    [45, 'NE'],
+    [135, 'SE'],
+    [225, 'SW'],
+    [315, 'NW'],
+    [0, 'N'],
+    [90, 'E'],
+    [180, 'S'],
+    [270, 'W']
+  ];
+  const match = dirs.find(([a]) => a === norm);
+  return match ? `${match[1]} ${norm}°` : `${norm}°`;
+}
+
 class TurntableShowcaseApp {
   constructor() {
     this.canvas = document.getElementById('stage-canvas');
     this.ctx = this.canvas.getContext('2d');
     this.orbitVideo = document.getElementById('orbit-video');
     this.povVideo = document.getElementById('pov-video');
+    this.stageStatus = document.getElementById('stage-status');
 
     this.episodeSelect = document.getElementById('episode-select');
     this.tierTabs = Array.from(document.querySelectorAll('.tier-tab'));
@@ -51,19 +69,24 @@ class TurntableShowcaseApp {
     this.activeTier = 'all';
     this.activeEpisode = null;
 
-    this.gridCols = 4;
-    this.gridAngles = 16;
-    this.tileW = 640;
-    this.tileH = 360;
+    this.gridCols = 2;
+    this.gridRows = 2;
+    this.gridAngles = 4;
+    this.tileW = 1280;
+    this.tileH = 720;
+    this.angleOffsetDeg = 45;
 
-    this.angleIndex = 2; // Start at an attractive isometric diagonal (45°)
+    this.angleIndex = 0;
     this.povMode = false;
-    this.playing = true;
+    this.playing = false;
     this.speed = 1.0;
     this.isScrubbing = false;
     this.inspectorOpen = false;
     this.telemetryFrames = [];
+    this._loadSeq = 0;
 
+    this._syncAngleReadout();
+    this._syncPlayButton();
     this._bindEvents();
     this._renderLoop();
     this._loadManifest();
@@ -71,6 +94,46 @@ class TurntableShowcaseApp {
 
   _activeVideo() {
     return this.povMode ? this.povVideo : this.orbitVideo;
+  }
+
+  _currentAngleLabel() {
+    if (this.povMode) return 'POV';
+    const deg = this.angleOffsetDeg + (this.angleIndex * 360) / this.gridAngles;
+    return formatCompassAngle(deg);
+  }
+
+  _syncAngleReadout() {
+    this.angleReadout.textContent = this._currentAngleLabel();
+  }
+
+  _syncPlayButton() {
+    this.playPauseBtn.textContent = this.playing ? '❚❚ Pause' : '▶ Play';
+  }
+
+  _setStatus(text, isError = false) {
+    if (!this.stageStatus) return;
+    if (!text) {
+      this.stageStatus.classList.add('hidden');
+      this.stageStatus.classList.remove('error');
+      return;
+    }
+    this.stageStatus.textContent = text;
+    this.stageStatus.classList.remove('hidden');
+    this.stageStatus.classList.toggle('error', isError);
+  }
+
+  _seekWhenReady(video, targetTime, loadSeq) {
+    const applySeek = () => {
+      if (loadSeq !== this._loadSeq) return;
+      const dur = video.duration;
+      const maxT = Number.isFinite(dur) && dur > 0.05 ? dur - 0.02 : targetTime;
+      video.currentTime = Math.max(0, Math.min(targetTime, maxT));
+    };
+    if (video.readyState >= 1) {
+      applySeek();
+    } else {
+      video.addEventListener('loadedmetadata', applySeek, { once: true });
+    }
   }
 
   _bindEvents() {
@@ -100,17 +163,45 @@ class TurntableShowcaseApp {
       this.povVideo.playbackRate = this.speed;
     });
 
-    // Scrubber
-    this.scrubber.addEventListener('pointerdown', () => { this.isScrubbing = true; });
+    // Keep UI play state synced with real HTML5 video state
+    for (const vid of [this.orbitVideo, this.povVideo]) {
+      vid.addEventListener('play', () => {
+        if (vid === this._activeVideo()) {
+          this.playing = true;
+          this._syncPlayButton();
+        }
+      });
+      vid.addEventListener('pause', () => {
+        if (vid === this._activeVideo() && !this.isScrubbing) {
+          this.playing = false;
+          this._syncPlayButton();
+        }
+      });
+      vid.addEventListener('error', () => {
+        if (vid === this._activeVideo()) {
+          this._setStatus('Unable to load video clip.', true);
+        }
+      });
+    }
+
+    // Scrubber with guaranteed release cleanup
+    const endScrub = () => {
+      this.isScrubbing = false;
+    };
+    this.scrubber.addEventListener('pointerdown', () => {
+      this.isScrubbing = true;
+    });
     this.scrubber.addEventListener('input', () => {
       const t = parseFloat(this.scrubber.value) || 0;
-      this.orbitVideo.currentTime = t;
-      this.povVideo.currentTime = t;
+      const seq = this._loadSeq;
+      this._seekWhenReady(this.orbitVideo, t, seq);
+      this._seekWhenReady(this.povVideo, t, seq);
       this._updateTelemetryHud(t);
     });
-    this.scrubber.addEventListener('change', () => {
-      this.isScrubbing = false;
-    });
+    this.scrubber.addEventListener('change', endScrub);
+    this.scrubber.addEventListener('pointerup', endScrub);
+    this.scrubber.addEventListener('pointercancel', endScrub);
+    window.addEventListener('pointerup', endScrub);
 
     // Orbit buttons
     this.orbitLeftBtn.addEventListener('click', () => this._stepAngle(-1));
@@ -134,7 +225,6 @@ class TurntableShowcaseApp {
     let dragging = false;
     let dragStartX = 0;
     let dragAccum = 0;
-    const pxPerStep = 28;
 
     this.canvas.addEventListener('pointerdown', (e) => {
       if (this.povMode) return;
@@ -148,6 +238,7 @@ class TurntableShowcaseApp {
 
     this.canvas.addEventListener('pointermove', (e) => {
       if (!dragging || this.povMode) return;
+      const pxPerStep = this.gridAngles <= 8 ? 64 : 28;
       const dx = e.clientX - dragStartX;
       dragStartX = e.clientX;
       dragAccum += dx;
@@ -190,51 +281,62 @@ class TurntableShowcaseApp {
       this.togglePov(false);
     }
     this.angleIndex = ((this.angleIndex + delta) % this.gridAngles + this.gridAngles) % this.gridAngles;
-    const deg = Math.round((this.angleIndex * 360) / this.gridAngles);
-    this.angleReadout.textContent = `${deg}°`;
+    this._syncAngleReadout();
+    this._updateTelemetryHud(this._activeVideo().currentTime || 0);
   }
 
   async togglePov(forcePov = null) {
     const nextPov = forcePov === null ? !this.povMode : Boolean(forcePov);
     if (nextPov === this.povMode) return;
 
+    const seq = this._loadSeq;
     const fromVid = this._activeVideo();
     const toVid = nextPov ? this.povVideo : this.orbitVideo;
     const syncTime = fromVid.currentTime || 0;
+    const shouldPlay = this.playing;
 
     fromVid.pause();
     this.povMode = nextPov;
     this.povToggleBtn.classList.toggle('active', this.povMode);
     this.canvas.classList.toggle('pov-mode', this.povMode);
-    this.angleReadout.textContent = this.povMode ? 'POV' : `${Math.round((this.angleIndex * 360) / this.gridAngles)}°`;
+    this._syncAngleReadout();
 
-    toVid.currentTime = syncTime;
+    this._seekWhenReady(toVid, syncTime, seq);
     toVid.playbackRate = this.speed;
-    if (this.playing) {
+    if (shouldPlay) {
       try {
         await toVid.play();
+        if (seq === this._loadSeq) {
+          this.playing = true;
+          this._syncPlayButton();
+        }
       } catch {
-        // Ignore autoplay promise rejection
+        if (seq === this._loadSeq) {
+          this.playing = false;
+          this._syncPlayButton();
+        }
       }
     }
   }
 
   async togglePlay() {
     const vid = this._activeVideo();
-    if (this.playing) {
+    if (this.playing && !vid.paused) {
       this.playing = false;
       this.orbitVideo.pause();
       this.povVideo.pause();
-    } else {
-      this.playing = true;
-      vid.playbackRate = this.speed;
-      try {
-        await vid.play();
-      } catch {
-        // Ignore autoplay promise rejection
-      }
+      this._syncPlayButton();
+      return;
     }
-    this.playPauseBtn.textContent = this.playing ? '❚❚ Pause' : '▶ Play';
+
+    vid.playbackRate = this.speed;
+    try {
+      await vid.play();
+      this.playing = true;
+    } catch {
+      this.playing = false;
+    }
+    this._syncPlayButton();
   }
 
   async _loadManifest() {
@@ -242,17 +344,27 @@ class TurntableShowcaseApp {
       const res = await fetch('./videos/manifest.json');
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
       this.manifest = await res.json();
-      this.gridCols = this.manifest.grid?.cols || 4;
-      this.gridAngles = this.manifest.grid?.angles || 16;
-      this.tileW = this.manifest.grid?.tileW || 640;
-      this.tileH = this.manifest.grid?.tileH || 360;
-      this.allEpisodes = Array.isArray(this.manifest.episodes) ? this.manifest.episodes : [];
+      this.gridCols = this.manifest.grid?.cols || 2;
+      this.gridRows = this.manifest.grid?.rows || 2;
+      this.gridAngles = this.manifest.grid?.angles || 4;
+      this.tileW = this.manifest.grid?.tileW || 1280;
+      this.tileH = this.manifest.grid?.tileH || 720;
+      this.angleOffsetDeg = typeof this.manifest.grid?.angleOffsetDeg === 'number'
+        ? this.manifest.grid.angleOffsetDeg
+        : 45;
 
+      this.canvas.width = this.tileW;
+      this.canvas.height = this.tileH;
+      this.angleIndex = 0;
+      this._syncAngleReadout();
+
+      this.allEpisodes = Array.isArray(this.manifest.episodes) ? this.manifest.episodes : [];
       this._updateTierCounts();
       this._populateEpisodeSelect(true);
     } catch (err) {
       console.error('[TurntableShowcase] Failed to load videos/manifest.json:', err);
       this.badgeSummary.textContent = 'No rendered showcase videos found.';
+      this._setStatus('No showcase videos found in videos/manifest.json.', true);
     }
   }
 
@@ -290,13 +402,18 @@ class TurntableShowcaseApp {
   }
 
   async _selectEpisode(ep) {
+    const seq = ++this._loadSeq;
     this.activeEpisode = ep;
     this.telemetryFrames = [];
+    this.isScrubbing = false;
 
     const tierLabel = ep.tier === 'pass' ? 'PASS' : ep.tier === 'partial' ? 'IN-BETWEEN' : 'FAIL';
     this.badgeTier.textContent = tierLabel;
     this.badgeTier.className = `badge-tier ${ep.tier}`;
     this.badgeSummary.textContent = `${ep.title} · ${ep.cameraMode === 'follow' ? 'Follow 360°' : 'Arena Isometric 360°'} · ${ep.summary || ''}`;
+
+    this.ctx.clearRect(0, 0, this.canvas.width, this.canvas.height);
+    this._setStatus(`Loading ${ep.title}...`);
 
     this.orbitVideo.pause();
     this.povVideo.pause();
@@ -308,13 +425,16 @@ class TurntableShowcaseApp {
     this.scrubber.max = String(Math.max(0.5, ep.durationSec || 5));
     this.scrubber.value = '0';
     this.timeDisplay.textContent = `0:00 / ${formatTime(ep.durationSec || 0)}`;
+    this._updateTelemetryHud(0);
 
-    // Load optional telemetry JSON cleanly
+    // Load optional telemetry JSON cleanly with sequence guard
     if (ep.telemetry) {
       try {
         const res = await fetch(`./videos/${ep.telemetry}`);
+        if (seq !== this._loadSeq) return;
         if (res.ok) {
           const data = await res.json();
+          if (seq !== this._loadSeq) return;
           this.telemetryFrames = Array.isArray(data.frames) ? data.frames : [];
         }
       } catch {
@@ -322,16 +442,23 @@ class TurntableShowcaseApp {
       }
     }
 
+    if (seq !== this._loadSeq) return;
     const active = this._activeVideo();
     active.playbackRate = this.speed;
-    this.playing = true;
-    this.playPauseBtn.textContent = '❚❚ Pause';
     try {
       await active.play();
+      if (seq === this._loadSeq) {
+        this.playing = true;
+      }
     } catch {
-      // Autoplay might wait for gesture in strict browsers; first frame still renders cleanly
+      if (seq === this._loadSeq) {
+        this.playing = false;
+      }
     }
-    this._updateTelemetryHud(0);
+    if (seq === this._loadSeq) {
+      this._syncPlayButton();
+      this._updateTelemetryHud(active.currentTime || 0);
+    }
   }
 
   _findTelemetryFrame(timeSec) {
@@ -353,9 +480,9 @@ class TurntableShowcaseApp {
   }
 
   _updateTelemetryHud(timeSec) {
-    const deg = this.povMode ? 'POV' : `${Math.round((this.angleIndex * 360) / this.gridAngles)}°`;
+    const camLabel = this._currentAngleLabel();
     const tick = Math.floor(timeSec * 20);
-    this.inspMeta.textContent = `Tick ${tick} • Camera ${deg}`;
+    this.inspMeta.textContent = `Tick ${tick} • Camera ${camLabel}`;
 
     if (!this.inspectorOpen) return;
     const fr = this._findTelemetryFrame(timeSec);
@@ -385,17 +512,15 @@ class TurntableShowcaseApp {
     const vid = this._activeVideo();
 
     if (vid.readyState >= 2) {
+      this._setStatus('');
+      if (this.canvas.width !== this.tileW || this.canvas.height !== this.tileH) {
+        this.canvas.width = this.tileW;
+        this.canvas.height = this.tileH;
+      }
+
       if (this.povMode) {
-        if (this.canvas.width !== 1280 || this.canvas.height !== 720) {
-          this.canvas.width = 1280;
-          this.canvas.height = 720;
-        }
         this.ctx.drawImage(vid, 0, 0, this.canvas.width, this.canvas.height);
       } else {
-        if (this.canvas.width !== 1280 || this.canvas.height !== 720) {
-          this.canvas.width = 1280;
-          this.canvas.height = 720;
-        }
         const col = this.angleIndex % this.gridCols;
         const row = Math.floor(this.angleIndex / this.gridCols);
         const sx = col * this.tileW;

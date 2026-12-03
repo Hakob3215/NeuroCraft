@@ -14,43 +14,50 @@
     <video id="orbit-video" playsinline muted preload="auto" loop></video>
     <video id="pov-video" playsinline muted preload="auto" loop></video>
 
+    <!-- Centered loading / error status pill -->
+    <div id="stage-status" class="stage-status" role="status" aria-live="polite">
+      Loading HD 1.20.4 capture...
+    </div>
+
     <!-- Subtle drag hint on first visit -->
     <div id="drag-hint" class="drag-hint" aria-hidden="true">
-      Drag left/right to orbit 360° around the live game
+      Drag left/right or press ← / → to switch camera angle
     </div>
   </main>
 
-  <!-- Top Showcase Header -->
-  <header class="topbar">
-    <div class="brand">
-      <span class="brand-dot" aria-hidden="true"></span>
-      <span class="brand-title">NeuroCraft</span>
-      <span class="brand-sub">Real Minecraft 1.20.4 · 360° Capture</span>
+  <!-- Non-overlapping Top Showcase HUD -->
+  <div class="hud-top">
+    <header class="topbar">
+      <div class="brand">
+        <span class="brand-dot" aria-hidden="true"></span>
+        <span class="brand-title">NeuroCraft</span>
+        <span class="brand-sub">Real Minecraft 1.20.4 · 4-Angle 720p HD</span>
+      </div>
+
+      <div class="tier-tabs" role="tablist" aria-label="Filter episodes by outcome tier">
+        <button class="tier-tab active" data-tier="all" type="button">All</button>
+        <button class="tier-tab pass" data-tier="pass" type="button">Passing</button>
+        <button class="tier-tab partial" data-tier="partial" type="button">In-Between</button>
+        <button class="tier-tab fail" data-tier="fail" type="button">Fails</button>
+      </div>
+
+      <div class="topbar-right">
+        <label class="sr-only" for="episode-select">Select Episode</label>
+        <select id="episode-select" class="glass-select" title="Choose recorded Minecraft 1.20.4 run">
+          <option value="">Loading showcase...</option>
+        </select>
+
+        <button id="inspector-toggle" class="glass-btn inspector-btn" type="button" aria-expanded="false" aria-controls="inspector-drawer">
+          Neural Inspector
+        </button>
+      </div>
+    </header>
+
+    <!-- Episode Context Pill (flows below topbar cleanly even when wrapped) -->
+    <div id="episode-badge" class="episode-badge">
+      <span id="badge-tier" class="badge-tier">PASS</span>
+      <span id="badge-summary">Loading real 1.20.4 capture...</span>
     </div>
-
-    <div class="tier-tabs" role="tablist" aria-label="Filter episodes by outcome tier">
-      <button class="tier-tab active" data-tier="all" type="button">All</button>
-      <button class="tier-tab pass" data-tier="pass" type="button">Passing</button>
-      <button class="tier-tab partial" data-tier="partial" type="button">In-Between</button>
-      <button class="tier-tab fail" data-tier="fail" type="button">Fails</button>
-    </div>
-
-    <div class="topbar-right">
-      <label class="sr-only" for="episode-select">Select Episode</label>
-      <select id="episode-select" class="glass-select" title="Choose recorded Minecraft 1.20.4 run">
-        <option value="">Loading showcase...</option>
-      </select>
-
-      <button id="inspector-toggle" class="glass-btn inspector-btn" type="button" aria-expanded="false" aria-controls="inspector-drawer">
-        Neural Inspector
-      </button>
-    </div>
-  </header>
-
-  <!-- Episode Context Pill -->
-  <div id="episode-badge" class="episode-badge">
-    <span id="badge-tier" class="badge-tier">PASS</span>
-    <span id="badge-summary">Loading real 1.20.4 capture...</span>
   </div>
 
   <!-- Collapsed-by-Default Neural Inspector Drawer -->
@@ -95,7 +102,7 @@
       </div>
     </section>
 
-    <div id="insp-meta" class="insp-footer">Tick 0 • Orbit 0°</div>
+    <div id="insp-meta" class="insp-footer">Tick 0 • Camera NE 45°</div>
   </aside>
 
   <!-- Bottom Playback & 360° Turntable Bar -->
@@ -119,9 +126,9 @@
 
     <div class="dock-right">
       <div class="orbit-controls" role="group" aria-label="360 degree orbit controls">
-        <button id="orbit-left-btn" class="cam-pill" type="button" title="Rotate camera counter-clockwise (Left Arrow)">⟲</button>
-        <span id="angle-readout" class="angle-readout" title="Current 360° camera angle">0°</span>
-        <button id="orbit-right-btn" class="cam-pill" type="button" title="Rotate camera clockwise (Right Arrow)">⟳</button>
+        <button id="orbit-left-btn" class="cam-pill" type="button" title="Previous angle (Left Arrow)">⟲</button>
+        <span id="angle-readout" class="angle-readout" title="Current 360° camera angle">NE 45°</span>
+        <button id="orbit-right-btn" class="cam-pill" type="button" title="Next angle (Right Arrow)">⟳</button>
       </div>
       <button id="pov-toggle-btn" class="cam-pill pov-btn" type="button" title="Toggle 1st-Person Agent POV (V)">Agent POV</button>
     </div>

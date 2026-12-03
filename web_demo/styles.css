@@ -72,6 +72,34 @@ html, body {
   pointer-events: none;
 }
 
+.stage-status {
+  position: fixed;
+  top: 50%;
+  left: 50%;
+  transform: translate(-50%, -50%);
+  padding: 10px 18px;
+  font-size: 13px;
+  font-weight: 500;
+  color: #f1f5f9;
+  background: rgba(15, 23, 42, 0.82);
+  backdrop-filter: blur(12px);
+  -webkit-backdrop-filter: blur(12px);
+  border: 1px solid var(--glass-border);
+  border-radius: 999px;
+  pointer-events: none;
+  z-index: 14;
+  transition: opacity 0.2s ease;
+}
+
+.stage-status.hidden {
+  opacity: 0;
+}
+
+.stage-status.error {
+  border-color: rgba(248, 113, 113, 0.5);
+  color: #fecaca;
+}
+
 .drag-hint {
   position: fixed;
   bottom: 84px;
@@ -94,12 +122,23 @@ html, body {
   opacity: 0;
 }
 
-/* Top Bar */
-.topbar {
+/* Top Non-Overlapping HUD Stack */
+.hud-top {
   position: fixed;
   top: 14px;
   left: 16px;
   right: 16px;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 8px;
+  pointer-events: none;
+  z-index: 20;
+}
+
+.topbar {
+  width: 100%;
+  pointer-events: auto;
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -111,7 +150,6 @@ html, body {
   border: 1px solid var(--glass-border);
   border-radius: var(--radius);
   box-shadow: 0 10px 30px rgba(0, 0, 0, 0.28);
-  z-index: 20;
   flex-wrap: wrap;
 }
 
@@ -232,20 +270,19 @@ html, body {
 
 /* Episode Context Pill */
 .episode-badge {
-  position: fixed;
-  top: 72px;
-  left: 16px;
-  display: flex;
+  pointer-events: auto;
+  display: inline-flex;
   align-items: center;
   gap: 8px;
+  max-width: min(760px, 100%);
   padding: 6px 12px;
   font-size: 12px;
   color: #e2e8f0;
   background: var(--glass-bg);
   backdrop-filter: blur(10px);
+  -webkit-backdrop-filter: blur(10px);
   border: 1px solid var(--glass-border);
   border-radius: 999px;
-  z-index: 15;
 }
 
 .badge-tier {
@@ -489,7 +526,7 @@ html, body {
   font-family: var(--font-mono);
   font-size: 12px;
   color: var(--accent);
-  min-width: 38px;
+  min-width: 56px;
   text-align: center;
 }
 
