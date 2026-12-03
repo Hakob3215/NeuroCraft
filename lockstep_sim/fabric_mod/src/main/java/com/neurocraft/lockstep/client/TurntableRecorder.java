@@ -69,12 +69,12 @@ public final class TurntableRecorder {
     private static final int NUM_ANGLES = 4;
     private static final int GRID_COLS = 2;
     private static final int GRID_ROWS = 2;
-    private static final int TILE_W = 1280;
-    private static final int TILE_H = 720;
-    private static final int ORBIT_W = TILE_W * GRID_COLS; // 2560
-    private static final int ORBIT_H = TILE_H * GRID_ROWS; // 1440
-    private static final int POV_W = 1280;
-    private static final int POV_H = 720;
+    private static final int TILE_W = 1920;
+    private static final int TILE_H = 1080;
+    private static final int ORBIT_W = TILE_W * GRID_COLS; // 3840
+    private static final int ORBIT_H = TILE_H * GRID_ROWS; // 2160
+    private static final int POV_W = 1920;
+    private static final int POV_H = 1080;
     private static final float ANGLE_OFFSET_DEG = 45.0f;
     private static final double BASE_Y = 100.0;
 
@@ -475,7 +475,7 @@ public final class TurntableRecorder {
                 ffmpegPath, "-y",
                 "-f", "rawvideo", "-vcodec", "rawvideo",
                 "-pix_fmt", "rgba", "-s", ORBIT_W + "x" + ORBIT_H, "-r", "20", "-i", "-",
-                "-c:v", "libx264", "-preset", "medium", "-crf", "26", "-maxrate", "7M", "-bufsize", "14M", "-g", "40",
+                "-c:v", "libx264", "-preset", "medium", "-crf", "24", "-maxrate", "10M", "-bufsize", "20M", "-g", "40",
                 "-pix_fmt", "yuv420p", "-movflags", "+faststart",
                 orbitPath.toString()
             ).redirectErrorStream(true).start();
@@ -486,7 +486,7 @@ public final class TurntableRecorder {
                 ffmpegPath, "-y",
                 "-f", "rawvideo", "-vcodec", "rawvideo",
                 "-pix_fmt", "rgba", "-s", POV_W + "x" + POV_H, "-r", "20", "-i", "-",
-                "-c:v", "libx264", "-preset", "medium", "-crf", "24", "-maxrate", "3M", "-bufsize", "6M", "-g", "40",
+                "-c:v", "libx264", "-preset", "medium", "-crf", "23", "-maxrate", "4500k", "-bufsize", "9M", "-g", "40",
                 "-pix_fmt", "yuv420p", "-movflags", "+faststart",
                 povPath.toString()
             ).redirectErrorStream(true).start();

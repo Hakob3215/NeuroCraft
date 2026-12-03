@@ -4,8 +4,8 @@
     "cols": 2,
     "rows": 2,
     "angles": 4,
-    "tileW": 1280,
-    "tileH": 720,
+    "tileW": 1920,
+    "tileH": 1080,
     "angleOffsetDeg": 45
   },
   "counts": {

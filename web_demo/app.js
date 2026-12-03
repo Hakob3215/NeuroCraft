@@ -74,8 +74,8 @@ class TurntableShowcaseApp {
     this.gridCols = 2;
     this.gridRows = 2;
     this.gridAngles = 4;
-    this.tileW = 1280;
-    this.tileH = 720;
+    this.tileW = 1920;
+    this.tileH = 1080;
     this.angleOffsetDeg = 45;
 
     this.angleIndex = 0;

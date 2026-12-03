@@ -280,7 +280,7 @@ def main() -> int:
 
     manifest = {
         "version": "1.20.4",
-        "grid": {"cols": 2, "rows": 2, "angles": 4, "tileW": 1280, "tileH": 720, "angleOffsetDeg": 45},
+        "grid": {"cols": 2, "rows": 2, "angles": 4, "tileW": 1920, "tileH": 1080, "angleOffsetDeg": 45},
         "counts": {
             "total": len(manifest_items),
             "pass": sum(1 for m in manifest_items if m["tier"] == "pass"),
