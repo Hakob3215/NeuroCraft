@@ -256,20 +256,22 @@ function buildFromPrismarineDef(def, textureOverride = null, { extraArmor = fals
     }
   }
 
-  // Optional held item attached to rightArm / rightItem bone
-  const armBone = boneGroups.rightArm || boneGroups.rightItem || boneGroups.arm0;
+  // In Bedrock-flipped frame (rotated PI on Y), Bedrock's `leftArm` (+X -> -X) is the
+  // character's actual RIGHT hand in right-handed Three.js (+Y up, +Z forward)!
+  const rightHandBone = boneGroups.leftArm || boneGroups.rightArm || boneGroups.arm0;
+  const leftHandBone = boneGroups.rightArm || boneGroups.arm1 || null;
   let heldMesh = null;
-  if (heldItem && armBone) {
+  if (heldItem && rightHandBone) {
     heldMesh = makeHeldItemMesh(heldItem, true);
-    armBone.add(heldMesh);
+    rightHandBone.add(heldMesh);
   }
 
   root.userData = {
     bodyMat: mat,
     bones: boneGroups,
     headPivot: boneGroups.head || null,
-    armPivot: armBone || null,
-    leftArmPivot: boneGroups.leftArm || boneGroups.arm1 || null,
+    armPivot: rightHandBone || null,
+    leftArmPivot: leftHandBone,
     heldMesh,
     heldName: heldItem,
     modelFlip,
@@ -285,22 +287,30 @@ function buildFromPrismarineDef(def, textureOverride = null, { extraArmor = fals
 function makeHeldItemMesh(itemName, inBedrockFlippedFrame = false) {
   const clean = (itemName || '').replace(/^minecraft:/, '').trim();
   const holder = new THREE.Group();
+  const inner = new THREE.Group();
+  holder.add(inner);
+
   // In Bedrock-flipped frame (rotated PI on Y), forward is -Z!
   const zSign = inBedrockFlippedFrame ? -1 : 1;
-  if (clean.includes('bow')) {
-    // Bow held upright in front of hand, curved wooden limbs facing forward (-Z in Bedrock frame)
-    holder.position.set(0, -9 * PX, zSign * 4 * PX);
-    holder.rotation.set(0, inBedrockFlippedFrame ? -Math.PI / 2 : Math.PI / 2, 0.78);
+  const isBow = clean.includes('bow');
+  if (isBow) {
+    // Skeleton's arm is raised forward (+PI*0.45 on X); counter-rotate X so bow stands upright vertically!
+    holder.position.set(0, -10.5 * PX, zSign * 1.5 * PX);
+    holder.rotation.set(-Math.PI * 0.45, 0, 0);
+    // In bow.png, wood stave bulges top-left (-X,+Y) and string is bottom-right (+X,-Y).
+    // +45° on Z puts wood bulge on -X (string on +X, tips vertical); -90° on Y maps -X -> -Z (forward)!
+    inner.rotation.order = 'YXZ';
+    inner.rotation.set(0, -Math.PI / 2, Math.PI / 4);
   } else {
     holder.position.set(0, -10 * PX, zSign * 2.5 * PX);
-    holder.rotation.set(0, inBedrockFlippedFrame ? Math.PI / 2 : -Math.PI / 2, -0.22);
+    inner.rotation.set(0, inBedrockFlippedFrame ? Math.PI / 2 : -Math.PI / 2, -0.22);
   }
 
   if (!clean || clean === 'empty') return holder;
 
   const cacheKey = `${clean}`;
   if (extrudedItemCache.has(cacheKey)) {
-    holder.add(extrudedItemCache.get(cacheKey).clone());
+    inner.add(extrudedItemCache.get(cacheKey).clone());
     return holder;
   }
 
@@ -330,8 +340,9 @@ function makeHeldItemMesh(itemName, inBedrockFlippedFrame = false) {
     const inst = new THREE.InstancedMesh(boxGeo, mat, opaque.length);
     const dummy = new THREE.Object3D();
     const col = new THREE.Color();
-    const ox = 3.0;
-    const oy = h - 3.5;
+    // Bow grip is centered at (7, 7); swords/tools grip near bottom-left handle (3, h-3.5)
+    const ox = isBow ? w * 0.45 : 3.0;
+    const oy = isBow ? h * 0.45 : h - 3.5;
     for (let i = 0; i < opaque.length; i++) {
       const [x, y, r, g, b] = opaque[i];
       dummy.position.set((x - ox) * pxSize, (oy - y) * pxSize, 0);
@@ -343,7 +354,7 @@ function makeHeldItemMesh(itemName, inBedrockFlippedFrame = false) {
     inst.instanceMatrix.needsUpdate = true;
     if (inst.instanceColor) inst.instanceColor.needsUpdate = true;
     extrudedItemCache.set(cacheKey, inst);
-    holder.add(inst.clone());
+    inner.add(inst.clone());
   };
 
   // Try item/<name>.png first; if 404, automatically render as miniature 3D block/<name>.png!
@@ -358,7 +369,7 @@ function makeHeldItemMesh(itemName, inBedrockFlippedFrame = false) {
     cube.position.set(0.12, 0.05, 0);
     cube.rotation.set(0.35, 0.65, 0.2);
     extrudedItemCache.set(cacheKey, cube);
-    holder.add(cube.clone());
+    inner.add(cube.clone());
   };
   itemImg.src = `${MC_ASSETS_BASE}/textures/item/${clean}.png`;
   return holder;
@@ -524,16 +535,18 @@ export function animateEntityBones(mesh, timeTick, isMoving, { attacking = false
     }
   }
 
-  // Arms (respecting Zombie outstretched arms, Skeleton bow pose, and attack swing)
-  if (bones.rightArm) {
+  // Arms (respecting Zombie outstretched arms, Skeleton bow pose, and right-hand attack swing)
+  const swingArm = mesh.userData.armPivot;
+  const offArm = mesh.userData.leftArmPivot;
+  if (swingArm) {
     if (attacking) {
-      bones.rightArm.rotation.x = Math.PI * 0.65;
+      swingArm.rotation.x = Math.PI * 0.65;
     } else if (!mesh.userData.zombieArms && !mesh.userData.bowArms) {
-      bones.rightArm.rotation.x = (bones.rightArm.userData.baseRotX || 0) + swing * 0.7;
+      swingArm.rotation.x = (swingArm.userData.baseRotX || 0) + swing * 0.7;
     }
   }
-  if (bones.leftArm && !mesh.userData.zombieArms && !mesh.userData.bowArms) {
-    bones.leftArm.rotation.x = (bones.leftArm.userData.baseRotX || 0) - swing * 0.7;
+  if (offArm && !mesh.userData.zombieArms && !mesh.userData.bowArms) {
+    offArm.rotation.x = (offArm.userData.baseRotX || 0) - swing * 0.7;
   }
 
   // Wings (chickens, bees, bats, Ender Dragon)
