@@ -80,6 +80,7 @@ export interface LockstepHistoryRow {
   timestamp: string;
   ppo_update: number;
   total_steps: number;
+  cum_steps?: number;
   tps: number;
   episodes_finished: number;
   episodes_passed: number;
@@ -100,6 +101,7 @@ export interface LockstepSurvivalRow {
   timestamp: string;
   ppo_update: number;
   total_steps: number;
+  cum_steps?: number;
   tps: number;
   unique_items: number;
   unique_biomes: number;
@@ -186,6 +188,25 @@ function readJsonlSafe<T>(filePath: string, limit = 2000): T[] {
   } catch {
     return [];
   }
+}
+
+/**
+ * Accumulate monotonic step offsets across multiple appended training runs so
+ * per-run `total_steps` resets don't cause charts or regressions to snap backwards.
+ */
+function accumulateMonotonicSteps<T extends { total_steps: number; cum_steps?: number }>(
+  rows: T[]
+): (T & { cum_steps: number })[] {
+  let stepOffset = 0;
+  let prevSteps = 0;
+  return rows.map((r, idx) => {
+    const cur = Number(r.total_steps || 0);
+    if (idx > 0 && cur < prevSteps) {
+      stepOffset += prevSteps;
+    }
+    prevSteps = cur;
+    return { ...r, cum_steps: stepOffset + cur };
+  });
 }
 
 function countJsonlLines(filePath: string): number {
@@ -353,12 +374,13 @@ function renderSvgChart(
   const scorePath = buildSvgPolyline(history.map((r) => ({ x: gx(r.iteration), y: gyPct(p1Top, p1H, r.meanScore) })));
   const passPath = buildSvgPolyline(history.map((r) => ({ x: gx(r.iteration), y: gyPct(p1Top, p1H, r.passRate) })));
 
-  const minLs = lockstepHist.length > 0 ? Math.min(0, ...lockstepHist.map((r) => r.total_steps)) : 0;
-  const maxLs = lockstepHist.length > 0 ? Math.max(1000, ...lockstepHist.map((r) => r.total_steps)) : 1000;
+  const getLsSteps = (r: LockstepHistoryRow) => r.cum_steps ?? r.total_steps;
+  const minLs = lockstepHist.length > 0 ? Math.min(0, ...lockstepHist.map(getLsSteps)) : 0;
+  const maxLs = lockstepHist.length > 0 ? Math.max(1000, ...lockstepHist.map(getLsSteps)) : 1000;
   const glx = (steps: number) => pad + ((steps - minLs) / Math.max(1, maxLs - minLs)) * pW;
-  const lsWinPath = buildSvgPolyline(lockstepHist.map((r) => ({ x: glx(r.total_steps), y: gyPct(p2Top, p2H, r.win_rate_pct) })));
+  const lsWinPath = buildSvgPolyline(lockstepHist.map((r) => ({ x: glx(getLsSteps(r)), y: gyPct(p2Top, p2H, r.win_rate_pct) })));
   const lsDiffPath = buildSvgPolyline(
-    lockstepHist.map((r) => ({ x: glx(r.total_steps), y: gyPct(p2Top, p2H, (r.mean_difficulty / 3) * 100) }))
+    lockstepHist.map((r) => ({ x: glx(getLsSteps(r)), y: gyPct(p2Top, p2H, (r.mean_difficulty / 3) * 100) }))
   );
 
   return `<?xml version="1.0" encoding="UTF-8"?>
@@ -421,7 +443,7 @@ function renderHtmlDashboard(params: {
 
   const lsLatest = lockstepHist[lockstepHist.length - 1];
   const lsTrend = analyzeTrend(
-    lockstepHist.map((r) => r.total_steps / 1000),
+    lockstepHist.map((r) => (r.cum_steps ?? r.total_steps) / 1000),
     lockstepHist.map((r) => r.win_rate_pct),
     5
   );
@@ -461,7 +483,7 @@ function renderHtmlDashboard(params: {
   const mineSlopeStr = `${mineTrend.slope >= 0 ? '+' : ''}${mineTrend.slope.toFixed(2)}%/iter`;
   const lsWin = lsLatest ? lsLatest.win_rate_pct : Number(lockstepSummary?.win_rate_pct || 0);
   const lsDiff = lsLatest ? lsLatest.mean_difficulty : 0;
-  const lsSteps = lsLatest ? lsLatest.total_steps : Number(lockstepSummary?.total_ticks || 0);
+  const lsSteps = lsLatest ? (lsLatest.cum_steps ?? lsLatest.total_steps) : Number(lockstepSummary?.total_ticks || 0);
   const lsTps = lsLatest ? lsLatest.tps : Number(lockstepSummary?.effective_tps || 0);
   const lsSlope10k = lsTrend.slope * 10; // per 10k ticks since X is in thousands
 
@@ -910,7 +932,8 @@ function drawLineChart(svgId, cfg) {
 // 2A. Brain 1 Lockstep Win Rate + Curriculum
 (function() {
   const rows = DATA.lockstepHist || [];
-  const xs = rows.map(r => r.total_steps / 1000);
+  const rowX = (r) => ((r.cum_steps != null ? r.cum_steps : r.total_steps) / 1000);
+  const xs = rows.map(rowX);
   const maxX = xs.length ? Math.max(2, Math.max(...xs) * 1.2) : 10;
   const mapX = (x) => 48 + (x / Math.max(0.1, maxX)) * (680 - 70);
   const mapY = (y) => 22 + (1 - Math.max(0, Math.min(100, y)) / 100) * (260 - 52);
@@ -925,15 +948,15 @@ function drawLineChart(svgId, cfg) {
   const xTicks = [];
   for (let i = 0; i <= 4; i++) {
     const v = (maxX * i) / 4;
-    xTicks.push({ val: v, label: v.toFixed(1) + 'k' });
+    xTicks.push({ val: v, label: v >= 1000 ? (v / 1000).toFixed(2) + 'M' : v.toFixed(1) + 'k' });
   }
   drawLineChart('svgLockstepWin', {
     empty: rows.length === 0 ? 'No Lockstep history yet — run train_lockstep.bat' : null,
     mapX, mapY, xTicks, yTicks: [0, 25, 50, 75, 100], yFmt: v => v + '%',
     projection: proj,
     series: [
-      { name: 'Win%', color: '#4ade80', pts: rows.map(r => ({ x: r.total_steps / 1000, y: r.win_rate_pct, tip: '<b>' + r.total_steps.toLocaleString() + ' ticks</b><br>Win: ' + r.win_rate_pct.toFixed(1) + '%<br>Diff: ' + r.mean_difficulty.toFixed(2) })) },
-      { name: 'Diff', color: '#fbbf24', dash: '4,3', pts: rows.map(r => ({ x: r.total_steps / 1000, y: (r.mean_difficulty / 3) * 100 })) },
+      { name: 'Win%', color: '#4ade80', pts: rows.map(r => ({ x: rowX(r), y: r.win_rate_pct, tip: '<b>' + ((r.cum_steps != null ? r.cum_steps : r.total_steps).toLocaleString()) + ' cum ticks</b> (run: ' + r.total_steps.toLocaleString() + ')<br>Win: ' + r.win_rate_pct.toFixed(1) + '%<br>Diff: ' + r.mean_difficulty.toFixed(2) })) },
+      { name: 'Diff', color: '#fbbf24', dash: '4,3', pts: rows.map(r => ({ x: rowX(r), y: (r.mean_difficulty / 3) * 100 })) },
     ]
   });
 })();
@@ -941,23 +964,24 @@ function drawLineChart(svgId, cfg) {
 // 2B. PPO Health Diagnostics
 (function() {
   const rows = DATA.lockstepHist || [];
-  const xs = rows.map(r => r.total_steps / 1000);
+  const rowX = (r) => ((r.cum_steps != null ? r.cum_steps : r.total_steps) / 1000);
+  const xs = rows.map(rowX);
   const maxX = xs.length ? Math.max(1, Math.max(...xs)) : 10;
   const mapX = (x) => 48 + (x / Math.max(0.1, maxX)) * (680 - 70);
   const mapY = (y) => 22 + (1 - Math.max(-0.5, Math.min(1.5, y) + 0.5) / 2.0) * (260 - 52);
   const xTicks = [];
   for (let i = 0; i <= 4; i++) {
     const v = (maxX * i) / 4;
-    xTicks.push({ val: v, label: v.toFixed(1) + 'k' });
+    xTicks.push({ val: v, label: v >= 1000 ? (v / 1000).toFixed(2) + 'M' : v.toFixed(1) + 'k' });
   }
   drawLineChart('svgPpoHealth', {
     empty: rows.length === 0 ? 'No BPTT PPO updates recorded yet' : null,
     mapX, mapY, xTicks, yTicks: [-0.5, 0, 0.5, 1.0, 1.5], yFmt: v => v.toFixed(1),
     series: [
-      { name: 'EV', color: '#38bdf8', pts: rows.map(r => ({ x: r.total_steps / 1000, y: r.explained_var, tip: 'EV: ' + r.explained_var.toFixed(3) })) },
-      { name: 'Ent/10', color: '#a78bfa', pts: rows.map(r => ({ x: r.total_steps / 1000, y: r.entropy / 10, tip: 'Entropy: ' + r.entropy.toFixed(2) })) },
-      { name: 'FeasBCE', color: '#f87171', pts: rows.map(r => ({ x: r.total_steps / 1000, y: r.feas_loss, tip: 'Feas BCE: ' + r.feas_loss.toFixed(3) })) },
-      { name: 'ValLoss', color: '#fb923c', dash: '3,3', pts: rows.map(r => ({ x: r.total_steps / 1000, y: Math.min(1.5, r.val_loss), tip: 'Val Loss: ' + r.val_loss.toFixed(3) })) },
+      { name: 'EV', color: '#38bdf8', pts: rows.map(r => ({ x: rowX(r), y: r.explained_var, tip: 'EV: ' + r.explained_var.toFixed(3) })) },
+      { name: 'Ent/10', color: '#a78bfa', pts: rows.map(r => ({ x: rowX(r), y: r.entropy / 10, tip: 'Entropy: ' + r.entropy.toFixed(2) })) },
+      { name: 'FeasBCE', color: '#f87171', pts: rows.map(r => ({ x: rowX(r), y: r.feas_loss, tip: 'Feas BCE: ' + r.feas_loss.toFixed(3) })) },
+      { name: 'ValLoss', color: '#fb923c', dash: '3,3', pts: rows.map(r => ({ x: rowX(r), y: Math.min(1.5, r.val_loss), tip: 'Val Loss: ' + r.val_loss.toFixed(3) })) },
     ]
   });
 })();
@@ -981,19 +1005,25 @@ function drawLineChart(svgId, cfg) {
 // 3B. Lockstep Survival Trajectory
 (function() {
   const rows = DATA.survivalHist || [];
-  const xs = rows.map(r => r.total_steps / 1000);
+  const rowX = (r) => ((r.cum_steps != null ? r.cum_steps : r.total_steps) / 1000);
+  const xs = rows.map(rowX);
   const maxX = xs.length ? Math.max(1, Math.max(...xs)) : 10;
   const maxY = rows.length ? Math.max(10, ...rows.map(r => Math.max(r.unique_items, r.blocks_mined))) : 20;
   const mapX = (x) => 48 + (x / Math.max(0.1, maxX)) * (680 - 70);
   const mapY = (y) => 22 + (1 - Math.max(0, Math.min(maxY, y)) / maxY) * (260 - 52);
+  const xTicks = [];
+  for (let i = 0; i <= 4; i++) {
+    const v = (maxX * i) / 4;
+    xTicks.push({ val: v, label: v >= 1000 ? (v / 1000).toFixed(2) + 'M' : v.toFixed(1) + 'k' });
+  }
   drawLineChart('svgSurvival', {
     empty: rows.length === 0 ? 'No Lockstep Survival updates yet — run train_lockstep_survival.bat' : null,
-    mapX, mapY,
+    mapX, mapY, xTicks,
     yTicks: [0, Math.round(maxY * 0.25), Math.round(maxY * 0.5), Math.round(maxY * 0.75), maxY],
     series: [
-      { name: 'Items', color: '#38bdf8', pts: rows.map(r => ({ x: r.total_steps / 1000, y: r.unique_items, tip: 'Items: ' + r.unique_items })) },
-      { name: 'Mined', color: '#4ade80', pts: rows.map(r => ({ x: r.total_steps / 1000, y: r.blocks_mined, tip: 'Mined: ' + r.blocks_mined })) },
-      { name: 'Biomes', color: '#fbbf24', pts: rows.map(r => ({ x: r.total_steps / 1000, y: r.unique_biomes, tip: 'Biomes: ' + r.unique_biomes })) },
+      { name: 'Items', color: '#38bdf8', pts: rows.map(r => ({ x: rowX(r), y: r.unique_items, tip: 'Items: ' + r.unique_items })) },
+      { name: 'Mined', color: '#4ade80', pts: rows.map(r => ({ x: rowX(r), y: r.blocks_mined, tip: 'Mined: ' + r.blocks_mined })) },
+      { name: 'Biomes', color: '#fbbf24', pts: rows.map(r => ({ x: rowX(r), y: r.unique_biomes, tip: 'Biomes: ' + r.unique_biomes })) },
     ]
   });
 })();
@@ -1083,9 +1113,13 @@ export function generateTrainingVisuals(): void {
   const history: IterationRecord[] = state.history || [];
   backfillHistoricalDomains(history, replayPath);
 
-  const lockstepHist = readJsonlSafe<LockstepHistoryRow>(path.join(neuralResultsDir, 'lockstep_history.jsonl'));
+  const lockstepHist = accumulateMonotonicSteps(
+    readJsonlSafe<LockstepHistoryRow>(path.join(neuralResultsDir, 'lockstep_history.jsonl'), 20000)
+  );
   const lockstepSummary = readJsonSafe<any>(path.join(neuralResultsDir, 'lockstep_motor_summary.json'));
-  const survivalHist = readJsonlSafe<LockstepSurvivalRow>(path.join(neuralResultsDir, 'lockstep_survival_history.jsonl'));
+  const survivalHist = accumulateMonotonicSteps(
+    readJsonlSafe<LockstepSurvivalRow>(path.join(neuralResultsDir, 'lockstep_survival_history.jsonl'), 20000)
+  );
   const survivalSummary = readJsonSafe<any>(path.join(neuralResultsDir, 'lockstep_survival_summary.json'));
   const transferEval = readJsonSafe<any>(path.join(neuralResultsDir, 'transfer_eval.json'));
 
