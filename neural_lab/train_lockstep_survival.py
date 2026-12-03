@@ -502,24 +502,25 @@ def train_lockstep_survival(
                 f"Rew={last_stats['mean_rew']:+.4f} EV={last_stats['explained_var']:+.3f} "
                 f"Items={len(unique_items_ever)} Biomes={len(unique_biomes_ever)} Advs={advancements_unlocked} Mined={blocks_mined_total}"
             )
-            with open(SURVIVAL_HISTORY_PATH, "a", encoding="utf-8") as hf:
-                hf.write(
-                    json.dumps(
-                        {
-                            "timestamp": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
-                            "ppo_update": ppo_updates,
-                            "total_steps": total_env_steps,
-                            "tps": round(roll_tps, 1),
-                            "unique_items": len(unique_items_ever),
-                            "unique_biomes": len(unique_biomes_ever),
-                            "advancements": advancements_unlocked,
-                            "blocks_mined": blocks_mined_total,
-                            **{k: round(float(v), 4) for k, v in last_stats.items()},
-                        },
-                        separators=(",", ":"),
+            if not bench_only:
+                with open(SURVIVAL_HISTORY_PATH, "a", encoding="utf-8") as hf:
+                    hf.write(
+                        json.dumps(
+                            {
+                                "timestamp": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+                                "ppo_update": ppo_updates,
+                                "total_steps": total_env_steps,
+                                "tps": round(roll_tps, 1),
+                                "unique_items": len(unique_items_ever),
+                                "unique_biomes": len(unique_biomes_ever),
+                                "advancements": advancements_unlocked,
+                                "blocks_mined": blocks_mined_total,
+                                **{k: round(float(v), 4) for k, v in last_stats.items()},
+                            },
+                            separators=(",", ":"),
+                        )
+                        + "\n"
                     )
-                    + "\n"
-                )
     finally:
         env.close()
 
@@ -551,9 +552,10 @@ def train_lockstep_survival(
         "peak_vram_mb": round(peak_vram, 1),
         "live_slm": live_slm,
     }
-    with open(SURVIVAL_METRICS_PATH, "w", encoding="utf-8") as mf:
-        json.dump(metrics, mf, indent=2)
-    refresh_training_dashboard()
+    if not bench_only:
+        with open(SURVIVAL_METRICS_PATH, "w", encoding="utf-8") as mf:
+            json.dump(metrics, mf, indent=2)
+        refresh_training_dashboard()
     print(json.dumps(metrics, indent=2))
     return metrics
 

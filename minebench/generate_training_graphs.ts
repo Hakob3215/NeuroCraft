@@ -106,7 +106,10 @@ export interface LockstepSurvivalRow {
   unique_items: number;
   unique_biomes: number;
   advancements: number;
+  cum_advancements?: number;
   blocks_mined: number;
+  cum_blocks_mined?: number;
+  mined_per_10k?: number;
   mean_rew?: number;
   explained_var?: number;
   val_loss?: number;
@@ -206,6 +209,53 @@ function accumulateMonotonicSteps<T extends { total_steps: number; cum_steps?: n
     }
     prevSteps = cur;
     return { ...r, cum_steps: stepOffset + cur };
+  });
+}
+
+/**
+ * Accumulates monotonic blocks_mined / advancements across survival restarts
+ * and computes per-run trailing mining velocity (blocks / 10k ticks) so Panel 3B
+ * has zero sawtooth drops and keeps Items/Biomes readable on the same axis.
+ */
+function enrichSurvivalHistory(
+  rows: (LockstepSurvivalRow & { cum_steps: number })[]
+): (LockstepSurvivalRow & { cum_steps: number; cum_blocks_mined: number; cum_advancements: number; mined_per_10k: number })[] {
+  let minedOffset = 0;
+  let advOffset = 0;
+  let prevSteps = 0;
+  let prevMined = 0;
+  let prevAdv = 0;
+  let runWindow: LockstepSurvivalRow[] = [];
+
+  return rows.map((r, idx) => {
+    const curSteps = Number(r.total_steps || 0);
+    const curMined = Number(r.blocks_mined || 0);
+    const curAdv = Number(r.advancements || 0);
+    if (idx > 0 && (curSteps < prevSteps || curMined < prevMined)) {
+      minedOffset += prevMined;
+      advOffset += prevAdv;
+      runWindow = [];
+    }
+    runWindow.push(r);
+    if (runWindow.length > 11) runWindow.shift();
+
+    let deltaMined = curMined;
+    let deltaSteps = curSteps;
+    if (runWindow.length > 1) {
+      const base = runWindow[0];
+      deltaMined = Math.max(0, curMined - Number(base.blocks_mined || 0));
+      deltaSteps = Math.max(1, curSteps - Number(base.total_steps || 0));
+    }
+    const minedPer10k = Number(((deltaMined / Math.max(1, deltaSteps)) * 10000).toFixed(2));
+    prevSteps = curSteps;
+    prevMined = curMined;
+    prevAdv = curAdv;
+    return {
+      ...r,
+      cum_blocks_mined: minedOffset + curMined,
+      cum_advancements: advOffset + curAdv,
+      mined_per_10k: minedPer10k,
+    };
   });
 }
 
@@ -486,6 +536,10 @@ function renderHtmlDashboard(params: {
   const lsSteps = lsLatest ? (lsLatest.cum_steps ?? lsLatest.total_steps) : Number(lockstepSummary?.total_ticks || 0);
   const lsTps = lsLatest ? lsLatest.tps : Number(lockstepSummary?.effective_tps || 0);
   const lsSlope10k = lsTrend.slope * 10; // per 10k ticks since X is in thousands
+  const survPeakItems = survivalHist.length > 0 ? Math.max(...survivalHist.map((r) => r.unique_items)) : Number(survivalSummary?.unique_items_count || 0);
+  const survPeakBiomes = survivalHist.length > 0 ? Math.max(...survivalHist.map((r) => r.unique_biomes)) : Number(survivalSummary?.unique_biomes_count || 0);
+  const survTotalAdvs = survLatest ? (survLatest.cum_advancements ?? survLatest.advancements) : Number(survivalSummary?.advancements_unlocked || 0);
+  const survCumMined = survLatest ? (survLatest.cum_blocks_mined ?? survLatest.blocks_mined) : Number(survivalSummary?.blocks_mined || 0);
 
   const transferPass = transferEval?.lockstep_transfer?.overall_pass_rate_pct;
 
@@ -761,15 +815,22 @@ function renderHtmlDashboard(params: {
 
     <div class="card" style="margin-bottom:0">
       <div class="card-head">
-        <div class="card-title">3B. Lockstep Open-World Survival Trajectory</div>
-        <div class="card-note">Unique items, biomes, advancements &amp; blocks mined</div>
+        <div>
+          <div class="card-title">3B. Lockstep Open-World Survival Trajectory</div>
+          <div class="card-note">Mining rate (blocks / 10k ticks), unique items &amp; biomes across cycles</div>
+        </div>
+        <div class="legend">
+          <span class="legend-item"><span class="dot" style="background:#4ade80"></span>Mined / 10k</span>
+          <span class="legend-item"><span class="dot" style="background:#38bdf8"></span>Items</span>
+          <span class="legend-item"><span class="dot" style="background:#fbbf24"></span>Biomes</span>
+        </div>
       </div>
       <svg id="svgSurvival" class="plot" viewBox="0 0 680 260"></svg>
       <div class="extrap-bar">
-        <div class="extrap-item"><span>Unique Items</span><strong>${survLatest ? survLatest.unique_items : Number(survivalSummary?.unique_items_count || 0)}</strong></div>
-        <div class="extrap-item"><span>Biomes Visited</span><strong>${survLatest ? survLatest.unique_biomes : Number(survivalSummary?.unique_biomes_count || 0)}</strong></div>
-        <div class="extrap-item"><span>Advancements</span><strong>${survLatest ? survLatest.advancements : Number(survivalSummary?.advancements_unlocked || 0)}</strong></div>
-        <div class="extrap-item"><span>Blocks Mined</span><strong>${survLatest ? survLatest.blocks_mined : Number(survivalSummary?.blocks_mined || 0)}</strong></div>
+        <div class="extrap-item"><span>Peak Unique Items</span><strong>${survPeakItems}</strong></div>
+        <div class="extrap-item"><span>Peak Biomes</span><strong>${survPeakBiomes}</strong></div>
+        <div class="extrap-item"><span>Total Advancements</span><strong>${survTotalAdvs}</strong></div>
+        <div class="extrap-item"><span>Cumulative Mined</span><strong>${survCumMined.toLocaleString()}</strong></div>
       </div>
     </div>
   </div>
@@ -1006,9 +1067,10 @@ function drawLineChart(svgId, cfg) {
 (function() {
   const rows = DATA.survivalHist || [];
   const rowX = (r) => ((r.cum_steps != null ? r.cum_steps : r.total_steps) / 1000);
+  const rowRate = (r) => (r.mined_per_10k != null ? r.mined_per_10k : 0);
   const xs = rows.map(rowX);
   const maxX = xs.length ? Math.max(1, Math.max(...xs)) : 10;
-  const maxY = rows.length ? Math.max(10, ...rows.map(r => Math.max(r.unique_items, r.blocks_mined))) : 20;
+  const maxY = rows.length ? Math.max(15, ...rows.map(r => Math.max(r.unique_items, r.unique_biomes, rowRate(r)))) : 20;
   const mapX = (x) => 48 + (x / Math.max(0.1, maxX)) * (680 - 70);
   const mapY = (y) => 22 + (1 - Math.max(0, Math.min(maxY, y)) / maxY) * (260 - 52);
   const xTicks = [];
@@ -1019,10 +1081,10 @@ function drawLineChart(svgId, cfg) {
   drawLineChart('svgSurvival', {
     empty: rows.length === 0 ? 'No Lockstep Survival updates yet — run train_lockstep_survival.bat' : null,
     mapX, mapY, xTicks,
-    yTicks: [0, Math.round(maxY * 0.25), Math.round(maxY * 0.5), Math.round(maxY * 0.75), maxY],
+    yTicks: [0, Math.round(maxY * 0.25), Math.round(maxY * 0.5), Math.round(maxY * 0.75), Math.ceil(maxY)],
     series: [
+      { name: 'Mined/10k', color: '#4ade80', pts: rows.map(r => ({ x: rowX(r), y: rowRate(r), tip: 'Mined/10k: ' + rowRate(r).toFixed(1) + '<br>Cum Mined: ' + (r.cum_blocks_mined != null ? r.cum_blocks_mined : r.blocks_mined).toLocaleString() })) },
       { name: 'Items', color: '#38bdf8', pts: rows.map(r => ({ x: rowX(r), y: r.unique_items, tip: 'Items: ' + r.unique_items })) },
-      { name: 'Mined', color: '#4ade80', pts: rows.map(r => ({ x: rowX(r), y: r.blocks_mined, tip: 'Mined: ' + r.blocks_mined })) },
       { name: 'Biomes', color: '#fbbf24', pts: rows.map(r => ({ x: rowX(r), y: r.unique_biomes, tip: 'Biomes: ' + r.unique_biomes })) },
     ]
   });
@@ -1117,8 +1179,10 @@ export function generateTrainingVisuals(): void {
     readJsonlSafe<LockstepHistoryRow>(path.join(neuralResultsDir, 'lockstep_history.jsonl'), 20000)
   );
   const lockstepSummary = readJsonSafe<any>(path.join(neuralResultsDir, 'lockstep_motor_summary.json'));
-  const survivalHist = accumulateMonotonicSteps(
-    readJsonlSafe<LockstepSurvivalRow>(path.join(neuralResultsDir, 'lockstep_survival_history.jsonl'), 20000)
+  const survivalHist = enrichSurvivalHistory(
+    accumulateMonotonicSteps(
+      readJsonlSafe<LockstepSurvivalRow>(path.join(neuralResultsDir, 'lockstep_survival_history.jsonl'), 20000)
+    )
   );
   const survivalSummary = readJsonSafe<any>(path.join(neuralResultsDir, 'lockstep_survival_summary.json'));
   const transferEval = readJsonSafe<any>(path.join(neuralResultsDir, 'transfer_eval.json'));
