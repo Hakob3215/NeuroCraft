@@ -128,14 +128,19 @@ def _teacher_policy_step(
             )
             desired_yrot = math.degrees(math.atan2(-ex, ez))
             horiz = max(0.2, math.hypot(ex, ez))
-            desired_xrot = -math.degrees(math.atan2(ey, horiz))
+            target_half_h = 0.45 if "spider" in arena_type else 0.95
+            ey_aim = (ey + target_half_h) - 1.62
+            desired_xrot = -math.degrees(math.atan2(ey_aim, horiz))
             hotbar_slot = 0
+
+            yaw_err = abs(_wrap180(cur_yrot - desired_yrot))
+            pitch_err = abs(cur_xrot - desired_xrot)
 
             if "creeper" in arena_type and edist < 3.6 and attack_cd > 2:
                 move_z = -1.0
                 sprint = True
                 use_item = True
-            elif edist > 3.1:
+            elif edist > 2.6:
                 move_z = 1.0
                 sprint = True
                 jump = (tick_idx % 18 == 0)
@@ -143,7 +148,7 @@ def _teacher_policy_step(
                     use_item = True
             else:
                 move_x = 1.0 if (tick_idx // 12) % 2 == 0 else -1.0
-                if attack_cd <= 0:
+                if attack_cd <= 0 and yaw_err <= 12.0 and pitch_err <= 12.0:
                     attack = True
                     attack_cd = 12
                 elif "skeleton" in arena_type or "pvp" in arena_type:
@@ -151,8 +156,8 @@ def _teacher_policy_step(
         else:
             move_z = 0.5
 
-    dyaw_raw = max(-45.0, min(45.0, _wrap180(desired_yrot - cur_yrot)))
-    dpitch_raw = max(-30.0, min(30.0, desired_xrot - cur_xrot))
+    dyaw_raw = max(-45.0, min(45.0, _wrap180(cur_yrot - desired_yrot)))
+    dpitch_raw = max(-30.0, min(30.0, cur_xrot - desired_xrot))
 
     yaw_idx = nearest_bin_idx(dyaw_raw, YAW_BINS_DEG)
     pitch_idx = nearest_bin_idx(dpitch_raw, PITCH_BINS_DEG)
