@@ -7,6 +7,7 @@ import net.minecraft.resources.ResourceLocation;
 import net.minecraft.server.MinecraftServer;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.world.entity.Entity;
+import net.minecraft.world.entity.EquipmentSlot;
 import net.minecraft.world.entity.LivingEntity;
 import net.minecraft.world.entity.monster.Creeper;
 import net.minecraft.world.item.ItemStack;
@@ -307,6 +308,28 @@ public class LockstepBridge {
     private static double r2(double v) { return Math.round(v * 100.0) / 100.0; }
     private static double r1(double v) { return Math.round(v * 10.0) / 10.0; }
 
+    private static String itemPath(ItemStack stack) {
+        if (stack == null || stack.isEmpty()) return "";
+        ResourceLocation k = BuiltInRegistries.ITEM.getKey(stack.getItem());
+        return k != null ? k.getPath().toLowerCase(Locale.ROOT) : "";
+    }
+
+    private static JsonArray encodeLivingEquip(LivingEntity le, boolean includeMainHand) {
+        String mh = includeMainHand ? itemPath(le.getItemBySlot(EquipmentSlot.MAINHAND)) : "";
+        String oh = itemPath(le.getItemBySlot(EquipmentSlot.OFFHAND));
+        String hd = itemPath(le.getItemBySlot(EquipmentSlot.HEAD));
+        String ch = itemPath(le.getItemBySlot(EquipmentSlot.CHEST));
+        String lg = itemPath(le.getItemBySlot(EquipmentSlot.LEGS));
+        String ft = itemPath(le.getItemBySlot(EquipmentSlot.FEET));
+        if (mh.isEmpty() && oh.isEmpty() && hd.isEmpty() && ch.isEmpty() && lg.isEmpty() && ft.isEmpty()) {
+            return null;
+        }
+        JsonArray arr = new JsonArray(includeMainHand ? 6 : 5);
+        if (includeMainHand) arr.add(mh);
+        arr.add(oh); arr.add(hd); arr.add(ch); arr.add(lg); arr.add(ft);
+        return arr;
+    }
+
     private static JsonObject captureTickFrame(ServerLevel level, LockstepBotActor bot, double[] action) {
         JsonObject f = new JsonObject();
         int flags = 0;
@@ -318,11 +341,9 @@ public class LockstepBridge {
         if (bot.onGround()) flags |= 32;
         if (bot.isUsingItem()) flags |= 64;
 
-        ItemStack heldStack = bot.getMainHandItem();
-        ResourceLocation heldKey = BuiltInRegistries.ITEM.getKey(heldStack.getItem());
-        String held = (heldStack.isEmpty() || heldKey == null) ? "" : heldKey.getPath().toLowerCase(Locale.ROOT);
+        String held = itemPath(bot.getMainHandItem());
 
-        JsonArray b = new JsonArray(9);
+        JsonArray b = new JsonArray(10);
         b.add(r3(bot.getX()));
         b.add(r3(bot.getY()));
         b.add(r3(bot.getZ()));
@@ -332,6 +353,8 @@ public class LockstepBridge {
         b.add(bot.getFoodData().getFoodLevel());
         b.add(flags);
         b.add(held);
+        JsonArray botEq = encodeLivingEquip(bot, false);
+        if (botEq != null) b.add(botEq);
         f.add("b", b);
 
         AABB box = bot.getBoundingBox().inflate(22.0, 12.0, 22.0);
@@ -344,12 +367,14 @@ public class LockstepBridge {
             ResourceLocation ek = BuiltInRegistries.ENTITY_TYPE.getKey(e.getType());
             String etype = ek != null ? ek.getPath().toLowerCase(Locale.ROOT) : "entity";
             double hp = 0.0, maxHp = 0.0;
+            JsonArray eq = null;
             if (e instanceof LivingEntity le) {
                 hp = le.getHealth();
                 maxHp = le.getMaxHealth();
+                eq = encodeLivingEquip(le, true);
             }
             double fuse = (e instanceof Creeper cr) ? cr.getSwelling(0.0f) : 0.0;
-            JsonArray row = new JsonArray(9);
+            JsonArray row = new JsonArray(10);
             row.add(e.getId());
             row.add(etype);
             row.add(r3(e.getX()));
@@ -359,6 +384,7 @@ public class LockstepBridge {
             row.add(r1(hp));
             row.add(r1(maxHp));
             row.add(r2(fuse));
+            if (eq != null) row.add(eq);
             ents.add(row);
         }
         f.add("e", ents);
