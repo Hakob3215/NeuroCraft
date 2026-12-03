@@ -37,6 +37,9 @@ TRAIN_LOOP_JS = ROOT_DIR / "minebench" / "dist" / "minebench" / "train_loop.js"
 NEURAL_DAEMON_PY = ROOT_DIR / "neural_lab" / "neural_daemon.py"
 RESULTS_DIR = ROOT_DIR / "neural_lab" / "results"
 SUMMARY_PATH = RESULTS_DIR / "train_all_summary.json"
+TURNTABLE_RECORD_STATE_PATH = RESULTS_DIR / "last_turntable_record.json"
+TURNTABLE_STAGING_DIR = ROOT_DIR / "scratch" / "turntable_periodic"
+RENDER_TURNTABLE_PY = ROOT_DIR / "neural_lab" / "render_turntable_videos.py"
 LATENT_CACHES = [
     RESULTS_DIR / "cached_motor_latents.pt",
     RESULTS_DIR / "cached_survival_latents.pt",
@@ -126,6 +129,61 @@ def _invalidate_latent_caches() -> None:
                 print(f"[train_all] Notice removing {p.name}: {e}")
 
 
+def _hours_since_last_turntable() -> float:
+    if not TURNTABLE_RECORD_STATE_PATH.exists():
+        return 1e9
+    try:
+        with open(TURNTABLE_RECORD_STATE_PATH, "r", encoding="utf-8") as f:
+            data = json.load(f)
+        last_ts = float(data.get("last_recorded_epoch", 0.0))
+        return max(0.0, (time.time() - last_ts) / 3600.0)
+    except Exception:
+        return 1e9
+
+
+def _run_periodic_turntable_capture() -> bool:
+    """Periodically harvests real episodes and renders 16-angle 4x4 Orbit + POV MP4s via the 1.20.4 client."""
+    print("[train_all] Periodic 360 turntable capture starting...")
+    try:
+        exp_dir = TURNTABLE_STAGING_DIR / "exp"
+        det_dir = TURNTABLE_STAGING_DIR / "det"
+        surv_dir = TURNTABLE_STAGING_DIR / "surv"
+        for d in (exp_dir, det_dir, surv_dir):
+            d.mkdir(parents=True, exist_ok=True)
+
+        subprocess.run(
+            [str(PYTHON_BIN), "neural_lab/train_lockstep_motor.py", "--bench-only", "--arenas", "16", "--total-chunks", "4096", "--record-replays", str(exp_dir)],
+            cwd=str(ROOT_DIR), check=False,
+        )
+        subprocess.run(
+            [str(PYTHON_BIN), "neural_lab/train_lockstep_motor.py", "--deterministic", "--bench-only", "--arenas", "8", "--total-chunks", "1024", "--record-replays", str(det_dir)],
+            cwd=str(ROOT_DIR), check=False,
+        )
+        subprocess.run(
+            [str(PYTHON_BIN), "neural_lab/train_lockstep_survival.py", "--bench-only", "--bots", "4", "--total-chunks", "512", "--record-replays", str(surv_dir)],
+            cwd=str(ROOT_DIR), check=False,
+        )
+        res = subprocess.run(
+            [
+                str(PYTHON_BIN), str(RENDER_TURNTABLE_PY),
+                "--input-dirs", str(exp_dir), str(det_dir), str(surv_dir),
+                "--pass-count", "5", "--partial-count", "5", "--fail-count", "5", "--limit", "15",
+            ],
+            cwd=str(ROOT_DIR), check=False,
+        )
+        if res.returncode != 0:
+            print(f"[train_all] Turntable capture exited with code {res.returncode}.")
+            return False
+
+        with open(TURNTABLE_RECORD_STATE_PATH, "w", encoding="utf-8") as f:
+            json.dump({"last_recorded_epoch": time.time(), "timestamp": dt.datetime.now().isoformat(timespec="seconds")}, f, indent=2)
+        print("[train_all] Updated web_demo/videos showcase cleanly.")
+        return True
+    except Exception as exc:
+        print(f"[train_all] Turntable periodic capture notice: {exc}")
+        return False
+
+
 def compute_cycle_plan(
     rem_min: float,
     cycle_minutes: float,
@@ -165,6 +223,7 @@ def main() -> int:
     parser.add_argument("--lockstep-arenas", type=int, default=16, help="Parallel arenas for train_lockstep_motor.py")
     parser.add_argument("--survival-bots", type=int, default=8, help="Parallel bots for train_lockstep_survival.py")
     parser.add_argument("--live-slm", action="store_true", help="Enable live 4-bit SLM sub-goal/GUI calls during survival lockstep")
+    parser.add_argument("--record-turntable-every-hours", type=float, default=4.0, help="Capture real 1.20.4 360 turntable showcase MP4s every N hours (0 to disable)")
     parser.add_argument("--dry-run", action="store_true", help="Print projected cycle schedule and exit without running")
     args = parser.parse_args()
 
@@ -183,6 +242,8 @@ def main() -> int:
     print(f"  Start      : {now_dt.strftime('%Y-%m-%d %H:%M:%S')}")
     print(f"  Deadline   : {end_dt.strftime('%Y-%m-%d %H:%M:%S')} ({total_budget_min:.1f} min total)")
     print(f"  Cycle Plan : Lockstep={args.lockstep} : Survival={args.survival} | Agent={args.agent_iters} iter(s)/cycle | Cycle={args.cycle_minutes:.0f}m")
+    if args.record_turntable_every_hours > 0:
+        print(f"  Turntable  : Every {args.record_turntable_every_hours:.1f}h (elapsed={_hours_since_last_turntable():.1f}h)")
     print("===========================================================================")
 
     if args.dry_run:
@@ -311,6 +372,15 @@ def main() -> int:
             elif not interrupted and args.agent_iters > 0 and plan["lockstep_minutes"] == 0 and plan["survival_minutes"] == 0:
                 print("[train_all] Remaining time below --agent-min-minutes and continuous weights are 0; stopping cleanly.")
                 break
+
+            now_rem = (end_dt - dt.datetime.now()).total_seconds() / 60.0
+            if (
+                not interrupted
+                and args.record_turntable_every_hours > 0
+                and now_rem >= 5.0
+                and _hours_since_last_turntable() >= args.record_turntable_every_hours
+            ):
+                _run_periodic_turntable_capture()
     finally:
         _stop_proc(active_proc, "active trainer")
         _stop_proc(daemon_proc, "neural_daemon")

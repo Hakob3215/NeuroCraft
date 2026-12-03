@@ -6,6 +6,10 @@
   "server": [
     "MinecraftServerMixin"
   ],
+  "client": [
+    "MinecraftClientMixin",
+    "CameraMixin"
+  ],
   "injectors": {
     "defaultRequire": 1
   }
