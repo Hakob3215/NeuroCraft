@@ -19,21 +19,13 @@ import argparse
 import json
 import math
 import re
-import shutil
 import sys
 import time
 from pathlib import Path
 from typing import Dict, List, Tuple
 
-import torch
-import torch.nn.functional as F
-
 ROOT_DIR = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT_DIR))
-
-from neural_lab.models import REFLEX_ACTION_NAMES, VoxelReflexPolicy
-
-NUM_DISCRETE_ACTIONS = len(REFLEX_ACTION_NAMES)
 
 CHECKPOINT_DIR = ROOT_DIR / "neural_lab" / "checkpoints"
 RESULTS_DIR = ROOT_DIR / "minebench" / "results"
@@ -44,67 +36,12 @@ DPO_PAIRS_PATH = RESULTS_DIR / "dpo_pairs.jsonl"
 RL_METRICS_PATH = RESULTS_DIR / "rl_training_metrics.json"
 
 
-def build_rl_batch_from_real_transitions(
-    step_transitions: List[Dict],
-    episode_records: List[Dict],
-    batch_size: int,
-    device: torch.device,
-) -> Tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
-    voxels = torch.zeros((batch_size, 15, 15, 15), dtype=torch.long, device=device)
-    entities = torch.zeros((batch_size, 16, 12), dtype=torch.float32, device=device)
-    bot_state = torch.zeros((batch_size, 10), dtype=torch.float32, device=device)
-    target_actions = torch.zeros((batch_size, NUM_DISCRETE_ACTIONS), dtype=torch.float32, device=device)
-    target_aim = torch.zeros((batch_size, 2), dtype=torch.float32, device=device)
-    rewards = torch.zeros((batch_size,), dtype=torch.float32, device=device)
-
-    ep_reward_map = {
-        (r.get("provider", ""), r.get("taskId", "")): float(r.get("rawReward", 0.0))
-        for r in episode_records
-    }
-
-    for i in range(batch_size):
-        tr = step_transitions[i % len(step_transitions)]
-        raw_vox = tr.get("voxels", [])
-        if len(raw_vox) == 3375:
-            voxels[i] = torch.tensor(raw_vox, dtype=torch.long, device=device).view(15, 15, 15).clamp(min=0, max=31)
-        elif len(raw_vox) == 4096:
-            vox_t = torch.tensor(raw_vox, dtype=torch.long, device=device).view(16, 16, 16)
-            voxels[i] = vox_t[:15, :15, :15].clamp(min=0, max=31)
-
-        raw_ent = tr.get("entities", [])
-        if len(raw_ent) == 16:
-            entities[i] = torch.tensor(raw_ent, dtype=torch.float32, device=device)
-
-        raw_state = tr.get("botState", [])
-        if len(raw_state) == 10:
-            bot_state[i] = torch.tensor(raw_state, dtype=torch.float32, device=device)
-
-        act_idx = int(tr.get("actionIdx", 0)) % NUM_DISCRETE_ACTIONS
-        target_actions[i, act_idx] = 1.0
-
-        aim = tr.get("aimDelta", [0.0, 0.0])
-        if len(aim) == 2:
-            target_aim[i, 0] = float(aim[0])
-            target_aim[i, 1] = float(aim[1])
-
-        step_r = float(tr.get("reward", 0.0))
-        ep_r = ep_reward_map.get((tr.get("provider", ""), tr.get("taskId", "")), 0.0)
-        rewards[i] = step_r + 0.25 * ep_r
-
-    mean_r = rewards.mean()
-    std_r = rewards.std().clamp(min=1e-4)
-    advantages = ((rewards - mean_r) / std_r).clamp(min=-2.5, max=2.5)
-    positive_weights = torch.sigmoid(advantages) + 0.25
-
-    return voxels, entities, bot_state, target_actions, target_aim, positive_weights
-
-
 VALID_MCP_TOOLS = {
     "follow_player", "come_here", "navigate_to_coordinates", "gather_resource",
     "explore_or_dig_for_ores", "craft_item", "craft_recipe", "smelt_item",
     "smelt_ores", "equip_armor_or_item", "engage_combat", "give_item_to_player",
     "store_items_in_chest", "manage_chest", "inspect_surroundings", "clear_flat_area",
-    "stop_current_action", "scan_area", "build_simple_house", "neural_chunk_scan",
+    "stop_current_action", "scan_area", "build_simple_house", "lookup_recipe",
     "collect_dropped_items", "tame_animal", "pillar_up", "eat_food", "shoot_bow",
     "till_and_farm", "interact_block_or_puzzle", "navigate_parkour_or_bridge",
     "construct_modular_structure", "triangulate_stronghold_coordinates",
@@ -226,9 +163,6 @@ def run_minebench_rl_update(epochs: int = 8, is_best: bool = False, loop_idx: in
     RESULTS_DIR.mkdir(parents=True, exist_ok=True)
     CHECKPOINT_DIR.mkdir(parents=True, exist_ok=True)
 
-    device = torch.device("cuda:0" if torch.cuda.is_available() else "cpu")
-    gpu_name = torch.cuda.get_device_name(0) if torch.cuda.is_available() else "CPU"
-
     records: List[Dict] = []
     if REPLAY_BUFFER_PATH.exists():
         for line in read_jsonl_tail(REPLAY_BUFFER_PATH, max_lines=4000):
@@ -239,120 +173,13 @@ def run_minebench_rl_update(epochs: int = 8, is_best: bool = False, loop_idx: in
                 except Exception:
                     pass
 
-    step_transitions: List[Dict] = []
-    if REAL_TRANSITIONS_PATH.exists():
-        for line in read_jsonl_tail(REAL_TRANSITIONS_PATH, max_lines=5000):
-            line = line.strip()
-            if line:
-                try:
-                    step_transitions.append(json.loads(line))
-                except Exception:
-                    pass
-
-    if not step_transitions:
-        print("[RL Trainer] Note: No real server step transitions found in real_rl_transitions.jsonl. Skipping PPO gradient step.", flush=True)
-        metrics = {
-            "status": "skipped",
-            "reason": "no_transitions",
-            "device": gpu_name,
-            "transitionsTrained": 0,
-            "initialLoss": 0.0,
-            "finalLoss": 0.0,
-            "transitionsPerSecond": 0.0,
-            "isBest": is_best,
-            "loopIdx": loop_idx,
-        }
-        with open(RL_METRICS_PATH, "w", encoding="utf-8") as f:
-            json.dump(metrics, f, indent=2)
-        print(json.dumps(metrics))
-        return metrics
-
-    batch_size = min(64, max(8, len(step_transitions)))
-    latest_path = CHECKPOINT_DIR / "voxel_reflex_policy_latest.pt"
-    active_path = CHECKPOINT_DIR / "voxel_reflex_policy.pt"
-    best_path = CHECKPOINT_DIR / "voxel_reflex_policy_best.pt"
-
     initial_loss = 0.0
     final_loss = 0.0
     total_steps = 0
     elapsed_s = 0.0
-
-    if epochs > 0:
-        policy = VoxelReflexPolicy().to(device)
-        old_policy = VoxelReflexPolicy().to(device)
-
-        # Priority load order: latest checkpoint -> base checkpoint
-        ckpt_to_load = latest_path if latest_path.exists() else (CHECKPOINT_DIR / "voxel_reflex_policy.pt")
-        if ckpt_to_load.exists():
-            state_dict = torch.load(ckpt_to_load, map_location=device, weights_only=True)
-            policy.load_state_dict(state_dict)
-            old_policy.load_state_dict(state_dict)
-        old_policy.eval()
-
-        optimizer = torch.optim.AdamW(policy.parameters(), lr=3e-4, weight_decay=1e-4)
-        clip_eps = 0.2
-
-        t0 = time.perf_counter()
-
-        policy.train()
-        for ep in range(epochs):
-            ep_loss = 0.0
-            steps_per_epoch = 8
-            for _ in range(steps_per_epoch):
-                voxels, entities, bot_state, target_actions, target_aim, adv_weights = (
-                    build_rl_batch_from_real_transitions(step_transitions, records, batch_size, device)
-                )
-
-                with torch.no_grad():
-                    _, old_action_logits, _ = old_policy(voxels, entities, bot_state)
-                    old_probs = torch.sigmoid(old_action_logits).detach()
-
-                aim_delta, action_logits, _ = policy(voxels, entities, bot_state)
-                new_probs = torch.sigmoid(action_logits)
-
-                p_new = torch.where(target_actions > 0.5, new_probs, 1.0 - new_probs).clamp(min=1e-5)
-                p_old = torch.where(target_actions > 0.5, old_probs, 1.0 - old_probs).clamp(min=1e-5)
-                ratio = (p_new / p_old).mean(dim=-1)
-
-                surr1 = ratio * adv_weights
-                surr2 = torch.clamp(ratio, 1.0 - clip_eps, 1.0 + clip_eps) * adv_weights
-                ppo_policy_loss = -torch.min(surr1, surr2).mean()
-
-                bce_loss = F.binary_cross_entropy_with_logits(
-                    action_logits, target_actions, reduction="none"
-                ).mean(dim=-1)
-                weighted_bce = (bce_loss * adv_weights).mean()
-                aim_loss = (
-                    F.smooth_l1_loss(aim_delta, target_aim, reduction="none").mean(dim=-1)
-                    * adv_weights
-                ).mean()
-
-                loss = 0.4 * ppo_policy_loss + 0.6 * weighted_bce + 0.5 * aim_loss
-                optimizer.zero_grad()
-                loss.backward()
-                torch.nn.utils.clip_grad_norm_(policy.parameters(), 1.0)
-                optimizer.step()
-
-                ep_loss += float(loss.item())
-                total_steps += batch_size
-
-            avg_ep_loss = ep_loss / steps_per_epoch
-            if ep == 0:
-                initial_loss = avg_ep_loss
-            final_loss = avg_ep_loss
-
-        if torch.cuda.is_available():
-            torch.cuda.synchronize()
-        elapsed_s = time.perf_counter() - t0
-
-        # Save weights with Zero-Disk-Bloat policy (latest + best + distinct loop checkpoints up to 4)
-        torch.save(policy.state_dict(), latest_path)
-        torch.save(policy.state_dict(), active_path)
-        if is_best:
-            torch.save(policy.state_dict(), best_path)
-        if loop_idx is not None and loop_idx <= 4:
-            loop_path = CHECKPOINT_DIR / f"voxel_reflex_policy_loop{loop_idx}.pt"
-            torch.save(policy.state_dict(), loop_path)
+    gpu_name = "CPU"
+    batch_size = 0
+    latest_path = CHECKPOINT_DIR / "motor_policy_v3_latest.pt"
 
     # Export GRPO trajectories: Stratified Reservoir Sampling (Task Gold Bank)
     # 1. Load & scrub existing verified trajectories (filter out cross-domain poison & hallucinations)
@@ -809,7 +636,7 @@ def run_minebench_rl_update(epochs: int = 8, is_best: bool = False, loop_idx: in
         "epochs": epochs,
         "batchSize": batch_size,
         "totalTransitionsTrained": total_steps,
-        "realStepTransitionsLoaded": len(step_transitions),
+        "realStepTransitionsLoaded": 0,
         "transitionsPerSecond": round(total_steps / max(1e-4, elapsed_s), 1),
         "initialLoss": round(initial_loss, 4),
         "finalLoss": round(final_loss, 4),

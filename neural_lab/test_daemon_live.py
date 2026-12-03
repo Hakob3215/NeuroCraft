@@ -1,114 +1,116 @@
-import os
+"""
+Live HTTP integration tests for NeuroCraft v3 NeuralDaemon endpoints.
+"""
+
+import base64
 import sys
-import asyncio
 import unittest
+from pathlib import Path
+
+import numpy as np
 import torch
-from aiohttp import web
 from aiohttp.test_utils import AioHTTPTestCase
 
-sys.path.insert(0, os.path.dirname(__file__))
-from neural_daemon import NeuralStackServer
+ROOT_DIR = Path(__file__).resolve().parent.parent.parent
+if str(ROOT_DIR) not in sys.path:
+    sys.path.insert(0, str(ROOT_DIR))
 
-# Initialize once across all test methods
-shared_server = None
+from neural_lab.neural_daemon import NeuralStackServer, build_app
 
-class TestNeuralDaemonEndpoints(AioHTTPTestCase):
-    @classmethod
-    def setUpClass(cls):
-        global shared_server
-        if shared_server is None:
-            shared_server = NeuralStackServer(slm_model_id="Qwen/Qwen2.5-Coder-1.5B-Instruct", load_slm=True)
-            shared_server.initialize_models()
-        super().setUpClass()
 
+class TestNeuralDaemonLiveV3(AioHTTPTestCase):
     async def get_application(self):
-        self.server = shared_server
-        app = web.Application()
-        app.router.add_get("/health", self.server.handle_health)
-        app.router.add_post("/reflex", self.server.handle_reflex)
-        app.router.add_post("/chunk_scan", self.server.handle_chunk_scan)
-        app.router.add_post("/llm/chat", self.server.handle_llm_chat)
-        app.router.add_post("/vla/predict", self.server.handle_vla_predict)
-        app.router.add_post("/dqn_sparring/predict", self.server.handle_dqn_sparring_predict)
-        app.router.add_post("/pause_slm", self.server.handle_pause_slm)
-        app.router.add_post("/reload_adapter", self.server.handle_reload_adapter)
-        return app
+        self.neural_server = NeuralStackServer(skip_llm=False)
+        self.neural_server.load_models()
+        return build_app(self.neural_server)
 
-    async def test_01_health(self):
+    async def tearDownAsync(self):
+        await super().tearDownAsync()
+        if getattr(self, "neural_server", None) is not None:
+            import gc
+            if self.neural_server.brain3_model is not None:
+                del self.neural_server.brain3_model
+                self.neural_server.brain3_model = None
+            if self.neural_server.motor_policy is not None:
+                del self.neural_server.motor_policy
+                self.neural_server.motor_policy = None
+            gc.collect()
+            if torch.cuda.is_available():
+                torch.cuda.empty_cache()
+
+    async def test_01_full_v3_daemon_lifecycle(self):
+        # 1. Health + VRAM check
         resp = await self.client.request("GET", "/health")
         self.assertEqual(resp.status, 200)
         data = await resp.json()
         self.assertEqual(data["status"], "ok")
-        self.assertIn("vram_allocated_mb", data)
-        print("✓ Health check endpoint verified:", data["device"])
+        self.assertEqual(data["version"], "v3")
+        self.assertTrue(data["motor_loaded"])
+        self.assertTrue(data["brain3_loaded"])
+        self.assertLessEqual(data["vram_peak_mb"], 6144.0)
 
-    async def test_02_reflex(self):
+        # 2. Motor feasibility (must NOT mutate bot_hidden) + step + reset
+        vox = np.zeros((15, 15, 15), dtype="<u2")
+        vox[7, 6, 7] = 1
         payload = {
-            "voxels": [0] * 3375,
-            "entities": [{"name": "creeper", "rx": 2.0, "ry": 0.0, "rz": 1.0, "distance": 2.2, "isHostile": True}],
-            "bot_state": {"health": 20.0, "food": 20.0, "onGround": True}
+            "bot_id": "LiveTestBot",
+            "proprio20": [0.0] * 20,
+            "voxels_b64": base64.b64encode(vox.tobytes()).decode("ascii"),
+            "entities": [[0.0] * 12 for _ in range(16)],
+            "goal_spec": {
+                "skill_type": "mine",
+                "target_name": "oak_log",
+                "target_rel_pos": [0.2, 0.0, 0.3, 0.1, 1.0],
+            },
+            "explore": False,
         }
-        resp = await self.client.request("POST", "/reflex", json=payload)
-        self.assertEqual(resp.status, 200)
-        data = await resp.json()
-        self.assertIn("aim_delta", data)
-        self.assertIn("actions", data)
-        self.assertIn("hazard_urgency", data)
-        print(f"✓ Reflex endpoint verified (latency: {data['latency_ms']}ms)")
+        resp_f = await self.client.request("POST", "/motor/feasibility", json=payload)
+        self.assertEqual(resp_f.status, 200)
+        df = await resp_f.json()
+        self.assertIn("state_value", df)
+        self.assertIn("feasibility", df)
+        self.assertNotIn("LiveTestBot", self.neural_server.bot_hidden)
 
-    async def test_03_chunk_scan(self):
-        payload = {"sparse_blocks": [{"dx": 0, "dy": -1, "dz": 0, "name": "stone"}]}
-        resp = await self.client.request("POST", "/chunk_scan", json=payload)
-        self.assertEqual(resp.status, 200)
-        data = await resp.json()
-        self.assertIn("recommended_build_offset", data)
-        self.assertIn("flatness_confidence", data)
-        print(f"✓ Chunk scan endpoint verified (latency: {data['latency_ms']}ms)")
+        resp_s = await self.client.request("POST", "/motor/step", json=payload)
+        self.assertEqual(resp_s.status, 200)
+        ds = await resp_s.json()
+        for key in ("delta_yaw", "delta_pitch", "move_x", "move_z", "jump", "attack", "hotbar_slot"):
+            self.assertIn(key, ds)
+        self.assertIn("LiveTestBot", self.neural_server.bot_hidden)
 
-    async def test_04_llm_chat(self):
-        payload = {
-            "system_prompt": "You are a helpful Minecraft AI assistant. Respond with valid JSON.",
-            "user_prompt": "Respond with {\"action\": \"idle\"}",
-            "max_new_tokens": 40
+        resp_r = await self.client.request("POST", "/motor/reset", json={"bot_id": "LiveTestBot"})
+        self.assertEqual(resp_r.status, 200)
+        self.assertNotIn("LiveTestBot", self.neural_server.bot_hidden)
+
+        # 3. Brain 3 plan (/brain3/plan & /llm/chat)
+        plan_payload = {
+            "system_prompt": "Respond strictly in JSON.",
+            "user_prompt": 'Output {"skill_type":"mine","target":"oak_log"}.',
+            "max_new_tokens": 32,
+            "temperature": 0.1,
+            "do_sample": False,
         }
-        resp = await self.client.request("POST", "/llm/chat", json=payload)
-        self.assertEqual(resp.status, 200)
-        data = await resp.json()
-        self.assertIn("content", data)
-        self.assertIn("tokens_generated", data)
-        self.assertIn("tokens_per_sec", data)
-        print(f"✓ LLM chat endpoint verified: generated {data['tokens_generated']} tokens in {data['latency_ms']}ms ({data['tokens_per_sec']} tok/s)")
+        resp_b3 = await self.client.request("POST", "/brain3/plan", json=plan_payload)
+        self.assertEqual(resp_b3.status, 200)
+        db3 = await resp_b3.json()
+        self.assertIn("content", db3)
+        self.assertGreater(db3["tokens_generated"], 0)
+        self.assertNotIn("latent_h", db3)
 
-    async def test_05_vla_predict(self):
-        payload = {
-            "system_prompt": "You are NeuroAgent companion. Respond using native action tokens.",
-            "user_prompt": "Look out, creeper nearby!",
-            "proprioception": [0.0] * 24,
-            "max_new_tokens": 30
-        }
-        resp = await self.client.request("POST", "/vla/predict", json=payload)
-        self.assertEqual(resp.status, 200)
-        data = await resp.json()
-        self.assertIn("motor_controls", data)
-        self.assertIn("intent", data)
-        mc = data["motor_controls"]
-        self.assertIn("delta_yaw", mc)
-        self.assertIn("action_chunk", mc)
-        self.assertEqual(len(mc["action_chunk"]), 8)
-        print(f"✓ VLA predict verified: 8-tick continuous motor chunk generated in {data['latency_ms']}ms")
-
-    async def test_06_pause_and_reload(self):
-        resp_pause = await self.client.request("POST", "/pause_slm")
+        # 4. Pause + reload cycle
+        resp_pause = await self.client.request("POST", "/pause_brain3")
         self.assertEqual(resp_pause.status, 200)
-        data_pause = await resp_pause.json()
-        self.assertEqual(data_pause["status"], "paused")
-        print(f"✓ Pause SLM verified: VRAM allocated = {data_pause['vram_allocated_mb']} MiB")
+        dp = await resp_pause.json()
+        self.assertEqual(dp["status"], "paused")
+        self.assertIsNone(self.neural_server.brain3_model)
 
-        resp_reload = await self.client.request("POST", "/reload_adapter")
+        resp_reload = await self.client.request("POST", "/reload_models")
         self.assertEqual(resp_reload.status, 200)
-        data_reload = await resp_reload.json()
-        self.assertEqual(data_reload["status"], "ok")
-        print(f"✓ Reload adapter verified: SLM device = {data_reload['slm_device']}, VRAM = {data_reload['vram_allocated_mb']} MiB")
+        dr = await resp_reload.json()
+        self.assertEqual(dr["status"], "ok")
+        self.assertIsNotNone(self.neural_server.brain3_model)
+        self.assertIsNotNone(self.neural_server.motor_policy)
 
-if __name__ == '__main__':
+
+if __name__ == "__main__":
     unittest.main()

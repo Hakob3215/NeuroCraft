@@ -679,15 +679,6 @@ Suggested parameters: ${JSON.stringify(requiredParameters)}`;
       };
     }
 
-    if (lower.includes('neural scan') || lower.includes('chunk scan') || lower.includes('gpu scan')) {
-      return {
-        thought: 'Fast-path: Running RTX 5060 64x64x64 volumetric neural chunk scan.',
-        speechResponse: 'Running a 3D neural chunk scan on the GPU!',
-        goalCompleted: true,
-        toolCall: { name: 'neural_chunk_scan', arguments: { radius: 32 } },
-      };
-    }
-
     return null;
   }
 
@@ -762,6 +753,7 @@ Nearby Blocks: [${blocksShort}]
 Recent Actions: [${historyString}]
 Tools:
 ${toolLines}
+Use "lookup_recipe" if unsure about any crafting/smelting recipe. You may emit "toolCall" or structured "subGoal".
 Respond ONLY with valid JSON.`;
   }
 
@@ -793,6 +785,7 @@ Core Execution Rules:
 - COMBAT & HUNTING: Always use "engage_combat" to attack, hunt, or kill BOTH hostile mobs (zombie, skeleton, spider, creeper, wither_skeleton) AND passive animals (cow, sheep, pig, chicken). Pass "targetType" (e.g. "cow", "spider", "creeper", "wither_skeleton", "hostile") and "count" (e.g. count: 5 when asked to kill 5 cows or 5 spiders) so all targets are hunted and their drops collected in a SINGLE tool call! NEVER synthesize a separate hunt_animal tool.
 - BUILT-IN SURVIVAL SKILLS: Use "collect_dropped_items" to pick up dropped items/gear on the ground, "tame_animal" to tame wolves/cats/parrots, and "pillar_up" to pillar vertically.
 - PLAYER USERNAMES: When calling "come_here", "follow_player", or "give_item_to_player", always pass the actual player username (e.g. from the chat speaker or entity username), NEVER the literal word "player".
+- RECIPE LOOKUPS: Use read-only "lookup_recipe" whenever unsure of exact crafting/smelting ingredients or counts instead of guessing.
 - CONCISE OUTPUT: Keep "thought" to 1 short tactical sentence (<15 words). Only include "planSteps" when starting a brand-new 3+ step goal.
 
 Output JSON Schema (CognitiveDecision):
@@ -800,9 +793,15 @@ Output JSON Schema (CognitiveDecision):
   "thought": "Concise 1-sentence tactical reasoning (<15 words)",
   "speechResponse": "Optional natural in-game chat message (keep concise; omit on routine intermediate loop steps)",
   "activeGoal": "String describing the overarching goal if multi-step",
-  "goalCompleted": false, // Set false when more steps are needed after this toolCall; set true ONLY when the entire goal is finished!
+  "goalCompleted": false, // Set false when more steps are needed after this toolCall/subGoal; set true ONLY when the entire goal is finished!
   "planSteps": ["Step 1...", "Step 2..."],
   "rememberLandmark": { "name": "home_base", "position": { "x": 0, "y": 64, "z": 0 } },
+  "subGoal": { // Optional structured 20Hz motor sub-goal compiled for Brain 2 -> Brain 1
+    "skill_type": "combat|mine|place_or_bridge|navigate|interact|flee|explore",
+    "target_block_or_entity": "optional canonical name",
+    "target_pos": { "x": 0, "y": 64, "z": 0 },
+    "success_predicate": "optional short criterion"
+  },
   "toolCall": { "name": "tool_name", "arguments": { ... } },
   "synthesizeRequest": { // ONLY use if no existing tool can perform the required step
     "desiredToolName": "snake_case_name",

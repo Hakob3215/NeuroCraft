@@ -38,12 +38,8 @@ NEURAL_DAEMON_PY = ROOT_DIR / "neural_lab" / "neural_daemon.py"
 RESULTS_DIR = ROOT_DIR / "neural_lab" / "results"
 SUMMARY_PATH = RESULTS_DIR / "train_all_summary.json"
 TURNTABLE_RECORD_STATE_PATH = RESULTS_DIR / "last_turntable_record.json"
-TURNTABLE_STAGING_DIR = ROOT_DIR / "scratch" / "turntable_periodic"
+TURNTABLE_STAGING_DIR = RESULTS_DIR / "turntable_staging"
 RENDER_TURNTABLE_PY = ROOT_DIR / "neural_lab" / "render_turntable_videos.py"
-LATENT_CACHES = [
-    RESULTS_DIR / "cached_motor_latents.pt",
-    RESULTS_DIR / "cached_survival_latents.pt",
-]
 
 
 def parse_until_deadline(until_str: str, now_dt: Optional[dt.datetime] = None) -> dt.datetime:
@@ -119,16 +115,6 @@ def _compile_ts_suite() -> None:
             raise RuntimeError(f"TypeScript compilation failed for {cfg} (exit {res.returncode})")
 
 
-def _invalidate_latent_caches() -> None:
-    for p in LATENT_CACHES:
-        if p.exists():
-            try:
-                p.unlink()
-                print(f"[train_all] Invalidated latent cache: {p.name} (will refresh from updated SLM)")
-            except Exception as e:
-                print(f"[train_all] Notice removing {p.name}: {e}")
-
-
 def _hours_since_last_turntable() -> float:
     if not TURNTABLE_RECORD_STATE_PATH.exists():
         return 1e9
@@ -152,15 +138,15 @@ def _run_periodic_turntable_capture() -> bool:
             d.mkdir(parents=True, exist_ok=True)
 
         subprocess.run(
-            [str(PYTHON_BIN), "neural_lab/train_lockstep_motor.py", "--bench-only", "--arenas", "16", "--total-chunks", "4096", "--record-replays", str(exp_dir)],
+            [str(PYTHON_BIN), "neural_lab/train_lockstep_motor.py", "--bench-only", "--arenas", "16", "--total-steps", "4096", "--record-replays", str(exp_dir)],
             cwd=str(ROOT_DIR), check=False,
         )
         subprocess.run(
-            [str(PYTHON_BIN), "neural_lab/train_lockstep_motor.py", "--deterministic", "--bench-only", "--arenas", "8", "--total-chunks", "1024", "--record-replays", str(det_dir)],
+            [str(PYTHON_BIN), "neural_lab/train_lockstep_motor.py", "--deterministic", "--bench-only", "--arenas", "8", "--total-steps", "1024", "--record-replays", str(det_dir)],
             cwd=str(ROOT_DIR), check=False,
         )
         subprocess.run(
-            [str(PYTHON_BIN), "neural_lab/train_lockstep_survival.py", "--bench-only", "--bots", "4", "--total-chunks", "512", "--record-replays", str(surv_dir)],
+            [str(PYTHON_BIN), "neural_lab/train_lockstep_survival.py", "--bench-only", "--bots", "4", "--total-steps", "512", "--record-replays", str(surv_dir)],
             cwd=str(ROOT_DIR), check=False,
         )
         res = subprocess.run(
@@ -368,7 +354,7 @@ def main() -> int:
                     _stop_proc(daemon_proc, "neural_daemon")
                     daemon_proc = None
                     time.sleep(2.0)
-                _invalidate_latent_caches()
+                # v3 uses frozen GoalSpec conditioning — no latent cache invalidation needed!
             elif not interrupted and args.agent_iters > 0 and plan["lockstep_minutes"] == 0 and plan["survival_minutes"] == 0:
                 print("[train_all] Remaining time below --agent-min-minutes and continuous weights are 0; stopping cleanly.")
                 break

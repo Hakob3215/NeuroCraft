@@ -751,7 +751,7 @@ export async function main(): Promise<void> {
   const rlScript = path.resolve(process.cwd(), 'minebench', 'rl_trainer.py');
   if (fs.existsSync(venvPython) && fs.existsSync(rlScript)) {
     try {
-      console.log(`\n[MINEbench RL] Training RTX 5060 VoxelReflexPolicy (PPO) + GRPO on REAL Headless Server Transitions...`);
+      console.log(`\n[MINEbench RL] Curating GRPO/DPO Verified Trajectories for Stage-2 Brain 3...`);
       const stdout = execFileSync(venvPython, [rlScript], {
         encoding: 'utf-8',
         timeout: 120000,

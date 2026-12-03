@@ -66,54 +66,59 @@ export const HOSTILE_MOBS = new Set([
   'end_crystal',
 ]);
 
-const NOTABLE_BLOCKS = new Set([
-  'oak_log',
-  'spruce_log',
-  'birch_log',
-  'jungle_log',
-  'acacia_log',
-  'dark_oak_log',
-  'cherry_log',
-  'mangrove_log',
-  'crafting_table',
-  'furnace',
-  'blast_furnace',
-  'chest',
-  'coal_ore',
-  'deepslate_coal_ore',
-  'iron_ore',
-  'deepslate_iron_ore',
-  'copper_ore',
-  'gold_ore',
-  'diamond_ore',
-  'deepslate_diamond_ore',
+// Non-blind Perception: exclude only ubiquitous bulk terrain/foliage so ANY block in MC 1.20.4
+// (pumpkins, spawners, workstations, chests, portals, ores, debris, hazards) is surfaced to Brain 3.
+const BULK_TERRAIN_BLOCKS = new Set([
+  'air',
+  'cave_air',
+  'void_air',
   'stone',
-  'cobblestone',
-  'sand',
+  'granite',
+  'diorite',
+  'andesite',
+  'tuff',
+  'deepslate',
   'dirt',
-  'farmland',
-  'wheat',
-  'lever',
-  'gold_block',
-  'emerald_block',
-  'obsidian',
-  'water',
-  'lava',
-  'campfire',
-  'soul_campfire',
-  'grindstone',
-  'ancient_debris',
-  'pumpkin',
-  'carved_pumpkin',
-  'tnt',
-  'nether_portal',
-  'smoker',
-  'anvil',
-  'enchanting_table',
-  'brewing_stand',
-  'beacon',
-  'barrel',
-  'spawner',
+  'coarse_dirt',
+  'rooted_dirt',
+  'podzol',
+  'mycelium',
+  'grass_block',
+  'sand',
+  'red_sand',
+  'gravel',
+  'bedrock',
+  'snow',
+  'snow_block',
+  'ice',
+  'packed_ice',
+  'blue_ice',
+  'netherrack',
+  'basalt',
+  'blackstone',
+  'end_stone',
+  'oak_leaves',
+  'spruce_leaves',
+  'birch_leaves',
+  'jungle_leaves',
+  'acacia_leaves',
+  'dark_oak_leaves',
+  'mangrove_leaves',
+  'cherry_leaves',
+  'azalea_leaves',
+  'flowering_azalea_leaves',
+  'short_grass',
+  'tall_grass',
+  'grass',
+  'fern',
+  'large_fern',
+  'dead_bush',
+  'dandelion',
+  'poppy',
+  'seagrass',
+  'tall_seagrass',
+  'kelp',
+  'kelp_plant',
 ]);
 
 function getCompassDirection(dx: number, dz: number): string {
@@ -257,10 +262,21 @@ export class System1BotController {
   private lastBlockScanTick = -100;
   private lastBlockScanPos: Vec3 | null = null;
   private activeMotorTargetPos: Vec3 | null = null;
+  private activeTargetBlockName: string | null = null;
   private disconnectHandlers: Array<(reason: string) => void> = [];
 
   public setActiveMotorTarget(targetPos: Vec3 | null): void {
     this.activeMotorTargetPos = targetPos ? targetPos.clone() : null;
+  }
+
+  public setActiveTargetBlock(blockName: string | null): void {
+    this.activeTargetBlockName = blockName
+      ? String(blockName).replace(/^minecraft:/i, '').trim().toLowerCase()
+      : null;
+  }
+
+  public getActiveTargetBlock(): string | null {
+    return this.activeTargetBlockName;
   }
 
   public getActiveMotorTarget(): Vec3 | null {
@@ -839,7 +855,11 @@ export class System1BotController {
         for (let dz = -radius; dz <= radius; dz += Math.abs(dz) <= 8 ? 1 : 2) {
           const pos = center.offset(dx, dy, dz);
           const block = this.bot.blockAt(pos);
-          if (!block || !NOTABLE_BLOCKS.has(block.name)) continue;
+          if (!block) continue;
+          const isActiveTarget = Boolean(
+            this.activeTargetBlockName && block.name === this.activeTargetBlockName
+          );
+          if (BULK_TERRAIN_BLOCKS.has(block.name) && !isActiveTarget) continue;
 
           const dist = Number(this.bot.entity.position.distanceTo(pos).toFixed(1));
           const isExposed = hasAirNeighbor(this.bot, pos);
@@ -1158,8 +1178,7 @@ export class System1BotController {
   }
 
   /**
-   * Executes up to `maxTicks` from the 211.4M Multi-Modal Action Transformer via /act/chunk
-   * and returns whether the neural daemon executed the chunk plus motor outcome counters.
+   * Executes up to `maxTicks` of 1-tick closed-loop 20Hz motor control via Brain 1 (/motor/step).
    */
   public async executeNeuralMotorStep(
     prompt: string,
@@ -1176,27 +1195,64 @@ export class System1BotController {
     if (!this.bot?.entity || !this.vlaClient) {
       return { executed: false, executedTicks: 0, strikes: 0, bowReleases: 0, reachedTarget: false };
     }
+    let executedTicks = 0;
+    let strikes = 0;
+    let bowReleases = 0;
+    let reachedTarget = false;
+    const pLower = (prompt || '').toLowerCase();
+    const skillType =
+      options?.skillType ||
+      (pLower.includes('flee') || pLower.includes('kite')
+        ? 'flee'
+        : pLower.includes('combat') || pLower.includes('attack') || pLower.includes('shoot') || pLower.includes('slay')
+          ? 'combat'
+          : pLower.includes('bridge') || pLower.includes('place')
+            ? 'place_or_bridge'
+            : pLower.includes('mine') || pLower.includes('dig') || pLower.includes('gather')
+              ? 'mine'
+              : targetPos
+                ? 'navigate'
+                : 'explore');
+
     try {
-      const motorControls = await this.vlaClient.predictActionChunk(prompt, this.bot, targetPos);
-      if (motorControls?.action_chunk && motorControls.action_chunk.length > 0) {
-        const res = await this.vlaClient.executeMotorActionChunk(
-          this.bot,
-          motorControls.action_chunk,
-          targetPos,
-          maxTicks,
-          options
-        );
-        return { executed: true, ...res };
+      for (let t = 0; t < Math.max(1, maxTicks); t++) {
+        if (!this.bot?.entity || options?.abortSignal?.aborted) break;
+        if (options?.stopWhenNearPos && this.bot.entity.position) {
+          const sp = options.stopWhenNearPos;
+          const hDist = Math.hypot(sp.pos.x - this.bot.entity.position.x, sp.pos.z - this.bot.entity.position.z);
+          const vDist = Math.abs(sp.pos.y - this.bot.entity.position.y);
+          if (hDist <= sp.range && vDist <= Math.max(1.8, sp.range)) {
+            reachedTarget = true;
+            break;
+          }
+        }
+
+        const goalSpec =
+          options?.goalSpec ||
+          this.vlaClient.buildGoalSpec({
+            skillType,
+            targetName: options?.targetName || null,
+            botPos: this.bot.entity.position,
+            targetPos: targetPos || null,
+          });
+
+        const act = await this.vlaClient.stepMotorPolicy(this.bot, goalSpec);
+        if (!act) {
+          return { executed: executedTicks > 0, executedTicks, strikes, bowReleases, reachedTarget };
+        }
+        const res = await this.vlaClient.executeSingleTickAction(this.bot, act, options);
+        executedTicks++;
+        strikes += res.strikes;
+        bowReleases += res.bowReleases;
       }
-      return { executed: false, executedTicks: 0, strikes: 0, bowReleases: 0, reachedTarget: false };
+      return { executed: executedTicks > 0, executedTicks, strikes, bowReleases, reachedTarget };
     } catch {
-      return { executed: false, executedTicks: 0, strikes: 0, bowReleases: 0, reachedTarget: false };
+      return { executed: executedTicks > 0, executedTicks, strikes, bowReleases, reachedTarget };
     }
   }
 
   /**
-   * Queries the 80.8M Action Chunking Transformer via fast lock-free /act/chunk (~1.5ms)
-   * to execute continuous motor trajectory ticks oriented cleanly toward the optional targetPos.
+   * Executes up to `maxTicks` of 1-tick closed-loop 20Hz motor control via Brain 1 (/motor/step).
    */
   public async executeNeuralMotorChunk(
     prompt: string,

@@ -11,6 +11,7 @@ import { HumanIdleSimulator } from './idleFsm';
 import { SpeculativePrefetcher } from './speculative';
 import { registerBaseMCPTools } from './skills/baseSkills';
 import { logVerbose } from '../logger';
+import { TacticalExecutive } from './tacticalExecutive';
 
 /**
  * System 2: PIANO Cognitive Controller & Autonomous Multi-Step Goal Engine.
@@ -22,6 +23,7 @@ export class CognitiveController {
   public readonly mcpServer: NeuroCraftMCPServer;
   public readonly memory: EpisodicMemoryStore;
   public readonly llm: UnifiedLLMClient;
+  public readonly executive: TacticalExecutive;
   public readonly toolFactory: SelfSynthesizingToolFactory;
   public readonly metaAgent: HighLevelMetaAgent;
   public readonly chatEngine: HumanizedChatEngine;
@@ -31,6 +33,7 @@ export class CognitiveController {
   private activeAbortController: AbortController | null = null;
   private activeGoal: string | null = null;
   private stepHistory: ExecutedStepRecord[] = [];
+  private pendingHazardInterrupt: ReflexInterruptEvent | null = null;
   private goalLoopId = 0;
 
   constructor(private readonly system1: System1BotController) {
@@ -40,6 +43,26 @@ export class CognitiveController {
     this.mcpServer = new NeuroCraftMCPServer(this.registry);
     this.memory = new EpisodicMemoryStore();
     this.llm = new UnifiedLLMClient();
+    this.executive = new TacticalExecutive({
+      getBot: () => this.system1.bot,
+      getWorldState: () => this.system1.getLatestWorldState(),
+      setActiveMotorTarget: (pos) => {
+        if (!pos) {
+          this.system1.setActiveMotorTarget(null);
+          return;
+        }
+        const { Vec3 } = require('vec3');
+        this.system1.setActiveMotorTarget(new Vec3(pos.x, pos.y, pos.z));
+      },
+      setActiveTargetBlock: (blockName) => this.system1.setActiveTargetBlock(blockName),
+      executeMCPTool: (toolName, args) => this.executeMCPToolCall(toolName, args),
+      vlaClient: this.system1.vlaClient,
+      consumePendingHazard: () => {
+        const h = this.pendingHazardInterrupt;
+        this.pendingHazardInterrupt = null;
+        return h;
+      },
+    });
     this.toolFactory = new SelfSynthesizingToolFactory(this.registry, this.llm);
     this.metaAgent = new HighLevelMetaAgent(
       this.registry,
@@ -68,6 +91,7 @@ export class CognitiveController {
     this.system1.onDisconnect((reason: string) => {
       console.warn(`[CognitiveController] Agent disconnected from Minecraft server (${reason}). Aborting active goal.`);
       this.cancelActiveGoal();
+      this.system1.vlaClient.resetMotorHidden(this.system1.bot?.username || 'NeuroAgent').catch(() => {});
       if (this.activeAbortController) {
         this.activeAbortController.abort();
       }
@@ -94,6 +118,7 @@ export class CognitiveController {
       lower.includes('cancel that')
     ) {
       this.cancelActiveGoal();
+      this.system1.vlaClient.resetMotorHidden(this.system1.bot?.username || 'NeuroAgent').catch(() => {});
       await this.executeMCPToolCall('stop_current_action', {});
       await this.chatEngine.sayHumanized(`Stopped and cleared my active goal, ${speaker}!`);
       return;
@@ -102,6 +127,7 @@ export class CognitiveController {
     // Preempt any running background GoalLoop immediately so it never races with the new player command
     if (this.activeGoal) {
       this.cancelActiveGoal();
+      this.system1.vlaClient.resetMotorHidden(this.system1.bot?.username || 'NeuroAgent').catch(() => {});
     }
 
     const state = this.system1.getLatestWorldState();
@@ -151,7 +177,6 @@ export class CognitiveController {
         'give_item_to_player',
         'inspect_surroundings',
         'scan_area',
-        'neural_chunk_scan',
         'collect_dropped_items',
         'tame_animal',
         'pillar_up',
@@ -190,8 +215,17 @@ export class CognitiveController {
         this.startNewAutonomousGoal(goalDescription, decision);
       } else {
         this.cancelActiveGoal();
-        if (decision.toolCall) {
-          await this.executeMCPToolCall(decision.toolCall.name, decision.toolCall.arguments);
+      this.system1.vlaClient.resetMotorHidden(this.system1.bot?.username || 'NeuroAgent').catch(() => {});
+        if (decision.subGoal || decision.toolCall) {
+          const exec = await this.executive.executeDecision(decision);
+          if (!exec.success && decision.subGoal) {
+            this.memory.recordFailedSubGoal(
+              decision.subGoal.skill_type,
+              decision.subGoal.target_block_or_entity || '',
+              exec.result.summary,
+              this.system1.getLatestWorldState().position
+            );
+          }
         }
       }
     } catch (err: any) {
@@ -231,17 +265,28 @@ export class CognitiveController {
 
     (async () => {
       // Execute Step 1 from the initial decision if present
-      if (initialDecision.toolCall) {
-        const step1Result = await this.executeMCPToolCall(
-          initialDecision.toolCall.name,
-          initialDecision.toolCall.arguments
-        );
+      if (initialDecision.subGoal || initialDecision.toolCall) {
+        const exec1 = await this.executive.executeDecision(initialDecision);
+        const toolLabel = initialDecision.subGoal
+          ? `subgoal:${initialDecision.subGoal.skill_type}`
+          : initialDecision.toolCall!.name;
+        const toolArgs = initialDecision.subGoal
+          ? { ...initialDecision.subGoal }
+          : initialDecision.toolCall!.arguments;
+        if (!exec1.success && initialDecision.subGoal) {
+          this.memory.recordFailedSubGoal(
+            initialDecision.subGoal.skill_type,
+            initialDecision.subGoal.target_block_or_entity || '',
+            exec1.result.summary,
+            this.system1.getLatestWorldState().position
+          );
+        }
         this.stepHistory.push({
           stepNumber: 1,
-          toolName: initialDecision.toolCall.name,
-          args: initialDecision.toolCall.arguments,
-          success: step1Result.success,
-          summary: step1Result.summary,
+          toolName: toolLabel,
+          args: toolArgs,
+          success: exec1.success,
+          summary: exec1.result.summary,
         });
       }
 
@@ -276,21 +321,33 @@ export class CognitiveController {
           this.chatEngine.sayHumanized(nextDecision.speechResponse).catch(() => {});
         }
 
-        if (
+        const hasValidTool =
           nextDecision.toolCall &&
           nextDecision.toolCall.name &&
-          !/^(undefined|null|none)$/i.test(String(nextDecision.toolCall.name).trim())
-        ) {
-          const execRes = await this.executeMCPToolCall(
-            nextDecision.toolCall.name,
-            nextDecision.toolCall.arguments || {}
-          );
+          !/^(undefined|null|none)$/i.test(String(nextDecision.toolCall.name).trim());
+
+        if (nextDecision.subGoal || hasValidTool) {
+          const exec = await this.executive.executeDecision(nextDecision);
+          const toolLabel = nextDecision.subGoal
+            ? `subgoal:${nextDecision.subGoal.skill_type}`
+            : nextDecision.toolCall!.name;
+          const toolArgs = nextDecision.subGoal
+            ? { ...nextDecision.subGoal }
+            : nextDecision.toolCall!.arguments || {};
+          if (!exec.success && nextDecision.subGoal) {
+            this.memory.recordFailedSubGoal(
+              nextDecision.subGoal.skill_type,
+              nextDecision.subGoal.target_block_or_entity || '',
+              exec.result.summary,
+              this.system1.getLatestWorldState().position
+            );
+          }
           this.stepHistory.push({
             stepNumber: stepNum,
-            toolName: nextDecision.toolCall.name,
-            args: nextDecision.toolCall.arguments || {},
-            success: execRes.success,
-            summary: execRes.summary,
+            toolName: toolLabel,
+            args: toolArgs,
+            success: exec.success,
+            summary: exec.result.summary,
           });
         } else if (!nextDecision.goalCompleted) {
           console.log(
@@ -402,10 +459,15 @@ export class CognitiveController {
     console.log(
       `[ReflexInterrupt -> System 2] [${event.severity}] ${event.hazard}: ${event.details}`
     );
+    this.pendingHazardInterrupt = event;
 
     if (event.severity === 'CRITICAL' && this.activeAbortController) {
       this.activeAbortController.abort();
       this.activeAbortController = null;
+    }
+
+    if (event.position && event.severity === 'CRITICAL') {
+      this.memory.recordSpatialLocation('death', event.hazard.toLowerCase(), event.position, event.details);
     }
 
     this.memory.addMemory(

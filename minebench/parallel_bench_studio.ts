@@ -714,7 +714,7 @@ export async function runParallelNPassBenchmarkStudio(): Promise<void> {
       );
       console.log(`  ${rlLossMsg}`);
       if (isNewBest) {
-        console.log(`  ⭐ NEW PEAK RECORD! Checkpoint saved to: neural_lab/checkpoints/voxel_reflex_policy_best.pt`);
+        console.log(`  ⭐ NEW PEAK RECORD! Checkpoint marker: neural_lab/checkpoints/motor_policy_v3_best.pt`);
       }
       console.log(`----------------------------------------------------------------------`);
 

@@ -210,6 +210,27 @@ export interface RegisteredMCPTool {
   embeddingKeywords: string[];
 }
 
+export type SubGoalSkillType =
+  | 'combat'
+  | 'mine'
+  | 'place_or_bridge'
+  | 'navigate'
+  | 'interact'
+  | 'flee'
+  | 'explore';
+
+export interface SubGoalSpec {
+  skill_type: SubGoalSkillType;
+  target_block_or_entity?: string;
+  target_pos?: Vector3D | null;
+  success_predicate?: string;
+  timeout_ticks?: number;
+  mcp_tool_call?: {
+    name: string;
+    arguments: Record<string, any>;
+  };
+}
+
 export interface CognitiveDecision {
   thought: string;
   speechResponse?: string;
@@ -220,6 +241,7 @@ export interface CognitiveDecision {
     name: string;
     position: Vector3D;
   };
+  subGoal?: SubGoalSpec;
   toolCall?: {
     name: string;
     arguments: Record<string, any>;

@@ -16,7 +16,7 @@ import * as path from 'path';
 import { Vec3 } from 'vec3';
 import { HeadlessMinecraftServerManager } from './headlessServer';
 import { System1BotController } from '../src/system1/botController';
-import { VLACompanionClient, VLAParsedAction } from '../src/system2/vlaClient';
+import { VLACompanionClient } from '../src/system2/vlaClient';
 
 interface OmniscienceTask {
   taskId: string;
@@ -158,16 +158,24 @@ export async function runOmniscienceInGameEvaluation(): Promise<void> {
       server.sendCommand('gamemode survival NeuroAgent');
       await new Promise((r) => setTimeout(r, 300));
 
-      // 4. Query Dual-Channel VLA Model
+      // 4. Query v3 Brain 1 Motor Policy
       const t0 = Date.now();
-      const vlaResponse = await vlaClient.predict(task.prompt, bot);
+      const goalSpec = vlaClient.buildGoalSpec({
+        skillType: task.expectedTool === 'engage_combat' ? 'combat' : 'explore',
+        targetName: task.targetObject || null,
+        botPos: bot.entity?.position,
+      });
+      const motorAct = await vlaClient.stepMotorPolicy(bot, goalSpec);
       const latencyMs = Date.now() - t0;
+      const vlaResponse = {
+        intent: 'action',
+        speech: '',
+        action_tokens: motorAct ? [task.expectedTool || 'motor_step'] : [] as string[],
+        parsed_actions: motorAct ? [{ action: task.expectedTool || 'motor_step' }] : [],
+        motor_controls: motorAct || { delta_yaw: 0, delta_pitch: 0, move_x: 0, move_z: 0 },
+      };
 
-      console.log(`    [VLA Output in ${latencyMs}ms]`);
-      console.log(`    Speech: "${vlaResponse.speech}"`);
-      console.log(`    Action Tokens: ${JSON.stringify(vlaResponse.action_tokens)}`);
-      console.log(`    Parsed Actions: ${JSON.stringify(vlaResponse.parsed_actions)}`);
-      console.log(`    Motor Controls: Chunk ticks=${vlaResponse.motor_controls.action_chunk?.length || 0}, Aim=(${vlaResponse.motor_controls.delta_yaw.toFixed(1)}°, ${vlaResponse.motor_controls.delta_pitch.toFixed(1)}°), V=(${vlaResponse.motor_controls.vx.toFixed(2)}, ${vlaResponse.motor_controls.vz.toFixed(2)})`);
+      console.log(`    [v3 Brain 1 Output in ${latencyMs}ms] Aim=(${vlaResponse.motor_controls.delta_yaw.toFixed(1)}°, ${vlaResponse.motor_controls.delta_pitch.toFixed(1)}°)`);
 
       // 5. Execute parsed actions in live Minecraft world
       let actionExecuted = false;

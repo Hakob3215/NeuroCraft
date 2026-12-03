@@ -73,8 +73,6 @@ public class LockstepBotActor extends ServerPlayer {
     public boolean diedThisEpisode = false;
 
     private static final int MINING_GRACE_MAX = 3;
-    private double baseMfYawRad = 0.0;
-    private double baseMfPitchRad = 0.0;
     private int bowChargeTicks = 0;
     private int eatTicks = 0;
     private int placeCooldown = 0;
@@ -186,11 +184,6 @@ public class LockstepBotActor extends ServerPlayer {
         this.chunkKills = 0;
     }
 
-    public void captureTick0AimFrame() {
-        this.baseMfYawRad = StateEncoder.vanillaYRotToMineflayerYaw(this.getYRot());
-        this.baseMfPitchRad = StateEncoder.vanillaXRotToMineflayerPitch(this.getXRot());
-    }
-
     @Override
     public boolean hurt(DamageSource source, float amount) {
         if (this.diedThisEpisode) return false;
@@ -211,7 +204,7 @@ public class LockstepBotActor extends ServerPlayer {
     }
 
     /**
-     * Backward-compatible 10-action overload used by the 7-arena motor gym.
+     * Backward-compatible 10-action overload (swaps slot cyclically if swapSlot=true).
      */
     public void applyMotorStepAndTick(
         double deltaYawDeg,
@@ -225,12 +218,12 @@ public class LockstepBotActor extends ServerPlayer {
         boolean useItem,
         boolean swapSlot
     ) {
-        applyMotorStepAndTick(deltaYawDeg, deltaPitchDeg, vx, vz, jump, sprint, sneak, attack, useItem, swapSlot, false, false);
+        int slotCmd = swapSlot ? ((this.getInventory().selected + 1) % 9) : -1;
+        applyMotorStepAndTick(deltaYawDeg, deltaPitchDeg, vx, vz, jump, sprint, sneak, attack, useItem, false, false, slotCmd);
     }
 
     /**
-     * Applies 1 tick of the 8-tick ActionHead motor chunk using exact Mojang 1.20.4 physics,
-     * including optional extended motor actions (dig_block, drop_item) for open-world survival.
+     * Legacy 12-action overload (boolean swapSlot, digBlock, dropItem).
      */
     public void applyMotorStepAndTick(
         double deltaYawDeg,
@@ -246,15 +239,39 @@ public class LockstepBotActor extends ServerPlayer {
         boolean digBlock,
         boolean dropItem
     ) {
+        int slotCmd = swapSlot ? ((this.getInventory().selected + 1) % 9) : -1;
+        applyMotorStepAndTick(deltaYawDeg, deltaPitchDeg, vx, vz, jump, sprint, sneak, attack, useItem, digBlock, dropItem, slotCmd);
+    }
+
+    /**
+     * Applies 1 tick of v3 closed-loop motor control using exact Mojang 1.20.4 physics.
+     * Action tuple: [dyaw_deg, dpitch_deg, move_x, move_z, jump, sprint, sneak, attack, use_item, dig_block, drop_item, hotbar_slot_cmd].
+     */
+    public void applyMotorStepAndTick(
+        double deltaYawDeg,
+        double deltaPitchDeg,
+        double vx,
+        double vz,
+        boolean jump,
+        boolean sprint,
+        boolean sneak,
+        boolean attack,
+        boolean useItem,
+        boolean digBlock,
+        boolean dropItem,
+        int hotbarSlotCmd
+    ) {
         if (this.diedThisEpisode) return;
         this.syncEquipmentAttributes();
         if (this.placeCooldown > 0) this.placeCooldown--;
 
-        // 1. Apply aim relative to tick-0 camera frame (matching vlaClient.ts executeMotorActionChunk)
+        // 1. Apply 1-tick closed-loop aim relative to CURRENT camera frame (matching vlaClient.ts)
+        double curMfYawRad = StateEncoder.vanillaYRotToMineflayerYaw(this.getYRot());
+        double curMfPitchRad = StateEncoder.vanillaXRotToMineflayerPitch(this.getXRot());
         double clampedDyaw = Math.max(-180.0, Math.min(180.0, Double.isFinite(deltaYawDeg) ? deltaYawDeg : 0.0));
         double clampedDpitch = Math.max(-90.0, Math.min(90.0, Double.isFinite(deltaPitchDeg) ? deltaPitchDeg : 0.0));
-        double targetMfYaw = this.baseMfYawRad + Math.toRadians(clampedDyaw);
-        double targetMfPitch = Math.max(-Math.PI / 2.0, Math.min(Math.PI / 2.0, this.baseMfPitchRad + Math.toRadians(clampedDpitch)));
+        double targetMfYaw = curMfYawRad + Math.toRadians(clampedDyaw);
+        double targetMfPitch = Math.max(-Math.PI / 2.0, Math.min(Math.PI / 2.0, curMfPitchRad + Math.toRadians(clampedDpitch)));
         float newYRot = StateEncoder.mineflayerYawToVanillaYRot(targetMfYaw);
         float newXRot = StateEncoder.mineflayerPitchToVanillaXRot(targetMfPitch);
         this.setYRot(newYRot);
@@ -282,9 +299,9 @@ public class LockstepBotActor extends ServerPlayer {
         this.travel(new Vec3(this.xxa, 0.0, this.zza));
         this.attackStrengthTicker++;
 
-        // 3. Hotbar swap
-        if (swapSlot) {
-            this.getInventory().selected = (this.getInventory().selected + 1) % 9;
+        // 3. Direct hotbar selection (-1 = keep, 0..8 = select slot)
+        if (hotbarSlotCmd >= 0 && hotbarSlotCmd < 9) {
+            this.getInventory().selected = hotbarSlotCmd;
         }
 
         // 4. Melee attack (literal Mojang 1.9+ attack cooldown, knockback & damage)
@@ -504,7 +521,7 @@ public class LockstepBotActor extends ServerPlayer {
         return BuiltInRegistries.ITEM.getKey(main.getItem()).getPath().toLowerCase(Locale.ROOT);
     }
 
-    public int getCrosshairBlockSemanticId() {
+    public int getCrosshairBlockCanonicalId() {
         Vec3 eye = this.getEyePosition();
         Vec3 end = eye.add(this.getLookAngle().scale(4.5));
         BlockHitResult hit = this.level().clip(new ClipContext(eye, end, ClipContext.Block.OUTLINE, ClipContext.Fluid.NONE, this));
@@ -512,7 +529,11 @@ public class LockstepBotActor extends ServerPlayer {
             return 0;
         }
         BlockState state = this.level().getBlockState(hit.getBlockPos());
-        return state.isAir() ? 0 : StateEncoder.mapBlockToSemanticId(state.getBlock());
+        return state.isAir() ? 0 : StateEncoder.mapBlockToCanonicalId(state.getBlock());
+    }
+
+    public int getCrosshairBlockSemanticId() {
+        return getCrosshairBlockCanonicalId();
     }
 
     private void pickupNearbyItems() {

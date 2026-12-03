@@ -8,7 +8,7 @@
  *   4. Tier 3 Dragon Survival Run Dual Score Metric (Progress Depth % + Efficiency %).
  */
 
-import { VLACompanionClient, VLAPredictionResponse } from '../src/system2/vlaClient';
+import { VLACompanionClient, V3MotorAction } from '../src/system2/vlaClient';
 import { evaluateMinebenchEpisode, MinebenchEvaluationSnapshot } from './evaluators';
 import { MINEBENCH_TASKS } from './benchmarkSpec';
 
@@ -65,28 +65,29 @@ function runValidation() {
   assert(mockCombat.parsed_actions[0].target === 'creeper', 'Target parameter identified as creeper');
 
   // ------------------------------------------------------------------
-  // Test 3: Proprioception 24-Dimensional State Alignment
+  // Test 3: Proprioception 20-Dimensional State Alignment (v3)
   // ------------------------------------------------------------------
-  console.log('\n--- Test Suite 3: Proprioception Vector Alignment ---');
+  console.log('\n--- Test Suite 3: Proprioception20 Vector Alignment ---');
   const mockBot: any = {
     health: 18,
     food: 20,
+    oxygenLevel: 20,
     entity: {
       yaw: 1.57,
       pitch: -0.2,
       velocity: { x: 0.1, y: 0.0, z: -0.2 },
       onGround: true,
-      position: { distanceTo: () => 3.2 },
+      position: { x: 0, y: 64, z: 0, distanceTo: () => 3.2 },
     },
     heldItem: { name: 'iron_sword' },
     inventory: { slots: { 45: { name: 'shield' } } },
     entities: {},
   };
 
-  const proprio = client.extractProprioception(mockBot);
-  assert(proprio.length === 24, `Proprioception vector is exactly 24 dimensions (got ${proprio.length})`);
+  const proprio = client.extractProprioception20(mockBot);
+  assert(proprio.length === 20, `Proprioception vector is exactly 20 dimensions (got ${proprio.length})`);
   assert(Math.abs(proprio[0] - 0.9) < 0.01, 'Health correctly normalized (18/20 = 0.9)');
-  assert(proprio[7] === 1.0, 'onGround bit correctly set to 1.0');
+  assert(proprio[8] === 1.0, 'onGround bit correctly set to 1.0');
   assert(proprio[14] === 1.0, 'isSwordEquipped bit set to 1.0');
   assert(proprio[15] === 1.0, 'isShieldEquipped bit set to 1.0');
 
