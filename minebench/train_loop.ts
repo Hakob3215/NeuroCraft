@@ -2335,7 +2335,7 @@ export async function runContinuousTrainingLoop(): Promise<void> {
               let activeChunkPre: {
                 voxels: number[];
                 entities: number[][];
-                proprio24: number[];
+                proprio20: number[];
                 baseYaw: number;
                 basePitch: number;
                 prePhys: ChunkPhysicsSnapshot;
@@ -2359,7 +2359,7 @@ export async function runContinuousTrainingLoop(): Promise<void> {
                   taskId: task.id,
                   toolName,
                   latent_h: stepLatentH,
-                  proprio24: activeChunkPre.proprio24,
+                  proprio20: activeChunkPre.proprio20,
                   voxels: activeChunkPre.voxels,
                   entities: activeChunkPre.entities,
                   aimTargets: ticks.map((t) => [t.dyawDeg, t.dpitchDeg]),
@@ -2376,12 +2376,17 @@ export async function runContinuousTrainingLoop(): Promise<void> {
                 const startYaw = bot.entity?.yaw || 0;
                 const startPitch = bot.entity?.pitch || 0;
                 const activeTargetInit = worker.system1.getActiveMotorTarget?.() || undefined;
-                const initProprio24 =
-                  worker.system1.vlaClient?.extractProprioception?.(bot, activeTargetInit) || new Array(24).fill(0);
+                const initGoalSpec = worker.system1.vlaClient?.buildGoalSpec({
+                  skillType: 'explore',
+                  botPos: bot.entity?.position,
+                  targetPos: activeTargetInit || null,
+                });
+                const initProprio20 =
+                  worker.system1.vlaClient?.extractProprioception20?.(bot, initGoalSpec?.target_block_id || 0) || new Array(20).fill(0);
                 activeChunkPre = {
                   voxels: preRlState.voxels,
                   entities: preRlState.entities,
-                  proprio24: initProprio24.map((v: number) => Number(Number(v || 0).toFixed(4))),
+                  proprio20: initProprio20.map((v: number) => Number(Number(v || 0).toFixed(4))),
                   baseYaw: startYaw,
                   basePitch: startPitch,
                   prePhys: readPhysicsSnap(activeTargetInit || null),
@@ -2399,11 +2404,16 @@ export async function runContinuousTrainingLoop(): Promise<void> {
                       const s = sampleLiveRLTransitionState(worker.system1);
                       if (!s) return;
                       const activeTargetTick = worker.system1.getActiveMotorTarget?.() || undefined;
-                      const p24 = worker.system1.vlaClient?.extractProprioception?.(bot, activeTargetTick) || new Array(24).fill(0);
+                      const tickGoalSpec = worker.system1.vlaClient?.buildGoalSpec({
+                        skillType: 'explore',
+                        botPos: bot.entity?.position,
+                        targetPos: activeTargetTick || null,
+                      });
+                      const p20 = worker.system1.vlaClient?.extractProprioception20?.(bot, tickGoalSpec?.target_block_id || 0) || new Array(20).fill(0);
                       activeChunkPre = {
                         voxels: s.voxels,
                         entities: s.entities,
-                        proprio24: p24.map((v: number) => Number(Number(v || 0).toFixed(4))),
+                        proprio20: p20.map((v: number) => Number(Number(v || 0).toFixed(4))),
                         baseYaw: bot.entity.yaw || 0,
                         basePitch: bot.entity.pitch || 0,
                         prePhys: readPhysicsSnap(activeTargetTick || null),
@@ -2411,9 +2421,9 @@ export async function runContinuousTrainingLoop(): Promise<void> {
                     }
                     const cs: any = bot.controlState || {};
                     const nowMs = Date.now();
-                    const dyawDeg = wrapDeg((bot.entity.yaw || 0) - activeChunkPre.baseYaw);
+                    const dyawDeg = wrapDeg((bot.entity.yaw || 0) - activeChunkPre!.baseYaw);
                     const dpitchDeg = Number(
-                      Math.max(-90, Math.min(90, (((bot.entity.pitch || 0) - activeChunkPre.basePitch) * 180) / Math.PI)).toFixed(2)
+                      Math.max(-90, Math.min(90, (((bot.entity.pitch || 0) - activeChunkPre!.basePitch) * 180) / Math.PI)).toFixed(2)
                     );
                     activeChunkTicks.push({
                       dyawDeg,
@@ -2788,7 +2798,6 @@ export async function runContinuousTrainingLoop(): Promise<void> {
       const venvPython = path.resolve(process.cwd(), 'neural_lab', '.venv', 'Scripts', 'python.exe');
       const rlScript = path.resolve(process.cwd(), 'minebench', 'rl_trainer.py');
       const slmScript = path.resolve(process.cwd(), 'minebench', 'slm_trainer.py');
-      const actScript = path.resolve(process.cwd(), 'neural_lab', 'train_action_head.py');
       let rlLossDelta = '';
       let slmLossDelta = '';
       let slmUpdated = false;
@@ -2882,27 +2891,13 @@ export async function runContinuousTrainingLoop(): Promise<void> {
             }
           }
 
-          // 3. Trigger RTX 5060 211.4M Multi-Modal Action Transformer (ACT) PPO + Stratified Gold Fine-Tuning
+          // 3. Stratified Motor Gold Bank update (offline Brain 1 curriculum/eval handled in Stage 1 Lockstep)
           if (iterationGoldCandidates.length > 0) {
             try {
               const goldStats = updateStratifiedMotorGoldBank(motorGoldPath, iterationGoldCandidates, 180);
               console.log(`[TrainLoop] Stratified Motor Gold Bank updated: ${goldStats.totalSaved} balanced chunks across ${Object.keys(goldStats.perTool).length} tools.`);
             } catch (gErr: any) {
               console.warn(`[TrainLoop] Warning updating Stratified Motor Gold Bank: ${gErr?.message || gErr}`);
-            }
-          }
-          if (fs.existsSync(venvPython) && fs.existsSync(actScript)) {
-            try {
-              const actArgs = [actScript, '--epochs', '3', '--loop', String(iter)];
-              if (isNewBest) actArgs.push('--is-best');
-              const actOut = await runPythonScriptAsync(venvPython, actArgs, 180000);
-              const parsedAct = JSON.parse(actOut.trim().split('\n').pop() || '{}');
-              actAimErrorDeg = typeof parsedAct.aim_error_deg === 'number' ? parsedAct.aim_error_deg : undefined;
-              actDiscreteAccPct =
-                typeof parsedAct.discrete_accuracy_pct === 'number' ? parsedAct.discrete_accuracy_pct : undefined;
-              actLossDelta = `ACT (211.4M): ${parsedAct.initial_loss} -> ${parsedAct.final_loss} (aim err: ${parsedAct.aim_error_deg}°, disc: ${parsedAct.discrete_accuracy_pct}%)`;
-            } catch (err: any) {
-              actLossDelta = `ACT note: ${err.message}`;
             }
           }
         } finally {
@@ -3148,9 +3143,9 @@ export async function runContinuousTrainingLoop(): Promise<void> {
       if (actLossDelta) console.log(`  System 1 (211.4M ACT): ${actLossDelta}`);
       if (slmLossDelta) console.log(`  System 2 (SLM LoRA):   ${slmLossDelta}`);
       const savedSlmLabel = slmUpdated ? ', & slm_minecraft_savant_latest/' : ' (SLM adapter unchanged)';
-      console.log(`  Weights Updated: voxel_reflex_policy_latest.pt, action_head_latest.pt${savedSlmLabel}`);
+      console.log(`  Weights Updated: motor_policy_v3_latest.pt${savedSlmLabel}`);
       if (isNewBest) {
-        console.log(`  ⭐ NEW HIGH SCORE! Saved to: neural_lab/checkpoints/voxel_reflex_policy_best.pt`);
+        console.log(`  ⭐ NEW HIGH SCORE! Best checkpoint: neural_lab/checkpoints/motor_policy_v3_best.pt`);
       }
       console.log(`  (Press Ctrl+C anytime to safely pause and save)`);
       console.log(`----------------------------------------------------------------------\n`);

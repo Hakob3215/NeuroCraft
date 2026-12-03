@@ -31,7 +31,6 @@ import torch
 from torch.utils.data import DataLoader
 from peft import LoraConfig, PeftModel, get_peft_model
 from transformers import AutoModelForCausalLM, AutoTokenizer
-from neural_lab.mc_tokens import register_minecraft_tokens
 from minebench.rl_trainer import VALID_MCP_TOOLS
 
 CHECKPOINT_DIR = ROOT_DIR / "neural_lab" / "checkpoints"
@@ -419,13 +418,8 @@ def train_slm_qlora(
             attn_implementation="sdpa",
         )
 
-    # 2b. Optional Tokenizer Surgery (subword BPE natively encodes action syntax with pretrained semantics)
-    if use_token_surgery:
-        num_added, _ = register_minecraft_tokens(tokenizer, base_model)
-        if num_added > 0:
-            print(f"[SLM Trainer] Registered {num_added} Minecraft special tokens. Vocabulary size: {len(tokenizer)}")
-    else:
-        print(f"[SLM Trainer] Using pristine subword BPE tokenizer ({len(tokenizer)} tokens) preserving pretrained representations.")
+    # 2b. Pristine subword BPE tokenizer preserving pretrained representations
+    print(f"[SLM Trainer] Using pristine subword BPE tokenizer ({len(tokenizer)} tokens) preserving pretrained representations.")
 
     # 3. Setup PEFT LoRA or resume from existing adapter
     latest_adapter = CHECKPOINT_DIR / "slm_minecraft_savant_latest"

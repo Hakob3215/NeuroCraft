@@ -39,6 +39,8 @@ public class ArenaManager {
         public final LockstepBotActor bot;
         public String arenaType = "combat_zombie_skirmish";
         public String toolName = "engage_combat";
+        public String goalSkillType = "combat";
+        public String goalTargetName = "zombie";
         public @Nullable Vec3 goalPos = null;
         public int chunksElapsed = 0;
         public int maxChunks = 35;
@@ -80,9 +82,21 @@ public class ArenaManager {
         }
         arenas.clear();
 
-        // Keep daytime & clear weather so daylight undead helmets work identically to minebench
+        // Keep daytime, clear weather & disable wild mob spawning inside gym arenas
         level.setDayTime(6000);
         level.setWeatherParameters(100000, 0, false, false);
+        level.getGameRules().getRule(net.minecraft.world.level.GameRules.RULE_DOMOBSPAWNING).set(false, server);
+        level.getGameRules().getRule(net.minecraft.world.level.GameRules.RULE_DAYLIGHT).set(false, server);
+        level.getGameRules().getRule(net.minecraft.world.level.GameRules.RULE_WEATHER_CYCLE).set(false, server);
+        List<Entity> staleEntities = new ArrayList<>();
+        for (Entity e : level.getAllEntities()) {
+            if (e != null && !(e instanceof LockstepBotActor)) {
+                staleEntities.add(e);
+            }
+        }
+        for (Entity e : staleEntities) {
+            e.discard();
+        }
 
         // Phase 1: Force-load 4x4 80-block grid centered around spawn (-120,-40,+40,+120 => chunks -9..+8, inside permanent spawn chunks)
         for (int i = 0; i < arenaTypes.size(); i++) {
@@ -107,6 +121,15 @@ public class ArenaManager {
         server.tickServer(() -> false);
         server.tickServer(() -> false);
         server.tickServer(() -> false);
+        List<Entity> loadedStaleEntities = new ArrayList<>();
+        for (Entity e : level.getAllEntities()) {
+            if (e != null && !(e instanceof LockstepBotActor)) {
+                loadedStaleEntities.add(e);
+            }
+        }
+        for (Entity e : loadedStaleEntities) {
+            e.discard();
+        }
         int entityTickingCount = 0;
         for (int i = 0; i < arenaTypes.size(); i++) {
             int ox = ((i % 4) - 2) * ARENA_SPACING + 40;
@@ -198,7 +221,9 @@ public class ArenaManager {
 
     private void setupZombieArena(ArenaSlot s) {
         s.toolName = "engage_combat";
-        s.maxChunks = 35;
+        s.goalSkillType = "combat";
+        s.goalTargetName = "zombie";
+        s.maxChunks = 280;
         buildArenaWalls(s.originX, s.originY, s.originZ);
         s.bot.resetForArena(s.originX + 0.5, s.originY, s.originZ - 4.5, 0.0f, 0.0f);
         s.bot.setItemSlot(EquipmentSlot.MAINHAND, new ItemStack(Items.IRON_SWORD));
@@ -218,7 +243,9 @@ public class ArenaManager {
 
     private void setupSkeletonArena(ArenaSlot s) {
         s.toolName = "engage_combat";
-        s.maxChunks = 40;
+        s.goalSkillType = "combat";
+        s.goalTargetName = "skeleton";
+        s.maxChunks = 320;
         buildArenaWalls(s.originX, s.originY, s.originZ);
         s.bot.resetForArena(s.originX + 0.5, s.originY, s.originZ - 5.5, 0.0f, 0.0f);
         s.bot.setItemSlot(EquipmentSlot.MAINHAND, new ItemStack(Items.IRON_SWORD));
@@ -239,7 +266,9 @@ public class ArenaManager {
 
     private void setupCreeperArena(ArenaSlot s) {
         s.toolName = "engage_combat";
-        s.maxChunks = 35;
+        s.goalSkillType = "combat";
+        s.goalTargetName = "creeper";
+        s.maxChunks = 280;
         buildArenaWalls(s.originX, s.originY, s.originZ);
         s.bot.resetForArena(s.originX + 0.5, s.originY, s.originZ - 4.5, 0.0f, 0.0f);
         s.bot.setItemSlot(EquipmentSlot.MAINHAND, new ItemStack(Items.IRON_SWORD));
@@ -257,7 +286,9 @@ public class ArenaManager {
 
     private void setupSpiderArena(ArenaSlot s) {
         s.toolName = "engage_combat";
-        s.maxChunks = 45;
+        s.goalSkillType = "combat";
+        s.goalTargetName = "spider";
+        s.maxChunks = 360;
         buildArenaWalls(s.originX, s.originY, s.originZ);
         s.bot.resetForArena(s.originX + 0.5, s.originY, s.originZ - 5.5, 0.0f, 0.0f);
         s.bot.setItemSlot(EquipmentSlot.MAINHAND, new ItemStack(Items.IRON_SWORD));
@@ -280,7 +311,9 @@ public class ArenaManager {
 
     private void setupPvpArena(ArenaSlot s) {
         s.toolName = "engage_combat";
-        s.maxChunks = 40;
+        s.goalSkillType = "combat";
+        s.goalTargetName = "zombie";
+        s.maxChunks = 320;
         buildArenaWalls(s.originX, s.originY, s.originZ);
         s.bot.resetForArena(s.originX + 0.5, s.originY, s.originZ - 5.5, 0.0f, 0.0f);
         s.bot.setItemSlot(EquipmentSlot.MAINHAND, new ItemStack(Items.IRON_SWORD));
@@ -303,7 +336,9 @@ public class ArenaManager {
 
     private void setupParkourArena(ArenaSlot s) {
         s.toolName = "navigate_parkour_or_bridge";
-        s.maxChunks = 35;
+        s.goalSkillType = "navigate";
+        s.goalTargetName = "emerald_block";
+        s.maxChunks = 280;
         int ox = s.originX, oy = s.originY, oz = s.originZ;
         // Elevated platforms at oy + 4 with clear void/pit drop underneath
         fill(ox - 1, oy + 3, oz - 1, ox + 1, oy + 3, oz + 1, Blocks.STONE_BRICKS);
@@ -318,7 +353,9 @@ public class ArenaManager {
 
     private void setupBridgeArena(ArenaSlot s) {
         s.toolName = "navigate_parkour_or_bridge";
-        s.maxChunks = 40;
+        s.goalSkillType = "place_or_bridge";
+        s.goalTargetName = "emerald_block";
+        s.maxChunks = 320;
         int ox = s.originX, oy = s.originY, oz = s.originZ;
         // Start ledge + 6-block gap + goal ledge at oy + 4
         fill(ox - 2, oy + 3, oz - 2, ox + 2, oy + 3, oz + 1, Blocks.STONE_BRICKS);
@@ -351,7 +388,7 @@ public class ArenaManager {
      */
     public double evaluateChunkAndUpdateDone(ArenaSlot s) {
         s.chunksElapsed++;
-        double reward = -0.02; // slight step-efficiency pressure
+        double reward = -0.0025; // slight per-tick step-efficiency pressure
 
         if (s.bot.diedThisEpisode) {
             s.done = true;

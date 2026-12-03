@@ -1,7 +1,7 @@
 import { Vec3 } from 'vec3';
 import { DynamicMCPToolRegistry } from '../mcp/toolRegistry';
 import { logVerbose } from '../../logger';
-import { sharedNeuralBridge } from '../../system1/neural/neuralBridge';
+import { lookupRecipe } from '../recipeBook';
 
 /**
  * Safely unwraps string or structured object arguments emitted by SLMs without coercing to "[object Object]".
@@ -4052,80 +4052,34 @@ export function registerBaseMCPTools(registry: DynamicMCPToolRegistry): void {
   );
 
   // ---------------------------------------------------------------------------
-  // 16. NEURAL_CHUNK_SCAN (RTX 5060 64x64x64 Volumetric 3D Scene Transformer)
+  // 16. LOOKUP_RECIPE (Read-Only Vanilla MC 1.20.4 Recipe Book)
   // ---------------------------------------------------------------------------
   registry.registerTool(
     {
-      name: 'neural_chunk_scan',
+      name: 'lookup_recipe',
       description:
-        'Executes a 64x64x64 volumetric 3D terrain & ore scan on the RTX 5060 GPU (~4.8ms) to identify the flattest nearby building pad, richest underground ore vein direction, and cavern/lava hazards.',
+        'Read-only lookup in the official Minecraft 1.20.4 Recipe Book. Returns exact crafting or smelting ingredients, counts, and workstation requirement (2x2 inventory, 3x3 crafting_table, or furnace) without modifying inventory.',
       inputSchema: {
         type: 'object',
         properties: {
-          radius: {
-            type: 'number',
-            description: 'Scan radius around the bot (default: 32 blocks, covering a 64x64x64 volume).',
-            default: 32,
+          itemName: {
+            type: 'string',
+            description: 'Exact Minecraft 1.20.4 item name to look up (e.g. "iron_pickaxe", "bread", "furnace").',
           },
         },
+        required: ['itemName'],
       },
       isSynthesized: false,
-      tags: ['perception', 'neural', 'scan', 'ores', 'building'],
+      tags: ['crafting', 'recipe', 'readonly'],
     },
-    async (args, ctx) => {
-      if (!ctx.bot?.entity) {
-        return { success: false, summary: 'Bot is not spawned.' };
-      }
-      const pos = ctx.bot.entity.position.floored();
-      const sparseBlocks: Array<{ dx: number; dy: number; dz: number; name: string }> = [];
-
-      // Sample key blocks around the bot for the 64x64x64 tensor
-      for (let dx = -16; dx <= 16; dx += 2) {
-        for (let dz = -16; dz <= 16; dz += 2) {
-          for (let dy = -16; dy <= 8; dy += 2) {
-            const b = ctx.bot.blockAt(pos.offset(dx, dy, dz));
-            if (b && b.name !== 'air' && b.name !== 'cave_air') {
-              sparseBlocks.push({ dx, dy, dz, name: b.name });
-            }
-          }
-        }
-      }
-
-      const gpuResult = await sharedNeuralBridge.evaluateChunkScan(sparseBlocks);
-      if (gpuResult) {
-        const buildTarget = {
-          x: Math.round(pos.x + gpuResult.recommended_build_offset.dx),
-          y: Math.round(pos.y + gpuResult.recommended_build_offset.dy),
-          z: Math.round(pos.z + gpuResult.recommended_build_offset.dz),
-        };
-        const oreTarget = {
-          x: Math.round(pos.x + gpuResult.recommended_ore_offset.dx),
-          y: Math.round(pos.y + gpuResult.recommended_ore_offset.dy),
-          z: Math.round(pos.z + gpuResult.recommended_ore_offset.dz),
-        };
-        const summary = `[RTX 5060 Volumetric 64³ Scan in ${gpuResult.latency_ms}ms] Best building site: (${buildTarget.x}, ${buildTarget.y}, ${buildTarget.z}) [flatness=${(
-          gpuResult.flatness_confidence * 100
-        ).toFixed(0)}%]; Richest ore hotspot: (${oreTarget.x}, ${oreTarget.y}, ${oreTarget.z}) [richness=${(
-          gpuResult.ore_richness_score * 100
-        ).toFixed(0)}%]; Hazard score: ${(gpuResult.cavern_hazard_score * 100).toFixed(0)}%.`;
-        return {
-          success: true,
-          summary,
-          data: { ...gpuResult, buildTarget, oreTarget, acceleratedByGpu: true },
-        };
-      }
-
-      // Graceful CPU fallback if Neural Daemon is not running
-      if (typeof ctx.world?.scanAreaTopology === 'function') {
-        const topo = ctx.world.scanAreaTopology(pos.x - 8, pos.z - 8, pos.x + 8, pos.z + 8);
-        return {
-          success: true,
-          summary: `[CPU Fallback Topology Scan] Elevation ${topo.minHeight}..${topo.maxHeight} (median Y=${topo.medianHeight}, isFlat=${topo.isFlat}), obstructions=${topo.obstructionCount}.`,
-          data: { topology: topo, acceleratedByGpu: false },
-        };
-      }
-
-      return { success: false, summary: 'Neither GPU Neural Daemon nor topology scanner available.' };
+    async (args) => {
+      const itemName = pickStrArg(args?.itemName || args?.item || '');
+      const res = lookupRecipe(itemName);
+      return {
+        success: res.found,
+        summary: res.formatted,
+        data: res,
+      };
     }
   );
 

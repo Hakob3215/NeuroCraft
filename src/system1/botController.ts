@@ -1158,8 +1158,7 @@ export class System1BotController {
   }
 
   /**
-   * Executes up to `maxTicks` from the 211.4M Multi-Modal Action Transformer via /act/chunk
-   * and returns whether the neural daemon executed the chunk plus motor outcome counters.
+   * Executes up to `maxTicks` of 1-tick closed-loop 20Hz motor control via Brain 1 (/motor/step).
    */
   public async executeNeuralMotorStep(
     prompt: string,
@@ -1176,27 +1175,64 @@ export class System1BotController {
     if (!this.bot?.entity || !this.vlaClient) {
       return { executed: false, executedTicks: 0, strikes: 0, bowReleases: 0, reachedTarget: false };
     }
+    let executedTicks = 0;
+    let strikes = 0;
+    let bowReleases = 0;
+    let reachedTarget = false;
+    const pLower = (prompt || '').toLowerCase();
+    const skillType =
+      options?.skillType ||
+      (pLower.includes('flee') || pLower.includes('kite')
+        ? 'flee'
+        : pLower.includes('combat') || pLower.includes('attack') || pLower.includes('shoot') || pLower.includes('slay')
+          ? 'combat'
+          : pLower.includes('bridge') || pLower.includes('place')
+            ? 'place_or_bridge'
+            : pLower.includes('mine') || pLower.includes('dig') || pLower.includes('gather')
+              ? 'mine'
+              : targetPos
+                ? 'navigate'
+                : 'explore');
+
     try {
-      const motorControls = await this.vlaClient.predictActionChunk(prompt, this.bot, targetPos);
-      if (motorControls?.action_chunk && motorControls.action_chunk.length > 0) {
-        const res = await this.vlaClient.executeMotorActionChunk(
-          this.bot,
-          motorControls.action_chunk,
-          targetPos,
-          maxTicks,
-          options
-        );
-        return { executed: true, ...res };
+      for (let t = 0; t < Math.max(1, maxTicks); t++) {
+        if (!this.bot?.entity || options?.abortSignal?.aborted) break;
+        if (options?.stopWhenNearPos && this.bot.entity.position) {
+          const sp = options.stopWhenNearPos;
+          const hDist = Math.hypot(sp.pos.x - this.bot.entity.position.x, sp.pos.z - this.bot.entity.position.z);
+          const vDist = Math.abs(sp.pos.y - this.bot.entity.position.y);
+          if (hDist <= sp.range && vDist <= Math.max(1.8, sp.range)) {
+            reachedTarget = true;
+            break;
+          }
+        }
+
+        const goalSpec =
+          options?.goalSpec ||
+          this.vlaClient.buildGoalSpec({
+            skillType,
+            targetName: options?.targetName || null,
+            botPos: this.bot.entity.position,
+            targetPos: targetPos || null,
+          });
+
+        const act = await this.vlaClient.stepMotorPolicy(this.bot, goalSpec);
+        if (!act) {
+          return { executed: executedTicks > 0, executedTicks, strikes, bowReleases, reachedTarget };
+        }
+        const res = await this.vlaClient.executeSingleTickAction(this.bot, act, options);
+        executedTicks++;
+        strikes += res.strikes;
+        bowReleases += res.bowReleases;
       }
-      return { executed: false, executedTicks: 0, strikes: 0, bowReleases: 0, reachedTarget: false };
+      return { executed: executedTicks > 0, executedTicks, strikes, bowReleases, reachedTarget };
     } catch {
-      return { executed: false, executedTicks: 0, strikes: 0, bowReleases: 0, reachedTarget: false };
+      return { executed: executedTicks > 0, executedTicks, strikes, bowReleases, reachedTarget };
     }
   }
 
   /**
-   * Queries the 80.8M Action Chunking Transformer via fast lock-free /act/chunk (~1.5ms)
-   * to execute continuous motor trajectory ticks oriented cleanly toward the optional targetPos.
+   * Executes up to `maxTicks` of 1-tick closed-loop 20Hz motor control via Brain 1 (/motor/step).
    */
   public async executeNeuralMotorChunk(
     prompt: string,

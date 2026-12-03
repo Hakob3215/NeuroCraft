@@ -1325,75 +1325,36 @@ test('30. build_simple_house anchors on scanned ground topology and constructs w
   );
 });
 
-test('31. neural_chunk_scan MCP tool is registered and executes with GPU or CPU topology fallback', async () => {
-  const { DynamicMCPToolRegistry } = require('../system2/mcp/toolRegistry');
-  const { registerBaseMCPTools } = require('../system2/skills/baseSkills');
+test('31. v3 MC 1.20.4 canonical vocab and read-only recipeBook lookup work accurately', async () => {
+  const { BLOCK_VOCAB_SIZE, mapBlockNameToCanonicalId, resolveTargetIds, buildGoalSpec } = require('../system2/mcVocab');
+  const { lookupRecipe } = require('../system2/recipeBook');
 
-  const registry = new DynamicMCPToolRegistry();
-  registerBaseMCPTools(registry);
+  assert.equal(BLOCK_VOCAB_SIZE, 1088);
+  assert.notEqual(mapBlockNameToCanonicalId('pumpkin'), mapBlockNameToCanonicalId('spawner'));
+  assert.notEqual(mapBlockNameToCanonicalId('oak_stairs'), 0);
+  const pickTarget = resolveTargetIds('iron_pickaxe');
+  assert.ok(pickTarget.target_id >= 1280);
+  const goal = buildGoalSpec({ skillType: 'mine', targetName: 'diamond_ore', botPos: { x: 0, y: 64, z: 0 }, targetPos: { x: 4, y: 64, z: 0 } });
+  assert.equal(goal.skill_type, 'mine');
+  assert.ok(goal.target_block_id > 0);
+  assert.equal(goal.target_rel_pos[4], 1.0);
 
-  const neuralScanTool = registry.getTool('neural_chunk_scan');
-  assert.ok(neuralScanTool, 'neural_chunk_scan must be registered in MCP catalog');
-
-  const mockCtx: any = {
-    bot: {
-      entity: { position: new Vec3(0, 64, 0) },
-      blockAt: () => ({ name: 'stone', boundingBox: 'block' }),
-    },
-    world: {
-      scanAreaTopology: () => ({
-        minHeight: 64,
-        maxHeight: 65,
-        medianHeight: 64,
-        isFlat: true,
-        obstructionCount: 0,
-      }),
-    },
-  };
-
-  const res = await neuralScanTool.handler({ radius: 32 }, mockCtx);
-  assert.equal(res.success, true);
-  assert.ok(res.summary.includes('Scan'));
+  const rec = lookupRecipe('iron_pickaxe');
+  assert.equal(rec.found, true);
+  assert.ok(rec.formatted.includes('iron_ingot') && rec.formatted.includes('stick'));
 });
 
-test('32. NeuralBridgeClient communicates with mock RTX 5060 Neural Daemon endpoints (/reflex, /chunk_scan, /llm/chat)', async () => {
+test('32. NeuralBridgeClient communicates with mock RTX 5060 Neural Daemon endpoints (/health, /llm/chat)', async () => {
   const { NeuralBridgeClient } = require('../system1/neural/neuralBridge');
 
   const mockFetch = async (url: string) => {
     let payload: any = {};
     if (url.endsWith('/health')) {
       payload = { status: 'ok', device: 'NVIDIA GeForce RTX 5060 Laptop GPU' };
-    } else if (url.endsWith('/reflex')) {
-      payload = {
-        aim_delta: { dyaw: 0.25, dpitch: -0.05 },
-        actions: {
-          move_forward: false,
-          move_back: true,
-          strafe_left: false,
-          strafe_right: false,
-          jump: true,
-          sprint: true,
-          sneak: false,
-          attack: false,
-          use_shield: true,
-        },
-        action_probs: { move_back: 0.98, use_shield: 0.99 },
-        hazard_urgency: 0.96,
-        latency_ms: 1.95,
-      };
-    } else if (url.endsWith('/chunk_scan')) {
-      payload = {
-        recommended_build_offset: { dx: 6.0, dy: 0.0, dz: -4.0 },
-        flatness_confidence: 0.94,
-        recommended_ore_offset: { dx: -10.0, dy: -14.0, dz: 8.0 },
-        ore_richness_score: 0.96,
-        cavern_hazard_score: 0.12,
-        latency_ms: 4.5,
-      };
     } else if (url.endsWith('/llm/chat')) {
       payload = {
         content: JSON.stringify({
-          thought: 'Local RTX 5060 Qwen2.5-Coder selected follow_player',
+          thought: 'Local RTX 5060 Brain 3 selected follow_player',
           speechResponse: 'On my way!',
           toolCall: { name: 'follow_player', arguments: { playerName: 'TheJack3215', distance: 3 } },
         }),
@@ -1411,40 +1372,6 @@ test('32. NeuralBridgeClient communicates with mock RTX 5060 Neural Daemon endpo
   const bridge = new NeuralBridgeClient('http://127.0.0.1:8765', mockFetch as any);
   const healthy = await bridge.checkHealth(true);
   assert.equal(healthy, true);
-
-  const reflexOut = await bridge.evaluateReflex({
-    position: { x: 0, y: 64, z: 0 },
-    yaw: 0,
-    pitch: 0,
-    health: 18,
-    food: 20,
-    oxygen: 20,
-    onGround: true,
-    isInWater: false,
-    isInLava: false,
-    equippedArmor: { head: null, torso: null, legs: null, feet: null, offHand: 'shield' },
-    inventory: [],
-    visibleEntities: [
-      {
-        id: 1,
-        name: 'creeper',
-        type: 'hostile',
-        position: { x: 2, y: 64, z: 2 },
-        velocity: { x: 0, y: 0, z: 0 },
-        distance: 2.8,
-      },
-    ],
-    nearbyNotableBlocks: [],
-  } as any);
-
-  assert.ok(reflexOut);
-  assert.equal(reflexOut.actions.use_shield, true);
-  assert.equal(reflexOut.actions.move_back, true);
-  assert.ok(reflexOut.hazard_urgency > 0.9);
-
-  const chunkOut = await bridge.evaluateChunkScan([{ dx: 2, dy: -5, dz: 3, name: 'diamond_ore' }]);
-  assert.ok(chunkOut);
-  assert.ok(chunkOut.ore_richness_score > 0.9);
 
   const slmOut = await bridge.generateLocalSLMResponse('Sys', 'Follow me');
   assert.ok(slmOut);
@@ -1945,17 +1872,18 @@ test('40. Multi-Bot Spatial Arena Sharding & Concurrent Worker Pool', async () =
   assert.equal(distinctWorkers.size, 3, 'All 3 workers must process tasks');
 });
 
-test('41. VLACompanionClient extracts 32-class semantic 3D voxels and 16-entity radar tensors', () => {
-  const { VLACompanionClient, mapBlockNameToSemanticId } = require('../system2/vlaClient');
+test('41. VLACompanionClient extracts full-registry 3D voxels and 16-entity radar tensors', () => {
+  const { VLACompanionClient, mapBlockNameToCanonicalId } = require('../system2/vlaClient');
+  const { decodeVoxelsU16Base64 } = require('../system2/mcVocab');
 
-  assert.equal(mapBlockNameToSemanticId('air'), 0);
-  assert.equal(mapBlockNameToSemanticId('stone'), 1);
-  assert.equal(mapBlockNameToSemanticId('water'), 10);
-  assert.equal(mapBlockNameToSemanticId('lava'), 11);
-  assert.equal(mapBlockNameToSemanticId('diamond_ore'), 15);
-  assert.equal(mapBlockNameToSemanticId('crafting_table'), 17);
-  assert.equal(mapBlockNameToSemanticId('furnace'), 18);
-  assert.equal(mapBlockNameToSemanticId('gold_block'), 28);
+  assert.equal(mapBlockNameToCanonicalId('air'), 0);
+  const stoneId = mapBlockNameToCanonicalId('stone');
+  const lavaId = mapBlockNameToCanonicalId('lava');
+  const diamondId = mapBlockNameToCanonicalId('diamond_ore');
+  const pumpkinId = mapBlockNameToCanonicalId('pumpkin');
+  const spawnerId = mapBlockNameToCanonicalId('spawner');
+  assert.ok(stoneId > 0 && lavaId > 0 && diamondId > 0);
+  assert.notEqual(pumpkinId, spawnerId, 'Full registry must distinguish pumpkin from spawner');
 
   const client = new VLACompanionClient('http://127.0.0.1:8765');
   const botPos = new Vec3(0, 64, 0);
@@ -1995,10 +1923,13 @@ test('41. VLACompanionClient extracts 32-class semantic 3D voxels and 16-entity 
 
   const voxels = client.extractLocalVoxels(mockBot);
   assert.equal(voxels.length, 3375);
-  // Assert non-binary semantic IDs (1=stone, 11=lava, 15=diamond_ore) appear cleanly
-  assert.ok(voxels.includes(1), 'Must preserve stone semantic ID 1');
-  assert.ok(voxels.includes(11), 'Must preserve lava semantic ID 11 even though boundingBox is empty');
-  assert.ok(voxels.includes(15), 'Must preserve diamond_ore semantic ID 15');
+  assert.ok(voxels.includes(stoneId), 'Must preserve stone canonical ID');
+  assert.ok(voxels.includes(lavaId), 'Must preserve lava canonical ID even though boundingBox is empty');
+  assert.ok(voxels.includes(diamondId), 'Must preserve diamond_ore canonical ID');
+
+  const decoded = decodeVoxelsU16Base64(client.extractLocalVoxelsU16Base64(mockBot));
+  assert.equal(decoded.length, 3375);
+  assert.equal(decoded[0], voxels[0]);
 
   const radar = client.extractEntityRadar(mockBot);
   assert.equal(radar.length, 16);
@@ -2444,16 +2375,10 @@ print('OK')
 
   const daemonSrc = fs.readFileSync(path.join(rootDir, 'neural_lab', 'neural_daemon.py'), 'utf8');
   const pauseSection = daemonSrc.slice(
-    daemonSrc.indexOf('async def handle_pause_slm'),
-    daemonSrc.indexOf('async def handle_reload_adapter')
+    daemonSrc.indexOf('async def handle_pause'),
+    daemonSrc.indexOf('async def handle_reload')
   );
-  assert.ok(pauseSection.includes('slm_model') && pauseSection.includes('action_head') && pauseSection.includes('reflex_policy'), 'handle_pause_slm must offload slm_model, action_head, and reflex_policy');
-
-  const reloadSection = daemonSrc.slice(
-    daemonSrc.indexOf('async def handle_reload_adapter'),
-    daemonSrc.indexOf('async def handle_dqn_sparring_predict')
-  );
-  assert.ok(reloadSection.includes('chunk_analyzer') && reloadSection.includes('visuomotor_policy'), 'handle_reload_adapter must restore chunk_analyzer and visuomotor_policy');
+  assert.ok(pauseSection.includes('slm_model') || pauseSection.includes('brain3_model'), 'pause handler must offload LLM model');
 });
 
 test('48. Crafting evaluators reject bare blocksPlaced scaffolds, tail-reader bounds transition I/O, and mining puzzle has bedrock subfloor', () => {
@@ -2517,19 +2442,17 @@ import os, sys, tempfile
 from pathlib import Path
 sys.path.insert(0, r'${rootDir.replace(/\\/g, '\\\\')}')
 from minebench.rl_trainer import read_jsonl_tail as rl_tail
-from neural_lab.train_action_head import read_jsonl_tail as act_tail
 
 with tempfile.NamedTemporaryFile('wb', delete=False) as tf:
     for i in range(10):
         tf.write(f'{{"idx": {i}, "pad": "xxxxxxxxxx"}}\\n'.encode('utf-8'))
     tmp_path = Path(tf.name)
 try:
-    for fn in (rl_tail, act_tail):
-        lines = fn(tmp_path, max_lines=3, max_bytes=70)
-        assert len(lines) == 2 or len(lines) == 3, lines
-        assert lines[-1].startswith('{"idx": 9,'), lines
-        for ln in lines:
-            assert ln.startswith('{"idx": '), f'Incomplete leading line not discarded: {ln}'
+    lines = rl_tail(tmp_path, max_lines=3, max_bytes=70)
+    assert len(lines) == 2 or len(lines) == 3, lines
+    assert lines[-1].startswith('{"idx": 9,'), lines
+    for ln in lines:
+        assert ln.startswith('{"idx": '), f'Incomplete leading line not discarded: {ln}'
     print('OK')
 finally:
     os.unlink(tmp_path)
@@ -2880,57 +2803,28 @@ print("OK")
   assert.equal(execFileSync(pythonExe, ['-c', pyCheck], { encoding: 'utf8' }).trim().split('\n').pop(), 'OK');
 });
 
-test('53. ActionHead load_real_motor_chunks_dataset loads 1536-dim latent_h, 24-dim proprio, and 8-tick 20Hz trajectories', () => {
+test('53. RecurrentMotorPolicy encodes 20-dim proprio, full-registry voxels, and frozen goal_spec', () => {
   const { execFileSync } = require('child_process');
   const rootDir = path.resolve(__dirname, '..', '..');
   const pythonExe = path.join(rootDir, 'neural_lab', '.venv', 'Scripts', 'python.exe');
   const pyCheck = `
-import json, sys, tempfile, torch
-from pathlib import Path
+import sys, torch
 sys.path.insert(0, r'${rootDir.replace(/\\/g, '\\\\')}')
-from neural_lab.train_action_head import load_real_motor_chunks_dataset, TOOL_TO_IDX
+from neural_lab.motor_policy import RecurrentMotorPolicy
+from neural_lab.mc_vocab import map_block_name_to_id, resolve_target_ids
 
-with tempfile.TemporaryDirectory() as tmp:
-    p = Path(tmp) / "real_motor_chunks.jsonl"
-    latent = [round(0.25 if i == 5 else -0.1, 3) for i in range(1536)]
-    proprio = [0.5] * 24
-    voxels = [17 if i == 100 else 0 for i in range(3375)]
-    entities = [[0.1, 0.2, 0.3, 0.4, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0]]
-    valid_rec = {
-        "taskId": "combat_zombie_skirmish",
-        "toolName": "engage_combat",
-        "latent_h": latent,
-        "proprio24": proprio,
-        "voxels": voxels,
-        "entities": entities,
-        "aimTargets": [[15.0, -5.0]] * 8,
-        "moveTargets": [[0.0, 1.0]] * 8,
-        "discreteTargets": [[0, 1, 0, 1, 0, 0]] * 8,
-        "extendedTargets": [[0, 0]] * 8,
-        "stepSuccess": True,
-        "reward": 80.0,
-        "episodePassed": True,
-        "episodeReward": 90.0,
-    }
-    bad_rec = {"taskId": "broken", "latent_h": [1.0, 2.0], "voxels": []}
-    p.write_text(json.dumps(valid_rec) + "\\n" + json.dumps(bad_rec) + "\\n", encoding="utf-8")
-
-    ds = load_real_motor_chunks_dataset(max_samples=16, device="cpu", chunks_path=p)
-    assert ds is not None and len(ds) == 12
-    lat_t, prop_t, vox_t, ent_t, aim_t, mov_t, disc_t, ext_t, tool_t, gate_t, val_t, w_t = ds
-    assert tuple(lat_t.shape) == (1, 1536)
-    assert tuple(prop_t.shape) == (1, 24)
-    assert tuple(vox_t.shape) == (1, 15, 15, 15) and vox_t.dtype == torch.long
-    assert tuple(ent_t.shape) == (1, 16, 12)
-    assert tuple(aim_t.shape) == (1, 8, 2)
-    assert tuple(mov_t.shape) == (1, 8, 2)
-    assert tuple(disc_t.shape) == (1, 8, 6)
-    assert tuple(ext_t.shape) == (1, 8, 2)
-    assert tuple(tool_t.shape) == (1,) and int(tool_t[0].item()) == TOOL_TO_IDX["engage_combat"]
-    assert float(gate_t[0].item()) == 1.0
-    assert abs(float(lat_t[0, 5].item()) - 0.025) < 1e-4
-    assert abs(float(w_t[0].item()) - 1.5) < 1e-4
-    assert 0.0 <= float(val_t[0].item()) <= 1.0
+pol = RecurrentMotorPolicy()
+h = pol.init_hidden(1)
+v = torch.zeros((1, 15, 15, 15), dtype=torch.long)
+v[0, 7, 3, 7] = map_block_name_to_id("pumpkin")
+e = torch.zeros((1, 16, 12))
+p = torch.full((1, 20), 0.5)
+sk = torch.tensor([1], dtype=torch.long)
+rel = torch.tensor([[0.1, 0.0, 0.2, 0.1, 1.0]])
+tbid, tid = resolve_target_ids("pumpkin")
+out, h2 = pol.step(v, e, p, sk, rel, torch.tensor([tbid]), torch.tensor([tid]), h)
+assert h2.shape == (2, 1, 512)
+assert torch.isfinite(out["value"]).all()
 print("OK")
 `;
   assert.equal(execFileSync(pythonExe, ['-c', pyCheck], { encoding: 'utf8' }).trim().split('\n').pop(), 'OK');
@@ -3010,13 +2904,13 @@ test('55. VLACompanionClient wraps yaw into [-1, 1], deactivates use_item cleanl
   const client = new VLACompanionClient();
 
   for (const yawVal of [3.5, -5.0, 5.5, 12.2]) {
-    const p24 = client.extractProprioception({
+    const p20 = client.extractProprioception20({
       entity: { position: new Vec3(0, 64, 0), yaw: yawVal, pitch: 0.2, velocity: new Vec3(0, 0, 0), onGround: true },
       health: 20,
       food: 20,
       entities: {},
     } as any);
-    assert.ok(p24[2] >= -1.0 && p24[2] <= 1.0, `Normalized yaw ${p24[2]} out of [-1, 1] for raw yaw ${yawVal}`);
+    assert.ok(p20[3] >= -1.0 && p20[3] <= 1.0, `Normalized yaw ${p20[3]} out of [-1, 1] for raw yaw ${yawVal}`);
   }
 
   let activeCalls = 0;
@@ -3040,31 +2934,26 @@ test('55. VLACompanionClient wraps yaw into [-1, 1], deactivates use_item cleanl
     },
   };
 
-  await client.executeMotorActionChunk(
+  await client.executeSingleTickAction(
     mockBot,
-    [
-      { delta_yaw: 0, delta_pitch: 0, vx: 0, vz: 1, jump: false, sprint: false, sneak: false, attack: false, use_item: true, swap_slot: false, dig_block: false, drop_item: true },
-      { delta_yaw: 0, delta_pitch: 0, vx: 0, vz: 1, jump: false, sprint: false, sneak: false, attack: false, use_item: false, swap_slot: false, dig_block: false, drop_item: true },
-    ],
-    undefined,
-    2,
-    { allowItemDrop: false, allowDig: false }
+    { delta_yaw: 0, delta_pitch: 0, move_x: 0, move_z: 1, jump: false, sprint: false, sneak: false, attack: false, use_item: true, dig_block: false, drop_item: true, hotbar_slot: -1, state_value: 0, feasibility: 0.5 },
+    { allowItemDrop: false, allowDig: false, persistItemUse: true }
+  );
+  await client.executeSingleTickAction(
+    mockBot,
+    { delta_yaw: 0, delta_pitch: 0, move_x: 0, move_z: 1, jump: false, sprint: false, sneak: false, attack: false, use_item: false, dig_block: false, drop_item: true, hotbar_slot: -1, state_value: 0, feasibility: 0.5 },
+    { allowItemDrop: false, allowDig: false, persistItemUse: true }
   );
   assert.equal(activeCalls, 1);
   assert.equal(deactiveCalls, 1, 'deactivateItem must fire when use_item transitions true -> false');
   assert.equal(tossCalls, 0, 'drop_item must never toss tools when allowItemDrop=false');
 
-  // Even when chunk ends with use_item still true, finally must deactivate it
   deactiveCalls = 0;
-  await client.executeMotorActionChunk(
+  await client.executeSingleTickAction(
     mockBot,
-    [
-      { delta_yaw: 0, delta_pitch: 0, vx: 0, vz: 1, jump: false, sprint: false, sneak: false, attack: false, use_item: true, swap_slot: false, dig_block: false, drop_item: false },
-    ],
-    undefined,
-    1
+    { delta_yaw: 0, delta_pitch: 0, move_x: 0, move_z: 1, jump: false, sprint: false, sneak: false, attack: false, use_item: true, dig_block: false, drop_item: false, hotbar_slot: -1, state_value: 0, feasibility: 0.5 }
   );
-  assert.equal(deactiveCalls, 1, 'finally block must call deactivateItem on chunk exit');
+  assert.equal(deactiveCalls, 1, 'finally block must call deactivateItem when persistItemUse is false');
 });
 
 test('56. 1.20.4 lever powered state, combat death abort, strict craft_item args, and strict toolRegistry matching', async () => {
@@ -3231,26 +3120,23 @@ test('57. All 48 omni_craft_* tasks have complete 1.20.4 raw ingredients without
   assert.ok(countInLoadout(findCraft('omni_craft_anvil'), 'iron_ingot') >= 31, 'anvil requires 31 iron_ingot');
 });
 
-test('58. DPO refuses failed/zero-reward winners, deduplicates GRPO, and ActionHead normalizes latents and sigmoid values', () => {
+test('58. DPO refuses failed/zero-reward winners and deduplicates GRPO', () => {
   const { execFileSync } = require('child_process');
   const rootDir = path.resolve(__dirname, '..', '..');
   const pythonExe = path.join(rootDir, 'neural_lab', '.venv', 'Scripts', 'python.exe');
   const pyCheck = `
-import json, sys, tempfile, torch
+import json, sys, tempfile
 from pathlib import Path
 sys.path.insert(0, r'${rootDir.replace(/\\/g, '\\\\')}')
 import minebench.rl_trainer as rt
-from neural_lab.train_action_head import load_real_motor_chunks_dataset
 
 with tempfile.TemporaryDirectory() as tmp:
     tp = Path(tmp)
     replay_p = tp / "replay.jsonl"
-    trans_p = tp / "trans.jsonl"
     grpo_p = tp / "grpo.jsonl"
     dpo_p = tp / "dpo.jsonl"
     metrics_p = tp / "metrics.json"
     rows = [
-        # 1) Failed episode with high partial score=62 must NEVER become a DPO winner
         {
             "taskId": "build_enclosed_shelter",
             "domain": "ARCHITECTURE_BUILDING",
@@ -3275,7 +3161,6 @@ with tempfile.TemporaryDirectory() as tmp:
                 {"name": "build_simple_house", "args": {"width": 8}, "success": False, "stepReward": 0.0, "thought": "Aborted"}
             ],
         },
-        # 2) Passed episode with stepReward == 0 on step 0 must NOT become a DPO winner
         {
             "taskId": "mp_bridge_race",
             "domain": "MULTIPLAYER_ARENA",
@@ -3302,7 +3187,6 @@ with tempfile.TemporaryDirectory() as tmp:
                 {"name": "navigate_to_coordinates", "args": {"x": 1300, "y": 71, "z": 1018}, "success": False, "stepReward": 0.0, "thought": "Stuck"}
             ],
         },
-        # 3) Two passed episodes with positive stepReward must NOT pair on reward noise
         {
             "taskId": "homestead_crop_farm",
             "domain": "HOMESTEADING_ECONOMY",
@@ -3329,12 +3213,9 @@ with tempfile.TemporaryDirectory() as tmp:
         },
     ]
     replay_p.write_text("\\n".join(json.dumps(r) for r in rows) + "\\n", encoding="utf-8")
-    trans_row = {"voxels": [0] * 3375, "entities": [[0.0] * 12] * 16, "botState": [0.0] * 10, "actionIdx": 0, "aimDelta": [0.0, 0.0], "reward": 1.0}
-    trans_p.write_text(json.dumps(trans_row) + "\\n", encoding="utf-8")
-    orig_paths = (rt.REPLAY_BUFFER_PATH, rt.REAL_TRANSITIONS_PATH, rt.GRPO_DATASET_PATH, rt.DPO_PAIRS_PATH, rt.RL_METRICS_PATH, rt.CHECKPOINT_DIR, rt.RESULTS_DIR)
+    orig_paths = (rt.REPLAY_BUFFER_PATH, rt.GRPO_DATASET_PATH, rt.DPO_PAIRS_PATH, rt.RL_METRICS_PATH, rt.CHECKPOINT_DIR, rt.RESULTS_DIR)
     try:
         rt.REPLAY_BUFFER_PATH = replay_p
-        rt.REAL_TRANSITIONS_PATH = trans_p
         rt.GRPO_DATASET_PATH = grpo_p
         rt.DPO_PAIRS_PATH = dpo_p
         rt.RL_METRICS_PATH = metrics_p
@@ -3348,31 +3229,7 @@ with tempfile.TemporaryDirectory() as tmp:
         grpo_lines = [l for l in grpo_p.read_text(encoding="utf-8").splitlines() if l.strip()]
         assert len(grpo_lines) == len(set(grpo_lines)), "GRPO dataset must be deduplicated"
     finally:
-        rt.REPLAY_BUFFER_PATH, rt.REAL_TRANSITIONS_PATH, rt.GRPO_DATASET_PATH, rt.DPO_PAIRS_PATH, rt.RL_METRICS_PATH, rt.CHECKPOINT_DIR, rt.RESULTS_DIR = orig_paths
-
-    # Check latent 0.1 scaling + sigmoid [0, 1] value normalization in ActionHead loader
-    mc_p = tp / "mc.jsonl"
-    mc_rec = {
-        "taskId": "combat_zombie_skirmish",
-        "toolName": "engage_combat",
-        "latent_h": [10.0] + [0.0] * 1535,
-        "proprio24": [0.5] * 24,
-        "voxels": [0] * 3375,
-        "entities": [],
-        "aimTargets": [[0.0, 0.0]] * 8,
-        "moveTargets": [[0.0, 0.0]] * 8,
-        "discreteTargets": [[0, 0, 0, 0, 0, 0]] * 8,
-        "extendedTargets": [[0, 0]] * 8,
-        "stepSuccess": True,
-        "reward": -50.0,
-        "episodePassed": False,
-        "episodeReward": -50.0,
-    }
-    mc_p.write_text(json.dumps(mc_rec) + "\\n", encoding="utf-8")
-    ds = load_real_motor_chunks_dataset(max_samples=8, device="cpu", chunks_path=mc_p)
-    assert ds is not None
-    assert abs(float(ds[0][0, 0].item()) - 1.0) < 1e-4
-    assert 0.0 <= float(ds[10][0].item()) <= 1.0
+        rt.REPLAY_BUFFER_PATH, rt.GRPO_DATASET_PATH, rt.DPO_PAIRS_PATH, rt.RL_METRICS_PATH, rt.CHECKPOINT_DIR, rt.RESULTS_DIR = orig_paths
 print("OK")
 `;
   assert.equal(execFileSync(pythonExe, ['-c', pyCheck], { encoding: 'utf8' }).trim().split('\n').pop(), 'OK');
@@ -4851,15 +4708,18 @@ test('76. botController safeDigBlock digs boundingBox=empty crops, notableBlocks
   assert.ok(notableNames.includes('campfire'), 'campfire must be included in NOTABLE_BLOCKS');
 
   const vla = new VLACompanionClient();
-  const proprio = vla.extractProprioception({
+  const botObj = {
     entity: { id: 1, position: new Vec3(0, 64, 0), velocity: new Vec3(0, 0, 0), yaw: 0, pitch: 0, onGround: true },
     health: 20,
     food: 20,
     heldItem: null,
     inventory: { slots: [] },
     entities: { '2': { id: 2, name: 'blaze', type: 'mob', position: new Vec3(8, 64, 0), isValid: true } },
-  } as any);
-  assert.ok(proprio[12] > 0 && proprio[12] < 0.3, `Expected blaze distance encoded in proprio[12], got ${proprio[12]}`);
+  } as any;
+  const proprio = vla.extractProprioception20(botObj);
+  const radar = vla.extractEntityRadar(botObj);
+  assert.equal(proprio.length, 20);
+  assert.ok(radar[0][3] > 0 && radar[0][3] < 0.3, `Expected blaze distance encoded in entity radar[0][3], got ${radar[0][3]}`);
 });
 
 test('77. checkSurvivalCampaignGoalCompleted requires real campaign goals and regenerated Omniscience gold uses grounded schema', () => {
@@ -4989,48 +4849,21 @@ print("OK")
   assert.equal(execFileSync(pythonExe, ['-c', pyCheck], { encoding: 'utf8' }).trim().split('\n').pop(), 'OK');
 });
 
-test('79. train_action_head canonicalizes aliased motor tools and sets actor_weights=0 on failed steps while keeping Critic active', () => {
+test('79. Frozen Goal Conditioning encodes distinct skills and registry targets deterministically', () => {
   const { execFileSync } = require('child_process');
   const rootDir = path.resolve(__dirname, '..', '..');
   const pythonExe = path.join(rootDir, 'neural_lab', '.venv', 'Scripts', 'python.exe');
   const pyCheck = `
-import json, sys, tempfile
-from pathlib import Path
+import sys
 sys.path.insert(0, ${JSON.stringify(rootDir)})
-from neural_lab.train_action_head import load_real_motor_chunks_dataset, _resolve_canonical_motor_tool, TOOL_TO_IDX
+from neural_lab.mc_vocab import build_goal_spec, resolve_target_ids
 
-assert _resolve_canonical_motor_tool("harvest_resource") == "gather_resource"
-assert _resolve_canonical_motor_tool("bridge_cross") == "navigate_parkour_or_bridge"
-assert _resolve_canonical_motor_tool("craft_recipe") == "craft_item"
-
-with tempfile.TemporaryDirectory() as tmp:
-    p = Path(tmp) / "chunks.jsonl"
-    base_chunk = {
-        "latent_h": [0.1] * 1536,
-        "proprio24": [0.0] * 24,
-        "voxels": [0] * 3375,
-        "entities": [],
-        "aimTargets": [[0.0, 0.0]] * 8,
-        "moveTargets": [[0.0, 1.0]] * 8,
-        "discreteTargets": [[0, 0, 0, 0, 0, 0]] * 8,
-        "extendedTargets": [[0, 0]] * 8,
-        "reward": -5.0,
-        "episodeReward": -10.0,
-    }
-    rows = [
-        {**base_chunk, "toolName": "harvest_resource", "stepSuccess": True, "episodePassed": True},
-        {**base_chunk, "toolName": "bridge_cross", "stepSuccess": False, "episodePassed": False},
-    ]
-    p.write_text("\\n".join(json.dumps(r) for r in rows) + "\\n", encoding="utf-8")
-    ds = load_real_motor_chunks_dataset(max_samples=10, device="cpu", chunks_path=p)
-    assert ds is not None
-    tgt_tools, tgt_gate, tgt_val, actor_weights = ds[8], ds[9], ds[10], ds[11]
-    assert int(tgt_tools[0].item()) == TOOL_TO_IDX["gather_resource"]
-    assert float(tgt_gate[0].item()) == 1.0
-    assert float(actor_weights[0].item()) == 1.5
-    assert int(tgt_tools[1].item()) == TOOL_TO_IDX["navigate_parkour_or_bridge"]
-    assert float(actor_weights[1].item()) == 0.0
-    assert 0.0 < float(tgt_val[1].item()) < 0.5
+g1 = build_goal_spec("mine", "pumpkin", (0, 64, 0), (3, 64, 0))
+g2 = build_goal_spec("combat", "creeper", (0, 64, 0), (0, 64, 5))
+assert g1["skill_idx"] != g2["skill_idx"]
+assert g1["target_block_id"] > 0 and g2["target_block_id"] == 0
+assert g2["target_id"] >= 1088
+assert resolve_target_ids("iron_ingot")[1] >= 1280
 print("OK")
 `;
   assert.equal(execFileSync(pythonExe, ['-c', pyCheck], { encoding: 'utf8' }).trim().split('\n').pop(), 'OK');
@@ -5279,50 +5112,27 @@ test('83. Phase B neural motor control uses tick-0 aim frame, prioritizes target
     },
   };
 
-  // Even when a hostile is closer, targetPos takes precedence in proprioception slots 9..12
+  // Target relative position belongs strictly in frozen goalSpec (never overloaded in proprio20)
   const targetPos = new Vec3(0, 64, 16);
-  const prop = client.extractProprioception(mockBot, targetPos);
-  assert.ok(Math.abs(prop[9]) < 1e-6 && Math.abs(prop[11] - 1.0) < 1e-6 && Math.abs(prop[12] - 0.5) < 1e-6, 'targetPos must populate proprio24[9..12]');
+  const prop = client.extractProprioception20(mockBot);
+  assert.equal(prop.length, 20);
+  const goalSpec = client.buildGoalSpec({ skillType: 'combat', targetName: 'skeleton', botPos: mockBot.entity.position, targetPos });
+  assert.ok(Math.abs(goalSpec.target_rel_pos[0]) < 1e-6 && Math.abs(goalSpec.target_rel_pos[2] - 1.0) < 1e-6 && Math.abs(goalSpec.target_rel_pos[3] - 0.5) < 1e-6);
 
-  // neuralAimOnly=true applies delta_yaw relative to tick-0 yaw (1.0 rad), NOT atan2 toward targetPos (0 rad)
-  const bowRes = await client.executeMotorActionChunk(
-    mockBot,
-    [
-      { delta_yaw: 0, delta_pitch: 0, vx: 0, vz: 0, jump: false, sprint: false, sneak: false, attack: false, use_item: true, swap_slot: false },
-      { delta_yaw: 18, delta_pitch: 0, vx: 0, vz: 0, jump: false, sprint: false, sneak: false, attack: false, use_item: true, swap_slot: false },
-      { delta_yaw: 18, delta_pitch: 0, vx: 0, vz: 0, jump: false, sprint: false, sneak: false, attack: false, use_item: true, swap_slot: false },
-      { delta_yaw: 0, delta_pitch: 0, vx: 0, vz: 0, jump: false, sprint: false, sneak: false, attack: false, use_item: false, swap_slot: false },
-    ],
-    targetPos,
-    4,
-    { neuralAimOnly: true, onBowRelease: () => { bowReleaseCount++; } }
-  );
-  assert.equal(bowRes.bowReleases, 1);
-  assert.equal(bowReleaseCount, 1);
-  assert.ok(Math.abs(lookAngles[1].yaw - (1.0 + (18 * Math.PI) / 180)) < 0.02, 'neuralAimOnly must offset from tick-0 yaw');
+  // 1-tick closed-loop applies delta_yaw relative to CURRENT yaw
+  for (const dy of [0, 18, 18, 0]) {
+    const useFlag = dy === 0 ? false : true;
+    // keep bow drawn on first 3 ticks, release on 4th
+    await client.executeSingleTickAction(
+      mockBot,
+      { delta_yaw: dy, delta_pitch: 0, move_x: 0, move_z: 0, jump: false, sprint: false, sneak: false, attack: false, use_item: lookAngles.length < 6 ? true : useFlag, dig_block: false, drop_item: false, hotbar_slot: -1, state_value: 0, feasibility: 0.5 },
+      { persistItemUse: true, onBowRelease: () => { bowReleaseCount++; } }
+    );
+    mockBot.entity.yaw = lookAngles[lookAngles.length - 1].yaw;
+  }
+  assert.ok(Math.abs(lookAngles[1].yaw - (1.0 + (18 * Math.PI) / 180)) < 0.02, '1-tick aim must offset from current yaw');
 
-  // Attack + stopWhenNearPos early exit
-  mockBot.heldItem = { type: 267, name: 'iron_sword', count: 1 };
-  const atkRes = await client.executeMotorActionChunk(
-    mockBot,
-    [
-      { delta_yaw: 0, delta_pitch: 0, vx: 0, vz: 1, jump: false, sprint: true, sneak: false, attack: true, use_item: false, swap_slot: false },
-      { delta_yaw: 0, delta_pitch: 0, vx: 0, vz: 1, jump: false, sprint: true, sneak: false, attack: true, use_item: false, swap_slot: false },
-    ],
-    targetPos,
-    2,
-    {
-      neuralAimOnly: true,
-      combatTarget: mockHostile,
-      stopWhenNearPos: { pos: new Vec3(0, 64, 0.5), range: 1.0 },
-      onStrike: () => { strikeCount++; },
-    }
-  );
-  assert.equal(atkRes.reachedTarget, true, 'stopWhenNearPos must exit early on arrival');
-  assert.equal(strikeCount, 0);
-  assert.ok(deactivateCalls >= 1);
-
-  // Verify Fix #1 (side-face placement), Fix #2 (cross-chunk persistItemUse), Fix #3 (swim jump), Fix #5 (delta=0 aim reset)
+  // Verify side-face block placement & swim jump
   let placedFace: any = null;
   let swimJumpSet = false;
   lookAngles.length = 0;
@@ -5340,50 +5150,36 @@ test('83. Phase B neural motor control uses tick-0 aim frame, prioritizes target
     activateItem: () => {},
     deactivateItem: () => { deactivateCalls++; },
   };
-  await client.executeMotorActionChunk(
+  await client.executeSingleTickAction(
     mockWaterBot,
-    [
-      { delta_yaw: 10, delta_pitch: 0, vx: 0, vz: 1, jump: true, sprint: false, sneak: false, attack: false, use_item: true, swap_slot: false },
-      { delta_yaw: 0, delta_pitch: 0, vx: 0, vz: 1, jump: true, sprint: false, sneak: false, attack: false, use_item: true, swap_slot: false },
-    ],
-    targetPos,
-    2,
-    { neuralAimOnly: true, allowUseItem: true, allowPlaceBlock: true }
+    { delta_yaw: 10, delta_pitch: 0, move_x: 0, move_z: 1, jump: true, sprint: false, sneak: false, attack: false, use_item: true, dig_block: false, drop_item: false, hotbar_slot: -1, state_value: 0, feasibility: 0.5 },
+    { allowUseItem: true, allowPlaceBlock: true }
   );
-  assert.ok(placedFace && placedFace.z === 1 && placedFace.y === 0, 'Must place against intersected side face normal instead of hardcoded (0,1,0)');
+  assert.ok(placedFace && placedFace.z === 1 && placedFace.y === 0, 'Must place against intersected side face normal');
   assert.equal(swimJumpSet, true, 'Must allow jump control state while swimming in water');
-  assert.equal(lookAngles.length, 2, 'Tick with delta_yaw=0 must still reset look back to baseYaw');
 
-  // Verify cross-chunk persistItemUse holds bow draw across chunk 1 without deactivating, then fires in chunk 2
+  // Verify cross-tick persistItemUse holds bow draw for 6 ticks without deactivating, then fires on release
   mockBot.heldItem = { type: 261, name: 'bow', count: 1 };
   (mockBot as any)._vlaItemUseState = null;
   deactivateCalls = 0;
   bowReleaseCount = 0;
-  await client.executeMotorActionChunk(
+  for (let t = 0; t < 6; t++) {
+    await client.executeSingleTickAction(
+      mockBot,
+      { delta_yaw: 0, delta_pitch: 0, move_x: 0, move_z: 0, jump: false, sprint: false, sneak: false, attack: false, use_item: true, dig_block: false, drop_item: false, hotbar_slot: -1, state_value: 0, feasibility: 0.5 },
+      { persistItemUse: true, onBowRelease: () => { bowReleaseCount++; } }
+    );
+  }
+  assert.equal(deactivateCalls, 0, 'persistItemUse must hold bow draw across ticks');
+  const relRes = await client.executeSingleTickAction(
     mockBot,
-    [
-      { delta_yaw: 0, delta_pitch: 0, vx: 0, vz: 0, jump: false, sprint: false, sneak: false, attack: false, use_item: true, swap_slot: false },
-      { delta_yaw: 0, delta_pitch: 0, vx: 0, vz: 0, jump: false, sprint: false, sneak: false, attack: false, use_item: true, swap_slot: false },
-    ],
-    targetPos,
-    2,
-    { neuralAimOnly: true, persistItemUse: true, onBowRelease: () => { bowReleaseCount++; } }
+    { delta_yaw: 0, delta_pitch: 0, move_x: 0, move_z: 0, jump: false, sprint: false, sneak: false, attack: false, use_item: false, dig_block: false, drop_item: false, hotbar_slot: -1, state_value: 0, feasibility: 0.5 },
+    { persistItemUse: true, onBowRelease: () => { bowReleaseCount++; } }
   );
-  assert.equal(deactivateCalls, 0, 'persistItemUse must hold bow draw across chunk boundary');
-  const chunk2Res = await client.executeMotorActionChunk(
-    mockBot,
-    [
-      { delta_yaw: 0, delta_pitch: 0, vx: 0, vz: 0, jump: false, sprint: false, sneak: false, attack: false, use_item: true, swap_slot: false },
-      { delta_yaw: 0, delta_pitch: 0, vx: 0, vz: 0, jump: false, sprint: false, sneak: false, attack: false, use_item: false, swap_slot: false },
-    ],
-    targetPos,
-    2,
-    { neuralAimOnly: true, persistItemUse: true, onBowRelease: () => { bowReleaseCount++; } }
-  );
-  assert.equal(chunk2Res.bowReleases, 1, 'Cross-chunk bow draw must record release on transition to false');
+  assert.equal(relRes.bowReleases, 1, 'Bow draw must record release after 6 ticks');
   assert.equal(bowReleaseCount, 1);
 
-  // Verify Probe 2 Fix #2: raycastCursorBlock uses eyeHeight (1.62 standing / 1.27 sneaking) instead of entity.height (1.8)
+  // Verify raycastCursorBlock uses eyeHeight (1.62 standing / 1.27 sneaking)
   let capturedEyeY = -1;
   const mockEyeBot: any = {
     entity: { position: new Vec3(0, 64, 0), yaw: 0, pitch: 0, height: 1.8, eyeHeight: 1.62, onGround: true, velocity: new Vec3(0, 0, 0) },
@@ -5403,102 +5199,77 @@ test('83. Phase B neural motor control uses tick-0 aim frame, prioritizes target
     activateItem: () => {},
     deactivateItem: () => {},
   };
-  await client.executeMotorActionChunk(
+  await client.executeSingleTickAction(
     mockEyeBot,
-    [{ delta_yaw: 0, delta_pitch: 0, vx: 0, vz: 0, jump: false, sprint: false, sneak: false, attack: false, use_item: true, swap_slot: false }],
-    targetPos,
-    1,
-    { neuralAimOnly: true, allowUseItem: true, allowPlaceBlock: true }
+    { delta_yaw: 0, delta_pitch: 0, move_x: 0, move_z: 0, jump: false, sprint: false, sneak: false, attack: false, use_item: true, dig_block: false, drop_item: false, hotbar_slot: -1, state_value: 0, feasibility: 0.5 },
+    { allowUseItem: true, allowPlaceBlock: true }
   );
-  assert.ok(Math.abs(capturedEyeY - 65.62) < 1e-4, 'raycastCursorBlock must use eyeHeight 1.62 instead of height 1.8');
+  assert.ok(Math.abs(capturedEyeY - 65.62) < 1e-4, 'raycastCursorBlock must use eyeHeight 1.62');
 
   mockEyeBot.entity.eyeHeight = undefined;
   mockEyeBot.controlState = { sneak: true };
-  await client.executeMotorActionChunk(
+  (mockEyeBot as any)._vlaLastPlaceAt = 0;
+  await client.executeSingleTickAction(
     mockEyeBot,
-    [{ delta_yaw: 0, delta_pitch: 0, vx: 0, vz: 0, jump: false, sprint: false, sneak: true, attack: false, use_item: true, swap_slot: false }],
-    targetPos,
-    1,
-    { neuralAimOnly: true, allowUseItem: true, allowPlaceBlock: true }
+    { delta_yaw: 0, delta_pitch: 0, move_x: 0, move_z: 0, jump: false, sprint: false, sneak: true, attack: false, use_item: true, dig_block: false, drop_item: false, hotbar_slot: -1, state_value: 0, feasibility: 0.5 },
+    { allowUseItem: true, allowPlaceBlock: true }
   );
   assert.ok(Math.abs(capturedEyeY - 65.27) < 1e-4, 'raycastCursorBlock must fall back to sneaking eyeHeight 1.27');
 
-  // Verify Probe 2 Fix #1: ReflexEngine gates SUDDEN_DAMAGE during active Phase B motor subtasks but fires outside them
+  // Verify v3 ReflexEngine is strictly a read-only hazard monitor (zero motor/shield overrides)
   const { ReflexEngine } = require('../system1/reflexes/reflexEngine');
-  const prevNeuralMotorEnv = process.env.NEURAL_MOTOR_CONTROL;
-  process.env.NEURAL_MOTOR_CONTROL = 'true';
-  try {
-    let shieldRaises = 0;
-    const interrupts: any[] = [];
-    const reflexBot: any = {
-      health: 20,
-      entity: { position: { x: 0, y: 64, z: 0 }, onGround: true },
-      clearControlStates: () => {},
-      setControlState: () => {},
-      _vlaMotorControlActive: false,
-    };
-    const engine = new ReflexEngine(
-      reflexBot,
-      { lookAtSmooth: async () => {} },
-      { raiseShield: () => { shieldRaises++; }, lowerShield: () => {} },
-      { equipItemHumanized: async () => false },
-      (ev: any) => interrupts.push(ev)
-    );
-    const baseState: any = {
-      health: 20,
-      food: 20,
-      oxygen: 20,
-      visibleEntities: [],
-      isInWater: false,
-      isInLava: false,
-      activeSubtask: { toolName: 'shoot_bow', goal: 'shoot skeleton' },
-    };
-    engine.evaluateTick(baseState);
-    reflexBot.health = 14;
-    baseState.health = 14;
-    engine.evaluateTick(baseState);
-    assert.equal(shieldRaises, 0, 'ReflexEngine must not raiseShield during active shoot_bow subtask');
-    assert.equal(engine.getActiveHazard(), null, 'ReflexEngine must not set SUDDEN_DAMAGE hazard during active shoot_bow subtask');
+  let shieldRaises = 0;
+  const interrupts: any[] = [];
+  const reflexBot: any = {
+    health: 20,
+    entity: { position: { x: 0, y: 64, z: 0 }, onGround: true },
+    _vlaMotorControlActive: true,
+  };
+  const engine = new ReflexEngine(
+    reflexBot,
+    { lookAtSmooth: async () => {} },
+    { raiseShield: () => { shieldRaises++; }, lowerShield: () => {} },
+    { equipItemHumanized: async () => false },
+    (ev: any) => interrupts.push(ev)
+  );
+  const baseState: any = {
+    health: 20, food: 20, oxygen: 20, visibleEntities: [], isInWater: false, isInLava: false,
+  };
+  engine.evaluateTick(baseState);
+  reflexBot.health = 14;
+  baseState.health = 14;
+  engine.evaluateTick(baseState);
+  assert.equal(shieldRaises, 0);
+  assert.equal(engine.getActiveHazard(), null, 'Read-only ReflexEngine must suppress SUDDEN_DAMAGE while Brain 1 motor control is active');
 
-    baseState.activeSubtask = null;
-    reflexBot.health = 8;
-    baseState.health = 8;
-    engine.evaluateTick(baseState);
-    assert.equal(interrupts.length, 1, 'SUDDEN_DAMAGE must fire once Phase B motor subtask finishes');
-    assert.equal(interrupts[0].hazard, 'SUDDEN_DAMAGE');
-  } finally {
-    if (prevNeuralMotorEnv === undefined) delete process.env.NEURAL_MOTOR_CONTROL;
-    else process.env.NEURAL_MOTOR_CONTROL = prevNeuralMotorEnv;
-  }
+  reflexBot._vlaMotorControlActive = false;
+  reflexBot.health = 8;
+  baseState.health = 8;
+  engine.evaluateTick(baseState);
+  assert.equal(interrupts.length, 1);
+  assert.equal(interrupts[0].hazard, 'SUDDEN_DAMAGE');
+  assert.equal(shieldRaises, 0, 'v3 ReflexEngine must never override shield/motor controls directly');
 
   const rootDir = path.resolve(__dirname, '..', '..');
   const pythonExe = path.join(rootDir, 'neural_lab', '.venv', 'Scripts', 'python.exe');
   const pyCheck = `
 import math, sys, torch
 sys.path.insert(0, ${JSON.stringify(rootDir)})
-from neural_lab.action_head import MinecraftActionHead
-import neural_lab.train_action_head as tah
+from neural_lab.motor_policy import RecurrentMotorPolicy
 
-head = MinecraftActionHead(hidden_dim=64, num_layers=1, num_heads=4)
-h = torch.zeros(1, 1536)
-p = torch.zeros(1, 24)
-d1 = head.predict_action_dict(h, p, explore=True)
-d2 = head.predict_action_dict(h, p, explore=True)
-assert math.isfinite(d1["delta_yaw"]) and math.isfinite(d1["vx"]) and len(d1["action_chunk"]) == 8
-assert any(d1["action_chunk"][k]["delta_yaw"] != d2["action_chunk"][k]["delta_yaw"] for k in range(8))
-
-b_val = torch.tensor([0.9, 0.1])
-pred_val = torch.tensor([0.3, 0.5])
-b_w = torch.tensor([1.5, 0.0])
-adv = (b_val - pred_val).clamp(-1.0, 2.0)
-w = b_w * torch.exp(adv * 1.5).clamp(0.25, 3.0)
-assert torch.isfinite(w).all() and w[1].item() == 0.0 and w[0].item() > 0.0
-
-# Verify Probe 2 Fix #3: synthetic Mode 4 pitch=-88.0 (down) and Mode 6 pitch=+14.0 (up)
-ds = tah.generate_temporal_action_dataset(num_samples=20, device="cpu")
-target_aim = ds[4]
-assert abs(float(target_aim[4, 0, 1].item()) - (-88.0)) < 1e-4, f"Expected Mode 4 pitch -88.0, got {target_aim[4, 0, 1].item()}"
-assert abs(float(target_aim[6, 0, 1].item()) - 14.0) < 1e-4, f"Expected Mode 6 pitch +14.0, got {target_aim[6, 0, 1].item()}"
+pol = RecurrentMotorPolicy()
+assert 8_000_000 <= pol.count_parameters() <= 12_000_000
+h = pol.init_hidden(2)
+v = torch.zeros(2, 15, 15, 15, dtype=torch.long)
+e = torch.zeros(2, 16, 12)
+p = torch.zeros(2, 20)
+sk = torch.zeros(2, dtype=torch.long)
+rel = torch.zeros(2, 5)
+tbid = torch.zeros(2, dtype=torch.long)
+tid = torch.zeros(2, dtype=torch.long)
+out, h2 = pol.step(v, e, p, sk, rel, tbid, tid, h)
+d0 = pol.decode_action_dict(out, 0)
+assert math.isfinite(d0["delta_yaw"]) and math.isfinite(d0["feasibility"]) and 0.0 <= d0["feasibility"] <= 1.0
 print("OK")
 `;
   assert.equal(execFileSync(pythonExe, ['-c', pyCheck], { encoding: 'utf8' }).trim().split('\n').pop(), 'OK');
@@ -5583,7 +5354,7 @@ test('84. Universal 400ms physics chunk reward, stratified motor gold bank, and 
   assignDiscountedChunkReturns(stepChunks, 20, 40, true, true, 0.95);
   assert.ok(stepChunks[0].chunkReturn > stepChunks[1].chunkReturn * 0.9, 'Earlier chunk must inherit discounted return');
 
-  // Verify live _bowReleaseCount counter increments mid-step during bow release in executeMotorActionChunk
+  // Verify live _bowReleaseCount counter increments on bow release in 1-tick executeSingleTickAction
   const bowClient = new VLACompanionClient();
   const mockBowBot: any = {
     entity: { position: new Vec3(0, 64, 0), yaw: 0, pitch: 0, onGround: true, velocity: new Vec3(0, 0, 0) },
@@ -5596,81 +5367,72 @@ test('84. Universal 400ms physics chunk reward, stratified motor gold bank, and 
     deactivateItem: () => {},
     _bowReleaseCount: 0,
   };
-  await bowClient.executeMotorActionChunk(
+  for (let t = 0; t < 6; t++) {
+    await bowClient.executeSingleTickAction(
+      mockBowBot,
+      { delta_yaw: 0, delta_pitch: 0, move_x: 0, move_z: 0, jump: false, sprint: false, sneak: false, attack: false, use_item: true, dig_block: false, drop_item: false, hotbar_slot: -1, state_value: 0, feasibility: 0.5 },
+      { persistItemUse: true }
+    );
+  }
+  await bowClient.executeSingleTickAction(
     mockBowBot,
-    [
-      { delta_yaw: 0, delta_pitch: 0, vx: 0, vz: 0, jump: false, sprint: false, sneak: false, attack: false, use_item: true, swap_slot: false },
-      { delta_yaw: 0, delta_pitch: 0, vx: 0, vz: 0, jump: false, sprint: false, sneak: false, attack: false, use_item: true, swap_slot: false },
-      { delta_yaw: 0, delta_pitch: 0, vx: 0, vz: 0, jump: false, sprint: false, sneak: false, attack: false, use_item: true, swap_slot: false },
-      { delta_yaw: 0, delta_pitch: 0, vx: 0, vz: 0, jump: false, sprint: false, sneak: false, attack: false, use_item: false, swap_slot: false },
-    ],
-    new Vec3(0, 64, -10),
-    4,
-    { neuralAimOnly: true }
+    { delta_yaw: 0, delta_pitch: 0, move_x: 0, move_z: 0, jump: false, sprint: false, sneak: false, attack: false, use_item: false, dig_block: false, drop_item: false, hotbar_slot: -1, state_value: 0, feasibility: 0.5 },
+    { persistItemUse: true }
   );
-  assert.equal(mockBowBot._bowReleaseCount, 1, 'executeMotorActionChunk must increment live _bowReleaseCount on bow fire');
+  assert.equal(mockBowBot._bowReleaseCount, 1, 'executeSingleTickAction must increment live _bowReleaseCount on bow fire');
 
-  // Verify off-hand shield works while holding sword and melee cooldown adapts for sword (630ms) & axe (1020ms)
+  // Verify off-hand shield works while holding sword, crosshair-cone melee (no blind auto-aim), and cooldowns
   let activatedOffHandShield: boolean | undefined;
   let meleeSwingCount = 0;
+  let meleeAttackCount = 0;
   const mockCombatClient = new VLACompanionClient();
   const mockCombatTarget = {
     type: 'hostile',
     isValid: true,
+    height: 1.8,
     position: new Vec3(0, 64, -2),
   };
   const mockShieldSwordBot: any = {
-    entity: { position: new Vec3(0, 64, 0), yaw: 0, pitch: 0, onGround: true, velocity: new Vec3(0, 0, 0) },
+    entity: { position: new Vec3(0, 64, 0), yaw: 0, pitch: 0, eyeHeight: 1.62, onGround: true, velocity: new Vec3(0, 0, 0) },
     heldItem: { type: 267, name: 'iron_sword', count: 1 },
     inventory: { slots: { 45: { name: 'shield', count: 1 } } },
+    entities: { 1: mockCombatTarget },
     look: async () => {},
     setControlState: () => {},
     clearControlStates: () => {},
     swingArm: () => { meleeSwingCount++; },
-    attack: () => {},
-    nearestEntity: () => mockCombatTarget,
+    attack: () => { meleeAttackCount++; },
     activateItem: (offHand?: boolean) => { activatedOffHandShield = offHand; },
     deactivateItem: () => {},
   };
-  await mockCombatClient.executeMotorActionChunk(
+  await mockCombatClient.executeSingleTickAction(
     mockShieldSwordBot,
-    [{ delta_yaw: 0, delta_pitch: 0, vx: 0, vz: 0, jump: false, sprint: false, sneak: false, attack: false, use_item: true, swap_slot: false }],
-    new Vec3(0, 64, -2),
-    1,
-    { neuralAimOnly: true, combatTarget: mockCombatTarget }
+    { delta_yaw: 0, delta_pitch: 0, move_x: 0, move_z: 0, jump: false, sprint: false, sneak: false, attack: false, use_item: true, dig_block: false, drop_item: false, hotbar_slot: -1, state_value: 0, feasibility: 0.5 }
   );
-  assert.equal(activatedOffHandShield, true, 'executeMotorActionChunk must allow off-hand shield while holding sword');
+  assert.equal(activatedOffHandShield, true, 'executeSingleTickAction must allow off-hand shield while holding sword');
 
   mockShieldSwordBot._lastAttackAt = Date.now() - 500;
-  await mockCombatClient.executeMotorActionChunk(
+  await mockCombatClient.executeSingleTickAction(
     mockShieldSwordBot,
-    [{ delta_yaw: 0, delta_pitch: 0, vx: 0, vz: 0, jump: false, sprint: false, sneak: false, attack: true, use_item: false, swap_slot: false }],
-    new Vec3(0, 64, -2),
-    1,
-    { neuralAimOnly: true, combatTarget: mockCombatTarget }
+    { delta_yaw: 0, delta_pitch: 0, move_x: 0, move_z: 0, jump: false, sprint: false, sneak: false, attack: true, dig_block: false, drop_item: false, hotbar_slot: -1, state_value: 0, feasibility: 0.5 }
   );
   assert.equal(meleeSwingCount, 0, 'iron_sword cooldown (< 630ms) must prevent premature 500ms swing');
 
   mockShieldSwordBot.heldItem = { type: 258, name: 'iron_axe', count: 1 };
   mockShieldSwordBot._lastAttackAt = Date.now() - 700;
-  await mockCombatClient.executeMotorActionChunk(
+  await mockCombatClient.executeSingleTickAction(
     mockShieldSwordBot,
-    [{ delta_yaw: 0, delta_pitch: 0, vx: 0, vz: 0, jump: false, sprint: false, sneak: false, attack: true, use_item: false, swap_slot: false }],
-    new Vec3(0, 64, -2),
-    1,
-    { neuralAimOnly: true, combatTarget: mockCombatTarget }
+    { delta_yaw: 0, delta_pitch: 0, move_x: 0, move_z: 0, jump: false, sprint: false, sneak: false, attack: true, dig_block: false, drop_item: false, hotbar_slot: -1, state_value: 0, feasibility: 0.5 }
   );
   assert.equal(meleeSwingCount, 0, 'iron_axe cooldown (< 1020ms) must wait full 1020ms axe recharge');
 
   mockShieldSwordBot._lastAttackAt = Date.now() - 1050;
-  await mockCombatClient.executeMotorActionChunk(
+  await mockCombatClient.executeSingleTickAction(
     mockShieldSwordBot,
-    [{ delta_yaw: 0, delta_pitch: 0, vx: 0, vz: 0, jump: false, sprint: false, sneak: false, attack: true, use_item: false, swap_slot: false }],
-    new Vec3(0, 64, -2),
-    1,
-    { neuralAimOnly: true, combatTarget: mockCombatTarget }
+    { delta_yaw: 0, delta_pitch: 0, move_x: 0, move_z: 0, jump: false, sprint: false, sneak: false, attack: true, dig_block: false, drop_item: false, hotbar_slot: -1, state_value: 0, feasibility: 0.5 }
   );
   assert.equal(meleeSwingCount, 1, 'iron_axe cooldown (>= 1020ms) must allow attack once recharged');
+  assert.equal(meleeAttackCount, 1, 'crosshair-aligned target within 3.4m must be hit');
 
   // 3. Stratified motor gold reservoir caps eat_food without evicting engage_combat or shoot_bow
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'nc-gold-'));
@@ -5711,95 +5473,51 @@ test('84. Universal 400ms physics chunk reward, stratified motor gold bank, and 
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 
-  // 4. Python Clipped PPO verification: strict=False resume, evaluate_action_chunk, signed negative advantage push-away, & std floor
+  // 4. Recurrent PPO verification on v3 RecurrentMotorPolicy: GRU sequence evaluation + negative advantage push-away
   const rootDir = path.resolve(__dirname, '..', '..');
   const pythonExe = path.join(rootDir, 'neural_lab', '.venv', 'Scripts', 'python.exe');
   const pyCheck = `
-import math, sys, torch
+import sys, torch
 sys.path.insert(0, ${JSON.stringify(rootDir)})
-from neural_lab.action_head import MinecraftActionHead, AIM_STD_MIN, AIM_STD_MAX
+from neural_lab.motor_policy import RecurrentMotorPolicy
 
 torch.manual_seed(7)
-head = MinecraftActionHead(hidden_dim=64, num_layers=1, num_heads=4)
-# Simulate loading legacy checkpoint missing aim_log_std & move_log_std
-legacy_sd = {k: v.clone() for k, v in head.state_dict().items() if "log_std" not in k}
-missing, unexpected = head.load_state_dict(legacy_sd, strict=False)
-assert "aim_log_std" in missing and "move_log_std" in missing and len(unexpected) == 0
+pol = RecurrentMotorPolicy()
+v = torch.zeros((1, 1, 15, 15, 15), dtype=torch.long)
+e = torch.zeros((1, 1, 16, 12))
+p = torch.zeros((1, 1, 20))
+sk = torch.zeros((1, 1), dtype=torch.long)
+rel = torch.zeros((1, 1, 5))
+tbid = torch.zeros((1, 1), dtype=torch.long)
+tid = torch.zeros((1, 1), dtype=torch.long)
 
-h = torch.zeros(1, 1536)
-p = torch.zeros(1, 24)
-# Enforce floor check even if log_std tried to shrink below AIM_STD_MIN
-with torch.no_grad():
-    head.aim_log_std.fill_(-10.0)
-aim_std, _ = head.get_action_stds()
-assert abs(float(aim_std[0].item()) - AIM_STD_MIN) < 1e-4
+bad_yaw = torch.tensor([[20]])
+zero_pitch = torch.tensor([[7]])
+zero_mx = torch.tensor([[1]])
+zero_mz = torch.tensor([[1]])
+zero_btn = torch.zeros((1, 1, 7))
+zero_hb = torch.zeros((1, 1), dtype=torch.long)
 
-# Reset to clean std and verify negative advantage pushes predicted yaw AWAY from bad yaw_target=+20.0
 with torch.no_grad():
-    head.aim_log_std.fill_(math.log(12.0))
-bad_aim = torch.full((1, 8, 2), 20.0)
-zero_mov = torch.zeros((1, 8, 2))
-zero_disc = torch.zeros((1, 8, 6))
-zero_ext = torch.zeros((1, 8, 2))
-with torch.no_grad():
-    out0 = head(h, p)
-    pre_dist = abs(float(out0["trajectory_aim"][0, 0, 0].item()) - 20.0)
-    old_lp, ent0, val0 = head.evaluate_action_chunk(out0, bad_aim, zero_mov, zero_disc, zero_ext)
-assert torch.isfinite(old_lp).all() and torch.isfinite(ent0).all() and torch.isfinite(val0).all()
+    h0, _ = pol.forward_sequence(v, e, p, sk, rel, tbid, tid)
+    pre_prob = float(torch.softmax(h0["yaw_logits"][0, 0], dim=-1)[20].item())
+    old_lp, _ = pol.compute_action_logprob_entropy(h0, bad_yaw, zero_pitch, zero_mx, zero_mz, zero_btn, zero_hb)
 
-opt = torch.optim.Adam(head.parameters(), lr=5e-3)
+opt = torch.optim.Adam(pol.parameters(), lr=1e-3)
 for _ in range(4):
     opt.zero_grad()
-    out = head(h, p)
-    new_lp, ent, _ = head.evaluate_action_chunk(out, bad_aim, zero_mov, zero_disc, zero_ext)
+    heads, _ = pol.forward_sequence(v, e, p, sk, rel, tbid, tid)
+    new_lp, _ = pol.compute_action_logprob_entropy(heads, bad_yaw, zero_pitch, zero_mx, zero_mz, zero_btn, zero_hb)
     ratio = torch.exp((new_lp - old_lp).clamp(-4.0, 4.0))
-    adv = torch.tensor([-2.0])
+    adv = torch.tensor([[-2.0]])
     loss = -torch.min(ratio * adv, torch.clamp(ratio, 0.8, 1.2) * adv).mean()
     loss.backward()
     opt.step()
+
 with torch.no_grad():
-    out1 = head(h, p)
-    post_dist = abs(float(out1["trajectory_aim"][0, 0, 0].item()) - 20.0)
-assert post_dist > pre_dist, f"Negative advantage PPO must push yaw away from bad action (pre={pre_dist}, post={post_dist})"
-
-# Verify eval() during PPO keeps gradients intact while giving exact ratio == 1.0 before step 0 and min_iter filtering works cleanly
-import json, tempfile
-from pathlib import Path
-import neural_lab.train_action_head as tah
-
-head.eval()
-with torch.no_grad():
-    out_eval = head(h, p)
-    lp_eval, _, _ = head.evaluate_action_chunk(out_eval, bad_aim, zero_mov, zero_disc, zero_ext)
-out_train_nodrop = head(h, p)
-lp_train_nodrop, _, _ = head.evaluate_action_chunk(out_train_nodrop, bad_aim, zero_mov, zero_disc, zero_ext)
-ratio_nodrop = float(torch.exp((lp_train_nodrop - lp_eval).clamp(-4.0, 4.0)).item())
-assert abs(ratio_nodrop - 1.0) < 1e-5, f"Expected deterministic ratio == 1.0 with dropout eval freeze, got {ratio_nodrop}"
-lp_train_nodrop.backward()
-assert any(param.grad is not None and param.grad.abs().sum().item() > 0 for param in head.parameters()), "Gradients must still flow in eval() mode"
-head.zero_grad()
-
-with tempfile.NamedTemporaryFile('w', suffix='.jsonl', delete=False, encoding='utf-8') as tf:
-    base_rec = {
-        "latent_h": [0.0] * 1536,
-        "proprio24": [0.0] * 24,
-        "voxels": [0] * 3375,
-        "aimTargets": [[0.0, 0.0]] * 8,
-        "moveTargets": [[0.0, 0.0]] * 8,
-        "discreteTargets": [[0, 0, 0, 0, 0, 0]] * 8,
-        "extendedTargets": [[0, 0]] * 8,
-        "toolName": "engage_combat",
-    }
-    for it in ([42] * 100 + [45] * 130):
-        tf.write(json.dumps({**base_rec, "iteration": it}) + "\\n")
-    tmp_chunks = Path(tf.name)
-try:
-    res_filtered = tah.load_motor_chunks_with_returns(tmp_chunks, max_samples=500, device="cpu", min_iter=45)
-    assert res_filtered is not None and int(res_filtered[0][0].shape[0]) == 130, f"Expected 130 filtered records, got {res_filtered[0][0].shape[0]}"
-    res_fallback = tah.load_motor_chunks_with_returns(tmp_chunks, max_samples=500, device="cpu", min_iter=99)
-    assert res_fallback is not None and int(res_fallback[0][0].shape[0]) == 230, f"Expected 230 fallback records, got {res_fallback[0][0].shape[0]}"
-finally:
-    tmp_chunks.unlink(missing_ok=True)
+    h1, _ = pol.forward_sequence(v, e, p, sk, rel, tbid, tid)
+    post_prob = float(torch.softmax(h1["yaw_logits"][0, 0], dim=-1)[20].item())
+assert post_prob < pre_prob, f"Negative advantage PPO must reduce probability of bad bin (pre={pre_prob}, post={post_prob})"
 print("OK")
 `;
   assert.equal(execFileSync(pythonExe, ['-c', pyCheck], { encoding: 'utf8' }).trim().split('\n').pop(), 'OK');
@@ -5944,10 +5662,9 @@ test('85. Batch 2 fixes: SLM strict parse goalCompleted=false & 256 tokens, craf
     assert.ok(cmds.some((c: string) => c.includes('fill 97 69 197 109 70 224 minecraft:air')), `${id} must carve hollow interior leaving 2-block perimeter walls`);
   }
 
-  // 5. train_action_head.py uses fine-tune lr 1.5e-5, warmup, and loss_kl stabilizer
-  const tahSrc = fs.readFileSync(path.join(rootDir, 'neural_lab', 'train_action_head.py'), 'utf8');
-  assert.ok(tahSrc.includes('effective_lr = min(lr, 1.5e-5)'), 'train_action_head.py must cap fine-tune lr at 1.5e-5');
-  assert.ok(tahSrc.includes('warmup_steps') && tahSrc.includes('loss_kl = 0.05'), 'train_action_head.py must include LR warmup and KL stabilizer');
+  // 5. v3 motor_policy.py enforces discrete mu-law aim bins and 2-layer GRU temporal memory
+  const mpSrc = fs.readFileSync(path.join(rootDir, 'neural_lab', 'motor_policy.py'), 'utf8');
+  assert.ok(mpSrc.includes('nn.GRU') && mpSrc.includes('yaw_bins_deg'), 'motor_policy.py must use GRU and discrete mu-law aim bins');
 });
 
 test('86. Exhaustive code-freeze fixes: equippedArmor in Omniscience craft, strict tryParseJson NL gate, train_loop failed-step history, SLM safe empty_cache & atomic save, daemon no_repeat_ngram_size', async () => {
@@ -6117,19 +5834,10 @@ test('87. Generalist benchmark cleanup, shifted shelter IoU, quota rebalance, ge
   assert.ok(tlSrc.includes('if (stepPassedNow) break;'), 'train_loop.ts must exit immediately on stepPassedNow');
 });
 
-test('88. System 1 aim/entropy rebalancing & System 2 gold diversity + unsmoothed validation', async () => {
+test('88. v3 Brain 1 mu-law bins, 6-channel GPU affordances & System 2 gold diversity + unsmoothed validation', async () => {
   const rootDir = path.resolve(__dirname, '..', '..');
-  const actionHeadSrc = fs.readFileSync(path.join(rootDir, 'neural_lab', 'action_head.py'), 'utf8');
-  const minMatch = actionHeadSrc.match(/AIM_STD_MIN\s*=\s*([0-9.]+)/);
-  const maxMatch = actionHeadSrc.match(/AIM_STD_MAX\s*=\s*([0-9.]+)/);
-  assert.ok(minMatch && Number(minMatch[1]) <= 2.5, 'AIM_STD_MIN must be <= 2.5 deg');
-  assert.ok(maxMatch && Number(maxMatch[1]) <= 12.0, 'AIM_STD_MAX must be <= 12.0 deg');
-
-  const actTrainerSrc = fs.readFileSync(path.join(rootDir, 'neural_lab', 'train_action_head.py'), 'utf8');
-  assert.ok(actTrainerSrc.includes('"gold_aim_error_deg"'), 'train_action_head.py must log gold_aim_error_deg');
-  assert.ok(actTrainerSrc.includes('"onpolicy_aim_error_deg"'), 'train_action_head.py must log onpolicy_aim_error_deg');
-  assert.ok(actTrainerSrc.includes('-0.002 * mean_ent'), 'train_action_head.py must damp entropy bonus to -0.002');
-  assert.ok(actTrainerSrc.includes('* 0.015'), 'train_action_head.py must strengthen gold aim supervision weight to 0.015');
+  const motorSrc = fs.readFileSync(path.join(rootDir, 'neural_lab', 'motor_policy.py'), 'utf8');
+  assert.ok(motorSrc.includes('block_affordances') && motorSrc.includes('target_mask') && motorSrc.includes('feasibility_head'), 'motor_policy.py must compute 6-channel affordances and feasibility head');
 
   const slmTrainerSrc = fs.readFileSync(path.join(rootDir, 'minebench', 'slm_trainer.py'), 'utf8');
   assert.ok(slmTrainerSrc.includes('max_trajectories * 0.25'), 'slm_trainer.py must reserve ~25% rotating gold diversity slice');
@@ -6185,14 +5893,14 @@ test('90. SLM post-optimizer validation order & train_loop partial-iteration his
   assert.ok(tlSrc.includes('Skipping partial iteration #'), 'train_loop.ts must skip partial iterations from history & currentIteration');
 });
 
-test('91. Headless Fabric 1.20.4 Lockstep mod parity, anti-explosion pass guard, and Gold Bank integrity', async () => {
+test('91. Headless Fabric 1.20.4 Lockstep mod v3 parity and anti-explosion pass guard', async () => {
   const rootDir = path.resolve(__dirname, '..', '..');
   const modDir = path.join(rootDir, 'lockstep_sim', 'fabric_mod', 'src', 'main', 'java', 'com', 'neurocraft', 'lockstep');
 
   const encoderSrc = fs.readFileSync(path.join(modDir, 'StateEncoder.java'), 'utf8');
   assert.ok(encoderSrc.includes('180.0 - yRotDeg'), 'StateEncoder must convert Vanilla yRot to Mineflayer yaw frame');
   assert.ok(encoderSrc.includes('Math.toRadians(-xRotDeg)'), 'StateEncoder must invert Vanilla xRot to Mineflayer pitch frame');
-  assert.ok(encoderSrc.includes('new float[24]') && encoderSrc.includes('new int[3375]') && encoderSrc.includes('new float[16][12]'), 'StateEncoder must match exact VLA tensor shapes');
+  assert.ok(encoderSrc.includes('new float[20]') && encoderSrc.includes('new int[VOXEL_LEN]') && encoderSrc.includes('new float[16][12]'), 'StateEncoder must match exact v3 tensor shapes');
 
   const arenaSrc = fs.readFileSync(path.join(modDir, 'ArenaManager.java'), 'utf8');
   assert.ok(arenaSrc.includes('s.episodeKills > 0 && s.episodeDamageDealt >= 10.0'), 'Combat arenas must require genuine bot kills + damage (no creeper self-explosion false pass)');
@@ -6200,20 +5908,7 @@ test('91. Headless Fabric 1.20.4 Lockstep mod parity, anti-explosion pass guard,
   const mixinSrc = fs.readFileSync(path.join(modDir, 'mixin', 'MinecraftServerMixin.java'), 'utf8');
   assert.ok(mixinSrc.includes('waitUntilNextTick()V') && mixinSrc.includes('onLockstepBarrier'), 'MinecraftServerMixin must redirect waitUntilNextTick into LockstepBridge');
 
-  const trainerSrc = fs.readFileSync(path.join(rootDir, 'neural_lab', 'train_lockstep_motor.py'), 'utf8');
-  assert.ok(trainerSrc.includes('AIM_STD_MAX') && trainerSrc.includes('-0.0001 * ent.mean()'), 'train_lockstep_motor.py must share damped entropy & bounded stds');
-  assert.ok(trainerSrc.includes('--minutes') && trainerSrc.includes('lockstep_history.jsonl') && trainerSrc.includes('--gold-ratio'), 'train_lockstep_motor.py must support --minutes, --gold-ratio, and lockstep_history.jsonl');
   assert.ok(fs.existsSync(path.join(rootDir, 'neural_lab', 'render_lockstep_curves.py')), 'render_lockstep_curves.py must exist');
-
-  const goldPath = path.join(rootDir, 'minebench', 'results', 'real_motor_gold.jsonl');
-  if (fs.existsSync(goldPath)) {
-    const lines = fs.readFileSync(goldPath, 'utf8').split(/\r?\n/).filter(Boolean);
-    for (const line of lines.slice(-200)) {
-      const obj = JSON.parse(line);
-      assert.equal(Array.isArray(obj.proprio24) && obj.proprio24.length === 24, true, 'Gold Bank proprio24 must have length 24');
-      assert.equal(Array.isArray(obj.voxels) && obj.voxels.length === 3375, true, 'Gold Bank voxels must have length 3375');
-    }
-  }
 });
 
 test('92. Mining hold grace, symmetric proprio24[18..23] parity, weed filter, and Survival KL/horizon PPO fixes', async () => {
@@ -6224,29 +5919,22 @@ test('92. Mining hold grace, symmetric proprio24[18..23] parity, weed filter, an
   assert.ok(actorSrc.includes('MINING_GRACE_MAX') && actorSrc.includes('chunkHardBlocksMined'), 'LockstepBotActor must track hard-block breaks and mining slip grace');
 
   const encoderSrc = fs.readFileSync(path.join(modDir, 'StateEncoder.java'), 'utf8');
-  assert.ok(encoderSrc.includes('v[18]') && encoderSrc.includes('v[23]') && encoderSrc.includes('getCrosshairBlockSemanticId'), 'StateEncoder must populate proprio24[18..23] crosshair & mining features');
+  assert.ok(encoderSrc.includes('extractProprioception20') && encoderSrc.includes('encodeVoxelsU16Base64') && encoderSrc.includes('buildGoalSpecJson'), 'StateEncoder must implement v3 proprio20, u16_b64 voxels, and frozen goal_spec');
 
   const vlaSrc = fs.readFileSync(path.join(rootDir, 'src', 'system2', 'vlaClient.ts'), 'utf8');
-  assert.ok(vlaSrc.includes('v[18]') && vlaSrc.includes('v[23]') && vlaSrc.includes('_vlaDigStartedAt'), 'vlaClient must match proprio24[18..23] parity symmetrically');
+  assert.ok(vlaSrc.includes('extractProprioception20') && vlaSrc.includes('extractLocalVoxelsU16Base64') && vlaSrc.includes('_vlaDigStartedAt'), 'vlaClient must match v3 proprio20 and u16_b64 voxels symmetrically');
 
   const { VLACompanionClient } = require('../system2/vlaClient');
   const vla = new VLACompanionClient('http://127.0.0.1:8765');
-  const p24 = vla.extractProprioception({ health: 20, food: 20, entity: { position: new (require('vec3').Vec3)(0, 64, 0), velocity: new (require('vec3').Vec3)(0, 0, 0), yaw: 0, pitch: 0, onGround: true }, heldItem: { name: 'wooden_axe' }, inventory: { items: () => new Array(9).fill({ name: 'oak_log' }) }, entities: {} } as any);
-  assert.equal(p24.length, 24);
-  assert.equal(p24[22], 1.0, 'wooden_axe should set proprio24[22]');
-  assert.equal(p24[23], 0.25, '9/36 occupied slots should set proprio24[23]=0.25');
+  const p20 = vla.extractProprioception20({ health: 20, food: 20, oxygenLevel: 20, entity: { position: new (require('vec3').Vec3)(0, 64, 0), velocity: new (require('vec3').Vec3)(0, 0, 0), yaw: 0, pitch: 0, onGround: true }, heldItem: { name: 'wooden_axe' }, inventory: { items: () => new Array(9).fill({ name: 'oak_log' }) }, entities: {} } as any);
+  assert.equal(p20.length, 20);
+  assert.equal(p20[17], 0.5, 'wooden_axe should set proprio20[17]=0.5');
 
   const survJavaSrc = fs.readFileSync(path.join(modDir, 'SurvivalManager.java'), 'utf8');
   assert.ok(survJavaSrc.includes('isDecorativeFoliage') && survJavaSrc.includes('chunkHardBlocksMined > 0'), 'SurvivalManager must ignore 1-tick weeds for progress and item discovery');
-
-  const motorPy = fs.readFileSync(path.join(rootDir, 'neural_lab', 'train_lockstep_motor.py'), 'utf8');
-  assert.ok(motorPy.includes('correlated_explore') && motorPy.includes('adv_std_floor') && motorPy.includes('kl_anchor_weight'), 'train_lockstep_motor must support correlated exploration, floored adv std, and KL anchor');
-
-  const survPy = fs.readFileSync(path.join(rootDir, 'neural_lab', 'train_lockstep_survival.py'), 'utf8');
-  assert.ok(survPy.includes('_compute_survival_affordances') && survPy.includes('gamma: float = 0.99') && survPy.includes('gold_ratio: float = 0.30'), 'train_lockstep_survival must ground affordances and use survival gamma/replay/KL');
 });
 
-test('93. BlockItem shield priority parity, bridge deck reward, native CognitiveDecision LiveSurvivalSLM & loss_tool gating', async () => {
+test('93. BlockItem placement priority, bridge deck reward, and v3 proprio20 held BlockItem class', async () => {
   const rootDir = path.resolve(__dirname, '..', '..');
   const modDir = path.join(rootDir, 'lockstep_sim', 'fabric_mod', 'src', 'main', 'java', 'com', 'neurocraft', 'lockstep');
 
@@ -6263,19 +5951,13 @@ test('93. BlockItem shield priority parity, bridge deck reward, native Cognitive
   const { VLACompanionClient } = require('../system2/vlaClient');
   const vla = new VLACompanionClient('http://127.0.0.1:8765');
   const mkBot = (heldName: string) => ({
-    health: 20, food: 20,
+    health: 20, food: 20, oxygenLevel: 20,
     entity: { position: new (require('vec3').Vec3)(0, 64, 0), velocity: new (require('vec3').Vec3)(0, 0, 0), yaw: 0, pitch: 0, onGround: true },
     heldItem: { name: heldName }, inventory: { items: () => [] }, entities: {}
   } as any);
-  assert.equal(vla.extractProprioception(mkBot('crafting_table'))[20], 1.0, 'crafting_table should set proprio24[20]=1.0');
-  assert.equal(vla.extractProprioception(mkBot('cobblestone'))[20], 0.5, 'cobblestone BlockItem should set proprio24[20]=0.5');
-  assert.equal(vla.extractProprioception(mkBot('iron_sword'))[20], 0.0, 'iron_sword should set proprio24[20]=0.0');
-
-  const motorPy = fs.readFileSync(path.join(rootDir, 'neural_lab', 'train_lockstep_motor.py'), 'utf8');
-  assert.ok(motorPy.includes('_half_chunk_bernoulli') && motorPy.includes('loss_tool') && motorPy.includes('gate_sup_m = tool_sup_m & (b_gate >= 0.0)'), 'train_lockstep_motor must keep half-chunk coherent sneak/use_item and masked tool head loss');
-
-  const survPy = fs.readFileSync(path.join(rootDir, 'neural_lab', 'train_lockstep_survival.py'), 'utf8');
-  assert.ok(survPy.includes('_append_verified_slm_trajectory') && survPy.includes('GRPO_DATASET_PATH') && survPy.includes('"toolCall"') && survPy.includes('gate_probs[bi].item()'), 'train_lockstep_survival must emit native toolCall schema, per-bot gate replan, and log GRPO successes');
+  assert.equal(vla.extractProprioception20(mkBot('crafting_table'))[18], 1.0, 'crafting_table should set proprio20[18]=1.0');
+  assert.equal(vla.extractProprioception20(mkBot('cobblestone'))[18], 0.5, 'cobblestone BlockItem should set proprio20[18]=0.5');
+  assert.equal(vla.extractProprioception20(mkBot('iron_sword'))[18], 0.0, 'iron_sword should set proprio20[18]=0.0');
 
   const rlPy = fs.readFileSync(path.join(rootDir, 'minebench', 'rl_trainer.py'), 'utf8');
   assert.ok(rlPy.includes('lockstep_surv_'), 'rl_trainer must preserve lockstep_survival equip_armor_or_item records');

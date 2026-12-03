@@ -679,15 +679,6 @@ Suggested parameters: ${JSON.stringify(requiredParameters)}`;
       };
     }
 
-    if (lower.includes('neural scan') || lower.includes('chunk scan') || lower.includes('gpu scan')) {
-      return {
-        thought: 'Fast-path: Running RTX 5060 64x64x64 volumetric neural chunk scan.',
-        speechResponse: 'Running a 3D neural chunk scan on the GPU!',
-        goalCompleted: true,
-        toolCall: { name: 'neural_chunk_scan', arguments: { radius: 32 } },
-      };
-    }
-
     return null;
   }
 

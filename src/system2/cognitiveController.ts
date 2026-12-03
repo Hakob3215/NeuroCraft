@@ -151,7 +151,6 @@ export class CognitiveController {
         'give_item_to_player',
         'inspect_surroundings',
         'scan_area',
-        'neural_chunk_scan',
         'collect_dropped_items',
         'tame_animal',
         'pillar_up',
